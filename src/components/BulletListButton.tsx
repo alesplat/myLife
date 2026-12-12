@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { Editor } from '@tiptap/react';
-import { Ban, ChevronDown, List } from 'lucide-react';
+import { Ban, ChevronDown, IndentDecrease, IndentIncrease, List } from 'lucide-react';
 import {
   BULLET_STYLE_OPTIONS,
   getCurrentBulletStyle,
@@ -101,7 +101,7 @@ export const BulletListButton: React.FC<BulletListButtonProps> = ({
   const handleToggleDefault = () => {
     if (!editor || editor.isDestroyed) return;
     if (getCurrentBulletStyle(editor) !== null) {
-      editor.chain().focus().exitBulletList().run();
+      editor.chain().focus().exitBulletList(true).run();
     } else {
       editor.chain().focus().setBulletListStyle(lastStyle).run();
     }
@@ -119,8 +119,17 @@ export const BulletListButton: React.FC<BulletListButtonProps> = ({
   const handleRemoveBullets = () => {
     if (!editor || editor.isDestroyed) return;
     if (getCurrentBulletStyle(editor) !== null) {
-      editor.chain().focus().exitBulletList().run();
+      editor.chain().focus().exitBulletList(true).run();
     }
+    setOpen(false);
+    onApplied?.();
+  };
+
+  const handleIndent = (increase: boolean) => {
+    if (!editor || editor.isDestroyed) return;
+    const chain = editor.chain().focus();
+    if (increase) chain.indentBulletList().run();
+    else chain.exitBulletList().run();
     setOpen(false);
     onApplied?.();
   };
@@ -196,6 +205,30 @@ export const BulletListButton: React.FC<BulletListButtonProps> = ({
             <Ban size={18} strokeWidth={2} />
           </button>
         </div>
+        {isBulletActive && (
+          <>
+            <div className="sync-copies-divider" />
+            <div role="menu" aria-label="Rientro elenco puntato">
+              <button
+                type="button"
+                role="menuitem"
+                className="m3-dropdown-item"
+                disabled={!editor?.can().indentBulletList()}
+                onClick={() => handleIndent(true)}
+              >
+                <span className="m3-dropdown-item-main"><IndentIncrease size={14} /> Aumenta rientro</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="m3-dropdown-item"
+                onClick={() => handleIndent(false)}
+              >
+                <span className="m3-dropdown-item-main"><IndentDecrease size={14} /> Riduci rientro</span>
+              </button>
+            </div>
+          </>
+        )}
       </ToolbarPopover>
     </div>
   );

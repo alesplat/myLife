@@ -38,20 +38,24 @@ export function getNextBulletStyle(current: BulletStyleKey): BulletStyleKey {
   return BULLET_STYLE_ORDER[(idx + 1) % BULLET_STYLE_ORDER.length];
 }
 
+function bulletListDepth(position: ResolvedPos): number {
+  for (let depth = position.depth; depth > 0; depth--) {
+    const { name } = position.node(depth).type;
+    if (name === 'bulletList') return depth;
+    if (name === 'orderedList' || name === 'taskList') return 0;
+  }
+  return 0;
+}
+
+function readBulletStyle(value: unknown): BulletStyleKey {
+  return typeof value === 'string' && VALID_KEYS.has(value) ? value as BulletStyleKey : 'disc';
+}
+
 export function getCurrentBulletStyle(editor: Editor | null): BulletStyleKey | null {
   if (!editor || editor.isDestroyed) return null;
   const { $from } = editor.state.selection;
-  for (let d = $from.depth; d > 0; d--) {
-    const node = $from.node(d);
-    if (node.type.name === 'bulletList') {
-      const raw = node.attrs?.bulletStyle;
-      return typeof raw === 'string' && VALID_KEYS.has(raw) ? (raw as BulletStyleKey) : 'disc';
-    }
-    if (node.type.name === 'orderedList' || node.type.name === 'taskList') {
-      return null;
-    }
-  }
-  return null;
+  const depth = bulletListDepth($from);
+  return depth ? readBulletStyle($from.node(depth).attrs.bulletStyle) : null;
 }
 
 function isBulletParagraph(position: ResolvedPos): boolean {
@@ -65,7 +69,8 @@ declare module '@tiptap/core' {
   interface Commands<ReturnType> {
     bulletListStyle: {
       setBulletListStyle: (style: BulletStyleKey) => ReturnType;
-      exitBulletList: () => ReturnType;
+      exitBulletList: (allLevels?: boolean) => ReturnType;
+      indentBulletList: () => ReturnType;
     };
   }
 }
@@ -102,81 +107,77 @@ export const BulletListStyle = Extension.create({
   addCommands() {
     return {
       exitBulletList:
-        () =>
-        ({ state, tr, dispatch, commands }) => {
+        (allLevels = false) =>
+        ({ state, tr, dispatch }) => {
           const { $from, $to } = state.selection;
-          if (!isBulletParagraph($from) || !$from.sameParent($to) || $from.index(-1) === 0) {
-            return commands.liftListItem('listItem');
-          }
+          if (!bulletListDepth($from)) return false;
 
-          // Backspace in older notes could leave this paragraph inside the preceding item.
-          // Isolate it so lifting preserves the preceding item and its bullet.
           const scratch = EditorState.create({ doc: state.doc, selection: state.selection });
-          const split = scratch.tr;
-          const before = $from.before();
-          const after = $from.after();
-          if ($from.indexAfter(-1) < $from.node(-1).childCount && canSplit(split.doc, after)) {
-            split.split(after);
+          const change = scratch.tr;
+          if (isBulletParagraph($from) && $from.sameParent($to) && $from.index(-1) > 0) {
+            // Recover a paragraph that an older Backspace action joined to the preceding item.
+            const before = $from.before();
+            const after = $from.after();
+            if ($from.indexAfter(-1) < $from.node(-1).childCount && canSplit(change.doc, after)) {
+              change.split(after);
+            }
+            if (!canSplit(change.doc, before)) return false;
+            change.split(before);
           }
-          if (!canSplit(split.doc, before)) return false;
-          split.split(before);
 
-          return liftListItem(state.schema.nodes.listItem)(
-            scratch.apply(split),
-            dispatch ? (lifted) => {
-              for (const step of [...split.steps, ...lifted.steps]) tr.step(step);
-              tr.setSelection(Selection.fromJSON(tr.doc, lifted.selection.toJSON())).scrollIntoView();
-            } : undefined,
-          );
+          const lift = liftListItem(state.schema.nodes.listItem);
+          do {
+            if (!lift(scratch.apply(change), (lifted) => {
+              for (const step of lifted.steps) change.step(step);
+              change.setSelection(Selection.fromJSON(change.doc, lifted.selection.toJSON()));
+            })) return false;
+          } while (allLevels && bulletListDepth(change.selection.$from));
+
+          if (dispatch) {
+            for (const step of change.steps) tr.step(step);
+            tr.setSelection(Selection.fromJSON(tr.doc, change.selection.toJSON())).scrollIntoView();
+          }
+          return true;
+        },
+      indentBulletList:
+        () =>
+        ({ tr, dispatch, commands }) => {
+          const { $from } = tr.selection;
+          const depth = bulletListDepth($from);
+          if (!depth) return false;
+          const parentList = $from.node(depth);
+          const index = $from.index(depth);
+          const existingNestedList = parentList.maybeChild(index - 1)?.lastChild?.type === parentList.type;
+
+          if (!commands.sinkListItem('listItem')) return false;
+          if (dispatch && !existingNestedList) {
+            const { $from: nestedFrom } = tr.selection;
+            const nestedDepth = bulletListDepth(nestedFrom);
+            if (nestedDepth) {
+              const nestedList = nestedFrom.node(nestedDepth);
+              tr.setNodeMarkup(nestedFrom.before(nestedDepth), undefined, {
+                ...nestedList.attrs,
+                bulletStyle: getNextBulletStyle(readBulletStyle(parentList.attrs.bulletStyle)),
+              });
+            }
+          }
+          return true;
         },
       setBulletListStyle:
         (style: BulletStyleKey) =>
-        ({ editor, state, dispatch }) => {
-          const safeStyle: BulletStyleKey = VALID_KEYS.has(style) ? style : 'disc';
-
-          // Check if cursor is directly inside a bulletList (without crossing orderedList/taskList)
-          const { $from } = state.selection;
-          let targetPos: number | null = null;
-          let targetNodeAttrs: Record<string, unknown> | null = null;
-          for (let d = $from.depth; d > 0; d--) {
-            const node = $from.node(d);
-            if (node.type.name === 'bulletList') {
-              targetPos = $from.before(d);
-              targetNodeAttrs = node.attrs;
-              break;
-            }
-            if (node.type.name === 'orderedList' || node.type.name === 'taskList') {
-              break;
-            }
+        ({ tr, dispatch, commands }) => {
+          const safeStyle = readBulletStyle(style);
+          if (!bulletListDepth(tr.selection.$from) &&
+              !commands.toggleList('bulletList', 'listItem', true, { bulletStyle: safeStyle })) {
+            return false;
           }
 
-          if (targetPos !== null && targetNodeAttrs !== null) {
-            if (dispatch) {
-              const tr = state.tr.setNodeMarkup(targetPos, undefined, {
-                ...targetNodeAttrs,
-                bulletStyle: safeStyle,
-              });
-              dispatch(tr);
-            }
-            return true;
-          }
-
-          // Not currently in a bulletList -> toggle it on, then apply style to the newly created list
-          const toggled = editor.chain().focus().toggleBulletList().run();
-          if (!toggled) return false;
-
-          const { state: nextState, view } = editor;
-          const { $from: nextFrom } = nextState.selection;
-          for (let d = nextFrom.depth; d > 0; d--) {
-            const node = nextFrom.node(d);
-            if (node.type.name === 'bulletList') {
-              const pos = nextFrom.before(d);
-              const tr = nextState.tr.setNodeMarkup(pos, undefined, {
-                ...node.attrs,
-                bulletStyle: safeStyle,
-              });
-              view.dispatch(tr);
-              return true;
+          const { $from } = tr.selection;
+          const depth = bulletListDepth($from);
+          if (dispatch && depth) {
+            const list = $from.node(depth);
+            if (list.attrs.bulletStyle !== safeStyle) {
+              tr.setNodeMarkup($from.before(depth), undefined, { ...list.attrs, bulletStyle: safeStyle });
             }
           }
           return true;
@@ -186,6 +187,11 @@ export const BulletListStyle = Extension.create({
 
   addKeyboardShortcuts() {
     return {
+      Enter: () => {
+        const { selection } = this.editor.state;
+        return selection.empty && selection.$from.parent.content.size === 0 &&
+          isBulletParagraph(selection.$from) && this.editor.commands.exitBulletList();
+      },
       Backspace: () => {
         const { selection } = this.editor.state;
         return selection.empty && selection.$from.parentOffset === 0 &&
@@ -194,64 +200,15 @@ export const BulletListStyle = Extension.create({
       'Shift-Tab': () =>
         getCurrentBulletStyle(this.editor) !== null && this.editor.commands.exitBulletList(),
       'Mod-Shift-8': () =>
-        getCurrentBulletStyle(this.editor) !== null && this.editor.commands.exitBulletList(),
+        getCurrentBulletStyle(this.editor) !== null && this.editor.commands.exitBulletList(true),
       Tab: () => {
-        const { state } = this.editor;
-        const { $from } = state.selection;
-
-        // Find the innermost list container enclosing the cursor
-        let parentStyle: BulletStyleKey | null = null;
-        let insideTable = false;
-        for (let d = $from.depth; d > 0; d--) {
-          const name = $from.node(d).type.name;
-          if (name === 'tableCell' || name === 'tableHeader') {
-            insideTable = true;
-            break;
-          }
-          if (name === 'bulletList') {
-            const raw = $from.node(d).attrs?.bulletStyle;
-            parentStyle =
-              typeof raw === 'string' && VALID_KEYS.has(raw) ? (raw as BulletStyleKey) : 'disc';
-            break;
-          }
-          if (name === 'orderedList' || name === 'taskList') {
-            return false;
-          }
+        const { selection } = this.editor.state;
+        if (getCurrentBulletStyle(this.editor) === null) return false;
+        if (selection.empty && selection.$from.parentOffset > 0) {
+          // Keep the spacing when the note is serialized and opened again.
+          return this.editor.commands.insertContent({ type: 'text', text: '\u00a0'.repeat(4) });
         }
-
-        if (!parentStyle) return false;
-
-        const sunk = this.editor.commands.sinkListItem('listItem');
-        if (!sunk) {
-          // Keep focus inside editor unless we are inside a table cell
-          return !insideTable;
-        }
-
-        // Advance bullet style to the next level in the hierarchy for newly created nested lists
-        const nextStyle = getNextBulletStyle(parentStyle);
-        const { state: afterState, view } = this.editor;
-        const { $from: afterFrom } = afterState.selection;
-        for (let d = afterFrom.depth; d > 0; d--) {
-          const node = afterFrom.node(d);
-          if (node.type.name === 'bulletList') {
-            const currentNestedRaw = node.attrs?.bulletStyle;
-            const currentNested: BulletStyleKey =
-              typeof currentNestedRaw === 'string' && VALID_KEYS.has(currentNestedRaw)
-                ? (currentNestedRaw as BulletStyleKey)
-                : 'disc';
-            // Apply next hierarchical style when a brand-new sub-list was created or matches parent
-            if (node.childCount === 1 || currentNested === parentStyle) {
-              const pos = afterFrom.before(d);
-              const tr = afterState.tr.setNodeMarkup(pos, undefined, {
-                ...node.attrs,
-                bulletStyle: nextStyle,
-              });
-              view.dispatch(tr);
-            }
-            break;
-          }
-        }
-
+        this.editor.commands.indentBulletList();
         return true;
       },
     };
