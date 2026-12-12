@@ -4,6 +4,8 @@ interface ScrollJumpButtonProps {
   scrollRef: React.RefObject<HTMLDivElement | null>;
   /** Changes when the note changes, to reset state. */
   resetKey?: string;
+  /** Section theme color. */
+  color?: string;
 }
 
 type Direction = 'down' | 'up' | null;
@@ -12,7 +14,7 @@ type Direction = 'down' | 'up' | null;
  * Floating button shown on long notes: while scrolling down it offers a jump
  * to the bottom, while scrolling up it offers a jump to the top.
  */
-export const ScrollJumpButton: React.FC<ScrollJumpButtonProps> = ({ scrollRef, resetKey }) => {
+export const ScrollJumpButton: React.FC<ScrollJumpButtonProps> = ({ scrollRef, resetKey, color }) => {
   const [direction, setDirection] = useState<Direction>(null);
   const [pos, setPos] = useState<{ right: number; bottom: number }>({ right: 24, bottom: 24 });
   const lastTop = useRef(0);
@@ -77,20 +79,20 @@ export const ScrollJumpButton: React.FC<ScrollJumpButtonProps> = ({ scrollRef, r
         right: pos.right,
         bottom: pos.bottom,
         zIndex: 50,
-        width: 48,
-        height: 48,
-        borderRadius: 16,
+        width: 40,
+        height: 40,
+        borderRadius: 14,
         border: 'none',
         cursor: 'pointer',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        background: 'var(--md-sys-color-primary-container, #d0e4ff)',
-        color: 'var(--md-sys-color-on-primary-container, #001d36)',
+        background: color || 'var(--md-sys-color-primary, #3E6A58)',
+        color: '#fff',
         boxShadow: '0 4px 12px rgba(0,0,0,0.25)',
       }}
     >
-      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
         strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"
         style={{ transform: direction === 'up' ? 'rotate(180deg)' : undefined }}>
         <path d="M12 5v14" />
