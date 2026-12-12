@@ -2023,7 +2023,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       ? {
           icon: <SlidersHorizontal size={17} />,
           title: 'Impostazioni',
-          subtitle: 'Aspetto, ambienti predefiniti, tipografia e versione',
+          subtitle: `Aspetto e tipografia · Ambiente «${activeEnvironmentName}»`,
         }
       : activeTab === 'account'
         ? {
@@ -2115,7 +2115,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {activeTab === 'preferences' ? (
           <>
             <div className="settings-group">
-              <div className="settings-group-label">Giornata</div>
+              <div className="settings-group-label">Giornata · «{activeEnvironmentName}»</div>
               <div className="settings-section-card">
                 <label className="settings-row">
                   <span className="settings-row-lead">
@@ -2133,7 +2133,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
             {/* Theme & UI Font Scale */}
             <div className="settings-group">
-              <div className="settings-group-label">Aspetto dell&apos;interfaccia</div>
+              <div className="settings-group-label">Aspetto · «{activeEnvironmentName}»</div>
               <div className="settings-section-card">
                 <div className="settings-row">
                   <div className="settings-row-lead">
@@ -2450,7 +2450,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {/* Default Note Typography */}
             <div className="settings-group">
-              <div className="settings-group-label">Tipografia predefinita delle note</div>
+              <div className="settings-group-label">Tipografia predefinita · «{activeEnvironmentName}»</div>
               <div className="settings-section-card">
                 <div className="settings-row">
                   <div className="settings-row-lead">

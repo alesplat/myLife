@@ -147,7 +147,7 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
   updateAttributes,
   deleteNode,
 }) => {
-  const { sections, notes: allNotes, activeSectionId, activeNoteId } = useDateBlockContext();
+  const { sections, notes: allNotes, activeSectionId, activeNoteId, canTransferBetweenEnvironments } = useDateBlockContext();
 
   const dateIso =
     typeof node.attrs.dateIso === 'string' && node.attrs.dateIso
@@ -192,6 +192,7 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
     fontSize: baseFontSize,
     fontFamily: baseFontFamily,
     lineHeight: baseLineHeight,
+    noteId: parentNoteId,
   } = useContext(NoteTypographyContext);
 
   const [selectionFontSize, setSelectionFontSize] = useState<number>(baseFontSize);
@@ -1006,6 +1007,27 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
                     <ChevronRight size={12} style={{ opacity: 0.55 }} />
                   </button>
 
+                  {parentNoteId && canTransferBetweenEnvironments && (
+                    <button type="button" role="menuitem" className="m3-dropdown-item"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => {
+                        const pos = typeof getPos === 'function' ? getPos() : undefined;
+                        if (typeof pos !== 'number') return;
+                        let blockIndex = 0;
+                        editor.state.doc.nodesBetween(0, pos, (child, offset) => {
+                          if (child.type.name === 'dateSectionBlock' && offset < pos) blockIndex++;
+                        });
+                        setMenu(null);
+                        setMobileActionsOpen(false);
+                        setIsFullscreen(false);
+                        window.dispatchEvent(new CustomEvent('giorno:transfer-date-block', {
+                          detail: { kind: 'block', id: parentNoteId, blockIndex },
+                        }));
+                      }}>
+                      <span className="m3-dropdown-item-main">Trasferisci in un altro ambiente</span>
+                    </button>
+                  )}
+
                   {!(syncGroupId && otherSyncedCopies.length > 0) && (
                     <button
                       type="button"
@@ -1574,6 +1596,18 @@ export const DateSectionBlock = Node.create({
         parseHTML: (element) => element.getAttribute('data-sync-updated-at') || null,
         renderHTML: (attributes) =>
           attributes.syncUpdatedAt ? { 'data-sync-updated-at': attributes.syncUpdatedAt } : {},
+      },
+      originalOrder: {
+        default: null,
+        parseHTML: (element) => {
+          const value = element.getAttribute('data-original-order');
+          const index = value === null ? NaN : Number(value);
+          return Number.isSafeInteger(index) && index >= 0 ? index : null;
+        },
+        renderHTML: (attributes) =>
+          Number.isSafeInteger(attributes.originalOrder) && attributes.originalOrder >= 0
+            ? { 'data-original-order': attributes.originalOrder }
+            : {},
       },
       startTime: {
         default: null,

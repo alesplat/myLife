@@ -123,9 +123,17 @@ export type UiFontScale = 'small' | 'default' | 'large';
 export type SurfaceTintMode = 'dynamic' | 'static';
 export type StaticSurfaceColor = 'neutral' | SectionColorKey;
 
+export type EnvironmentPreferences = Pick<UiSettings,
+  'theme' | 'surfaceTintMode' | 'staticSurfaceColor' | 'uiFontScale' |
+  'defaultNoteFontSize' | 'defaultNoteFontFamily' | 'defaultNoteLineHeight' | 'sectionSortMode' |
+  'hideGiornataDaysWithoutNotes'
+> & { giornataColor?: SectionColorKey };
+
 export interface WorkspaceEnvironment {
   id: string;
   name: string;
+  preferences?: Partial<EnvironmentPreferences>;
+  preferencesUpdatedAt?: string;
   /** Google calendars imported in this environment (when undefined on default env, uses global googleCalendars) */
   googleCalendars?: SelectedGoogleCalendar[];
   /** Whether direct Microsoft Teams OAuth events are included in this environment */

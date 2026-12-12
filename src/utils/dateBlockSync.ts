@@ -306,6 +306,28 @@ export function extractAllDateBlocksWithIndex(
   return result;
 }
 
+export function removeDateBlockAtIndex(html: string, index: number): string | null {
+  const container = parseHtmlContainer(html);
+  const block = container.querySelectorAll('div[data-type="date-section"]')[index];
+  if (!block) return null;
+  block.remove();
+  return container.innerHTML;
+}
+
+export function remapDateBlockLinks(html: string, remap: (id: string) => string | null): string {
+  if (!html.includes('data-sync-group')) return html;
+  const container = parseHtmlContainer(html);
+  for (const block of container.querySelectorAll('div[data-type="date-section"][data-sync-group]')) {
+    const id = remap(block.getAttribute('data-sync-group')!);
+    if (id) block.setAttribute('data-sync-group', id);
+    else {
+      block.removeAttribute('data-sync-group');
+      block.removeAttribute('data-sync-updated-at');
+    }
+  }
+  return container.innerHTML;
+}
+
 export function updateDateBlockAtIndexInHtml(
   html: string,
   blockIndex: number,

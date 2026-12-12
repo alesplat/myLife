@@ -957,10 +957,33 @@ function mergeDriveUiSettings(
   remote: UiSettings,
   preferLocal = (local.updatedAt || '') > (remote.updatedAt || '')
 ): UiSettings {
+  const preferred = preferLocal ? local : remote;
+  const other = preferLocal ? remote : local;
   const ai = local.aiPreferences;
   const remoteAi = remote.aiPreferences;
+
+  // Keep the environment list and its metadata from the winning snapshot.
+  // Appearance and typography changes in different environments can merge independently.
+  let environments = preferred.environments;
+  if (Array.isArray(environments) && Array.isArray(other.environments)) {
+    const otherById = new Map(other.environments.map((env) => [env.id, env]));
+    const merged = environments.map((env) => {
+      const alternate = otherById.get(env.id);
+      if (!alternate?.preferences || (env.preferences &&
+        (alternate.preferencesUpdatedAt || '') <= (env.preferencesUpdatedAt || ''))) {
+        return env;
+      }
+      return {
+        ...env,
+        preferences: alternate.preferences,
+        preferencesUpdatedAt: alternate.preferencesUpdatedAt,
+      };
+    });
+    if (merged.some((env, index) => env !== environments[index])) environments = merged;
+  }
   return {
-    ...(preferLocal ? local : remote),
+    ...preferred,
+    environments,
     aiPreferences: ai && (!remoteAi || (ai.updatedAt || '') > (remoteAi.updatedAt || '')) ? ai : remoteAi,
   };
 }
@@ -1179,7 +1202,8 @@ export async function webSyncGoogleDrive(
       ? mergeDriveUiSettings(localUi, remoteUiSettings, preferLocal)
       : localUi;
     const uiSettingsChangedForUpload = !remoteUiSettings || preferLocal ||
-      mergedUiSettings.aiPreferences !== remoteUiSettings.aiPreferences;
+      mergedUiSettings.aiPreferences !== remoteUiSettings.aiPreferences ||
+      mergedUiSettings.environments !== remoteUiSettings.environments;
 
     needsUpload =
       !fileId ||

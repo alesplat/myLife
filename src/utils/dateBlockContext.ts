@@ -6,6 +6,7 @@ export interface DateBlockAppSnapshot {
   notes: Note[];
   activeSectionId: string;
   activeNoteId: string | null;
+  canTransferBetweenEnvironments: boolean;
 }
 
 let currentSnapshot: DateBlockAppSnapshot = {
@@ -13,6 +14,7 @@ let currentSnapshot: DateBlockAppSnapshot = {
   notes: [],
   activeSectionId: 'giornata',
   activeNoteId: null,
+  canTransferBetweenEnvironments: false,
 };
 
 const listeners = new Set<() => void>();
@@ -36,6 +38,7 @@ export function useDateBlockContext(): DateBlockAppSnapshot {
 }
 
 export const NoteTypographyContext = createContext({
+  noteId: null as string | null,
   fontSize: 13,
   fontFamily: 'default',
   lineHeight: '1.2',

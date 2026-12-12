@@ -35,6 +35,8 @@ import {
   extractAllDateBlocksWithIndex,
   insertDateBlockAtIndexInHtml,
   parseTrashedDateBlockContent,
+  remapDateBlockLinks,
+  removeDateBlockAtIndex,
   updateDateBlockAtIndexInHtml,
 } from './utils/dateBlockSync';
 import { createId } from './utils/createId';
@@ -53,6 +55,11 @@ import { CalendarColumn } from './components/CalendarColumn';
 import { NoteEditor, type NotePatch } from './components/NoteEditor';
 import { GiornataFeedView } from './components/GiornataFeedView';
 import { TrashView } from './components/TrashView';
+import {
+  EnvironmentTransferModal,
+  type EnvironmentTransferSource,
+  type EnvironmentTransferTarget,
+} from './components/EnvironmentTransferModal';
 import { LinkSyncModal, type SyncLinkItem } from './components/LinkSyncModal';
 import {
   CommandPaletteModal,
@@ -69,6 +76,7 @@ import type {
   AuthStatus,
   CalendarEvent,
   EventTimeOverride,
+  EnvironmentPreferences,
   GoogleCalendarInfo,
   Note,
   NoteSortMode,
@@ -167,26 +175,7 @@ interface DriveSyncIssue {
 export const App: React.FC = () => {
   const initialUi = useMemo(() => backend.getUiSettings(), []);
 
-  const [hideGiornataDaysWithoutNotes, setHideGiornataDaysWithoutNotes] = useState(
-    initialUi.hideGiornataDaysWithoutNotes
-  );
-  const [theme, setTheme] = useState<ThemeMode>(initialUi.theme);
-  const [surfaceTintMode, setSurfaceTintMode] = useState<SurfaceTintMode>(
-    initialUi.surfaceTintMode || 'dynamic'
-  );
-  const [staticSurfaceColor, setStaticSurfaceColor] = useState<StaticSurfaceColor>(
-    initialUi.staticSurfaceColor || 'neutral'
-  );
-  const [uiFontScale, setUiFontScale] = useState<UiFontScale>(initialUi.uiFontScale);
-  const [defaultNoteFontSize, setDefaultNoteFontSize] = useState<number>(
-    initialUi.defaultNoteFontSize
-  );
-  const [defaultNoteFontFamily, setDefaultNoteFontFamily] = useState<string>(
-    initialUi.defaultNoteFontFamily
-  );
-  const [defaultNoteLineHeight, setDefaultNoteLineHeight] = useState<string>(
-    initialUi.defaultNoteLineHeight
-  );
+  const [legacyPreferences, setLegacyPreferences] = useState(initialUi);
   const [cloudBootStage, setCloudBootStage] = useState<CloudBootStage>('booting');
   const [cloudBootError, setCloudBootError] = useState<string | null>(null);
   const [offlineBypass, setOfflineBypass] = useState<boolean>(
@@ -226,6 +215,7 @@ export const App: React.FC = () => {
     window.addEventListener('giorno:open-ai-settings', onOpenAiSettings);
     return () => window.removeEventListener('giorno:open-ai-settings', onOpenAiSettings);
   }, []);
+  const [transferSource, setTransferSource] = useState<EnvironmentTransferSource | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
   const [toast, setToast] = useState<ToastBannerState | null>(null);
 
@@ -241,9 +231,6 @@ export const App: React.FC = () => {
     notesCount: number;
   } | null>(null);
 
-  const [sectionSortMode, setSectionSortMode] = useState<SectionSortMode>(
-    initialUi.sectionSortMode
-  );
   const [noteSortModesBySection, setNoteSortModesBySection] = useState<
     Record<string, NoteSortMode>
   >(initialUi.noteSortModesBySection);
@@ -673,15 +660,7 @@ export const App: React.FC = () => {
   }, []);
 
   const applyUiSettingsToState = useCallback((ui: UiSettings) => {
-    setHideGiornataDaysWithoutNotes(ui.hideGiornataDaysWithoutNotes);
-    setTheme(ui.theme);
-    setSurfaceTintMode(ui.surfaceTintMode || 'dynamic');
-    setStaticSurfaceColor(ui.staticSurfaceColor || 'neutral');
-    setUiFontScale(ui.uiFontScale);
-    setDefaultNoteFontSize(ui.defaultNoteFontSize);
-    setDefaultNoteFontFamily(ui.defaultNoteFontFamily);
-    setDefaultNoteLineHeight(ui.defaultNoteLineHeight);
-    setSectionSortMode(ui.sectionSortMode);
+    setLegacyPreferences(ui);
     setNoteSortModesBySection(ui.noteSortModesBySection);
     setSidebarWidth(ui.sidebarWidth);
     setNotesColWidth(ui.notesColWidth);
@@ -726,6 +705,12 @@ export const App: React.FC = () => {
     () => environments.find((e) => e.id === activeEnvironmentId) || environments[0] || DEFAULT_ENVIRONMENTS[0],
     [environments, activeEnvironmentId]
   );
+
+  const {
+    theme, surfaceTintMode = 'dynamic', staticSurfaceColor = 'neutral', uiFontScale,
+    defaultNoteFontSize, defaultNoteFontFamily, defaultNoteLineHeight, sectionSortMode,
+    hideGiornataDaysWithoutNotes,
+  } = { ...legacyPreferences, ...activeEnvironment.preferences };
 
   const activeEnvGoogleCalendars = useMemo(
     () =>
@@ -792,6 +777,9 @@ export const App: React.FC = () => {
       (s) =>
         !s.deleted &&
         (isPinnedSection(s) || (s.environmentId || DEFAULT_ENVIRONMENT_ID) === activeEnvironment.id)
+    ).map((s) => isPinnedSection(s) && activeEnvironment.preferences?.giornataColor
+      ? { ...s, color: activeEnvironment.preferences.giornataColor }
+      : s
     );
     return [...active].sort((a, b) => {
       const aPinned = isPinnedSection(a);
@@ -801,7 +789,7 @@ export const App: React.FC = () => {
       if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
       return a.createdAt.localeCompare(b.createdAt);
     });
-  }, [allSections, activeEnvironment.id]);
+  }, [allSections, activeEnvironment.id, activeEnvironment.preferences?.giornataColor]);
   const notes = useMemo(() => allNotes.filter((n) => !n.deleted), [allNotes]);
   const trashedSections = useMemo(
     () =>
@@ -969,41 +957,25 @@ export const App: React.FC = () => {
     return () => window.removeEventListener(AI_PREFERENCES_SAVED_EVENT, onAiPreferencesSaved);
   }, [scheduleDriveSync]);
 
-  const handleToggleTheme = useCallback(
-    (nextTheme: ThemeMode) => {
-      setTheme(nextTheme);
-      backend.patchUiSettings({ theme: nextTheme });
-      scheduleDriveSync();
-    },
-    [scheduleDriveSync]
-  );
+  const updateEnvironmentPreferences = useCallback((patch: Partial<EnvironmentPreferences>) => {
+    const next = backend.getUiSettings().environments.map((env) =>
+      env.id === activeEnvironment.id
+        ? {
+            ...env,
+            preferences: { ...env.preferences, ...patch },
+            preferencesUpdatedAt: nextUpdatedAt(env.preferencesUpdatedAt),
+          }
+        : env
+    );
+    backend.patchUiSettings({ environments: next });
+    setEnvironments(next);
+    scheduleDriveSync();
+  }, [activeEnvironment.id, scheduleDriveSync]);
 
-  const handleChangeSurfaceTintMode = useCallback(
-    (nextMode: SurfaceTintMode) => {
-      setSurfaceTintMode(nextMode);
-      backend.patchUiSettings({ surfaceTintMode: nextMode });
-      scheduleDriveSync();
-    },
-    [scheduleDriveSync]
-  );
-
-  const handleChangeStaticSurfaceColor = useCallback(
-    (nextColor: StaticSurfaceColor) => {
-      setStaticSurfaceColor(nextColor);
-      backend.patchUiSettings({ staticSurfaceColor: nextColor });
-      scheduleDriveSync();
-    },
-    [scheduleDriveSync]
-  );
-
-  const handleChangeUiFontScale = useCallback(
-    (nextScale: UiFontScale) => {
-      setUiFontScale(nextScale);
-      backend.patchUiSettings({ uiFontScale: nextScale });
-      scheduleDriveSync();
-    },
-    [scheduleDriveSync]
-  );
+  const handleToggleTheme = (nextTheme: ThemeMode) => updateEnvironmentPreferences({ theme: nextTheme });
+  const handleChangeSurfaceTintMode = (mode: SurfaceTintMode) => updateEnvironmentPreferences({ surfaceTintMode: mode });
+  const handleChangeStaticSurfaceColor = (color: StaticSurfaceColor) => updateEnvironmentPreferences({ staticSurfaceColor: color });
+  const handleChangeUiFontScale = (scale: UiFontScale) => updateEnvironmentPreferences({ uiFontScale: scale });
 
   const freezeLegacyTypographyInState = useCallback(
     (defaults: {
@@ -1011,8 +983,12 @@ export const App: React.FC = () => {
       defaultFontFamily?: string;
       defaultLineHeight?: string;
     }) => {
+      const noteIds = new Set(allNotesRef.current
+        .filter((note) => getNoteEnvironmentId(note) === activeEnvironment.id)
+        .map((note) => note.id));
       let anyChanged = false;
       const nextNotes = allNotesRef.current.map((n) => {
+        if (!noteIds.has(n.id)) return n;
         let changed = false;
         const copy: Note = { ...n };
         if (defaults.defaultFontSize !== undefined && copy.defaultFontSize == null) {
@@ -1038,42 +1014,36 @@ export const App: React.FC = () => {
         allNotesRef.current = nextNotes;
         setAllNotes(nextNotes);
       }
-      void backend.freezeLegacyNotesTypography(defaults);
+      void backend.freezeLegacyNotesTypography(defaults, noteIds);
     },
-    []
+    [activeEnvironment.id, getNoteEnvironmentId]
   );
 
   const handleChangeDefaultNoteFontSize = useCallback(
     (nextSize: number) => {
       if (nextSize === defaultNoteFontSize) return;
       freezeLegacyTypographyInState({ defaultFontSize: defaultNoteFontSize });
-      setDefaultNoteFontSize(nextSize);
-      backend.patchUiSettings({ defaultNoteFontSize: nextSize });
-      scheduleDriveSync();
+      updateEnvironmentPreferences({ defaultNoteFontSize: nextSize });
     },
-    [defaultNoteFontSize, freezeLegacyTypographyInState, scheduleDriveSync]
+    [defaultNoteFontSize, freezeLegacyTypographyInState, updateEnvironmentPreferences]
   );
 
   const handleChangeDefaultNoteFontFamily = useCallback(
     (nextFamily: string) => {
       if (nextFamily === defaultNoteFontFamily) return;
       freezeLegacyTypographyInState({ defaultFontFamily: defaultNoteFontFamily });
-      setDefaultNoteFontFamily(nextFamily);
-      backend.patchUiSettings({ defaultNoteFontFamily: nextFamily });
-      scheduleDriveSync();
+      updateEnvironmentPreferences({ defaultNoteFontFamily: nextFamily });
     },
-    [defaultNoteFontFamily, freezeLegacyTypographyInState, scheduleDriveSync]
+    [defaultNoteFontFamily, freezeLegacyTypographyInState, updateEnvironmentPreferences]
   );
 
   const handleChangeDefaultNoteLineHeight = useCallback(
     (nextLineHeight: string) => {
       if (nextLineHeight === defaultNoteLineHeight) return;
       freezeLegacyTypographyInState({ defaultLineHeight: defaultNoteLineHeight });
-      setDefaultNoteLineHeight(nextLineHeight);
-      backend.patchUiSettings({ defaultNoteLineHeight: nextLineHeight });
-      scheduleDriveSync();
+      updateEnvironmentPreferences({ defaultNoteLineHeight: nextLineHeight });
     },
-    [defaultNoteLineHeight, freezeLegacyTypographyInState, scheduleDriveSync]
+    [defaultNoteLineHeight, freezeLegacyTypographyInState, updateEnvironmentPreferences]
   );
 
   const startPaneResize = useCallback(
@@ -1917,6 +1887,7 @@ export const App: React.FC = () => {
         if ((n.environmentId || DEFAULT_ENVIRONMENT_ID) !== activeEnvironment.id) return false;
         if (n.linkedEvent) {
           if (hiddenSet && hiddenSet.has(n.linkedEvent.id)) return false;
+          if (n.linkedEvent.id.startsWith('local_')) return true;
           if (
             !isCalendarEventEnabledInEnvironment(
               n.linkedEvent,
@@ -2295,6 +2266,11 @@ export const App: React.FC = () => {
           )
       );
 
+      const environmentId = getNoteEnvironmentId(targetNote);
+      if (environmentId !== activeEnvironment.id) {
+        userSwitchedEnvInSessionRef.current = true;
+        setActiveEnvironmentId(environmentId);
+      }
       setIsTrashView(false);
       setActiveSectionId(targetNote.sectionId);
       setSelectedDateIso(targetNote.dateIso);
@@ -2757,8 +2733,198 @@ export const App: React.FC = () => {
         token: Date.now(),
       });
     },
-    []
+    [activeEnvironment.id, getNoteEnvironmentId]
   );
+
+  const handleEnvironmentTransfer = async (
+    source: EnvironmentTransferSource,
+    mode: 'move' | 'copy',
+    target: EnvironmentTransferTarget
+  ) => {
+    const destination = backend.getUiSettings().environments.find((env) => env.id === target.environmentId);
+    if (!destination || destination.id === activeEnvironment.id) {
+      throw new Error('Scegli un altro ambiente di destinazione.');
+    }
+
+    const sourceTypography = { ...legacyPreferences, ...activeEnvironment.preferences };
+    const keepTypography = (note: Note) => ({
+      defaultFontSize: note.defaultFontSize ?? sourceTypography.defaultNoteFontSize,
+      defaultFontFamily: note.defaultFontFamily ?? sourceTypography.defaultNoteFontFamily,
+      defaultLineHeight: note.defaultLineHeight ?? sourceTypography.defaultNoteLineHeight,
+    });
+    let updatedSection: Section | null = null;
+    let updatedNotes: Note[] = [];
+    let openedNote: Note | null = null;
+    let sourceCalendarEventId: string | undefined;
+
+    if (source.kind === 'section') {
+      const current = allSectionsRef.current.find((section) => section.id === source.id && !section.deleted);
+      if (!current || isPinnedSection(current)) throw new Error('La sezione non è più disponibile.');
+      const now = nextUpdatedAt(current.updatedAt);
+      const isCopy = mode === 'copy';
+      const lastOrder = allSectionsRef.current.reduce((order, section) =>
+        (section.environmentId || DEFAULT_ENVIRONMENT_ID) === destination.id
+          ? Math.max(order, section.sortOrder) : order, 0);
+      updatedSection = {
+        ...current,
+        id: isCopy ? createId('sec') : current.id,
+        environmentId: destination.id,
+        sortOrder: lastOrder + 1,
+        createdAt: isCopy ? now : current.createdAt,
+        updatedAt: now,
+      };
+      const groups = new Map<string, string>();
+      const copyGroup = (id: string) => {
+        const existing = groups.get(id);
+        if (existing) return existing;
+        const next = createId('syncgrp');
+        groups.set(id, next);
+        return next;
+      };
+      const sectionId = updatedSection.id;
+      updatedNotes = allNotesRef.current
+        .filter((note) => note.sectionId === current.id && (!isCopy || !note.deleted))
+        .map((note) => ({
+          ...note,
+          ...keepTypography(note),
+          id: isCopy ? createId('note') : note.id,
+          sectionId,
+          environmentId: destination.id,
+          syncGroupId: isCopy && note.syncGroupId ? copyGroup(note.syncGroupId) : note.syncGroupId,
+          contentHtml: isCopy ? remapDateBlockLinks(note.contentHtml, copyGroup) : note.contentHtml,
+          createdAt: isCopy ? now : note.createdAt,
+          updatedAt: nextUpdatedAt(note.updatedAt, now),
+        }));
+    } else {
+      const section = allSectionsRef.current.find((item) => item.id === target.sectionId && !item.deleted);
+      if (!section || (!isPinnedSection(section) &&
+        (section.environmentId || DEFAULT_ENVIRONMENT_ID) !== destination.id)) {
+        throw new Error('La sezione di destinazione non è più disponibile.');
+      }
+      const current = allNotesRef.current.find((note) => note.id === source.id && !note.deleted) ??
+        (source.kind === 'note' ? source.draft : undefined);
+      if (!current) throw new Error('La nota di origine non è più disponibile.');
+      const now = nextUpdatedAt(current.updatedAt);
+      if (source.kind === 'note') {
+        if (source.saveDraft) await source.saveDraft();
+        const isCopy = mode === 'copy';
+        const isCalendarDestination = isPinnedSection(section);
+        const title = getEffectiveNoteTitle(current);
+        const linkedEvent = current.linkedEvent && isCalendarDestination
+          ? { ...current.linkedEvent, id: createId('local'), calendarId: undefined, title }
+          : current.linkedEvent;
+        openedNote = {
+          ...current,
+          ...keepTypography(current),
+          id: isCopy ? createId('note') : current.id,
+          sectionId: section.id,
+          environmentId: destination.id,
+          title,
+          linkedEvent,
+          pinned: false,
+          sortOrder: undefined,
+          syncGroupId: isCopy ? null : current.syncGroupId,
+          contentHtml: isCopy ? remapDateBlockLinks(current.contentHtml, () => null) : current.contentHtml,
+          createdAt: isCopy ? now : current.createdAt,
+          updatedAt: now,
+        };
+        updatedNotes = [openedNote];
+        if (!isCopy && current.sectionId === 'giornata' &&
+          current.linkedEvent && !current.linkedEvent.id.startsWith('local_')) {
+          sourceCalendarEventId = current.linkedEvent.id;
+        }
+      } else {
+        if (source.sourceHtml !== current.contentHtml) {
+          throw new Error('La nota di origine è cambiata. Riapri il menu del box data.');
+        }
+        const block = extractAllDateBlocksWithIndex(current.contentHtml)[source.blockIndex];
+        if (!block) throw new Error('Il box data di origine non è più disponibile.');
+        const transferableBlock = mode === 'copy'
+          ? { ...block, syncGroupId: null, innerHtml: remapDateBlockLinks(block.innerHtml, () => null) }
+          : block;
+        const existing = target.noteId
+          ? allNotesRef.current.find((note) => note.id === target.noteId && note.sectionId === section.id && !note.deleted)
+          : undefined;
+        if (target.noteId && (!existing || isPinnedSection(section))) {
+          throw new Error('La nota di destinazione non è più disponibile.');
+        }
+
+        if (existing) {
+          openedNote = {
+            ...existing,
+            contentHtml: appendDateBlockToHtml(existing.contentHtml, transferableBlock),
+            updatedAt: nextUpdatedAt(existing.updatedAt),
+          };
+        } else {
+          const inGiornata = isPinnedSection(section);
+          openedNote = {
+            id: createId('note'),
+            sectionId: section.id,
+            environmentId: destination.id,
+            dateIso: block.dateIso || current.dateIso,
+            title: block.title.trim() || 'Box data',
+            contentHtml: inGiornata
+              ? transferableBlock.innerHtml
+              : appendDateBlockToHtml('', transferableBlock),
+            linkedEvent: inGiornata && block.startTime ? {
+              id: createId('local'),
+              provider: 'google',
+              title: block.title.trim() || 'Box data',
+              dateIso: block.dateIso || current.dateIso,
+              startTime: block.startTime,
+              endTime: block.endTime || '',
+              attendees: [],
+            } : null,
+            syncGroupId: inGiornata ? transferableBlock.syncGroupId : null,
+            ...keepTypography(current),
+            createdAt: now,
+            updatedAt: now,
+          };
+        }
+        updatedNotes = [openedNote];
+        if (mode === 'move') {
+          const remainingHtml = removeDateBlockAtIndex(current.contentHtml, source.blockIndex);
+          if (remainingHtml === null) throw new Error('Il box data di origine non è più disponibile.');
+          updatedNotes.push({ ...current, contentHtml: remainingHtml, updatedAt: now });
+        }
+      }
+    }
+
+    await backend.saveTransferredContent(updatedSection, updatedNotes);
+    if (updatedSection) {
+      const section = updatedSection;
+      setAllSections((prev) => [...prev.filter((item) => item.id !== section.id), section]);
+    }
+    const updatedIds = new Set(updatedNotes.map((note) => note.id));
+    const mergeNotes = (notes: Note[]) => sortNotesDeterministic([
+      ...notes.filter((note) => !updatedIds.has(note.id)),
+      ...updatedNotes,
+    ]);
+    allNotesRef.current = mergeNotes(allNotesRef.current);
+    setAllNotes(mergeNotes);
+    if (sourceCalendarEventId) {
+      const eventId = sourceCalendarEventId;
+      updateEnvHiddenEventIds(activeEnvironment.id, (ids) =>
+        ids.includes(eventId) ? ids : [...ids, eventId]
+      );
+    }
+    scheduleDriveSync();
+
+    if (updatedSection) {
+      const sectionId = updatedSection.id;
+      showToast(`Sezione ${mode === 'move' ? 'spostata' : 'copiata'} in «${destination.name}»`, 'Apri', () => {
+        handleSwitchEnvironment(destination.id);
+        setActiveSectionId(sectionId);
+        setToast(null);
+      });
+    } else if (openedNote) {
+      const note = openedNote;
+      showToast(`${mode === 'move' ? 'Spostamento' : 'Copia'} completato in «${destination.name}»`, 'Apri', () => {
+        handleJumpToNote(note);
+        setToast(null);
+      });
+    }
+  };
 
   // Keep embedded DateSectionBlocks in sync with live sections & notes list
   useEffect(() => {
@@ -2767,8 +2933,9 @@ export const App: React.FC = () => {
       notes,
       activeSectionId: activeSection.id,
       activeNoteId: resolvedActiveNoteId,
+      canTransferBetweenEnvironments: environments.length > 1,
     });
-  }, [sections, notes, activeSection.id, resolvedActiveNoteId]);
+  }, [sections, notes, activeSection.id, resolvedActiveNoteId, environments.length]);
 
   // Handle inline DateSectionBlock actions: confirm -> move to Trash, move/copy to section or note, jump, unlink
   useEffect(() => {
@@ -3149,6 +3316,13 @@ export const App: React.FC = () => {
       showToast('Box data scollegato: le modifiche ora restano indipendenti');
     };
 
+    const onTransferDateBlock = (event: Event) => {
+      const detail = (event as CustomEvent<Extract<EnvironmentTransferSource, { kind: 'block' }>>).detail;
+      if (!detail) return;
+      const note = allNotesRef.current.find((item) => item.id === detail.id && !item.deleted);
+      if (note) setTransferSource({ ...detail, sourceHtml: note.contentHtml });
+    };
+    window.addEventListener('giorno:transfer-date-block', onTransferDateBlock);
     window.addEventListener('giorno:delete-date-block', onDeleteDateBlock);
     window.addEventListener('giorno:date-block-action', onDateBlockAction);
     window.addEventListener('giorno:open-link-sync', onOpenLinkSync);
@@ -3156,6 +3330,7 @@ export const App: React.FC = () => {
     window.addEventListener('giorno:jump-sync-note', onJumpSyncNote);
     window.addEventListener('giorno:date-block-unlinked', onDateBlockUnlinked);
     return () => {
+      window.removeEventListener('giorno:transfer-date-block', onTransferDateBlock);
       window.removeEventListener('giorno:delete-date-block', onDeleteDateBlock);
       window.removeEventListener('giorno:date-block-action', onDateBlockAction);
       window.removeEventListener('giorno:open-link-sync', onOpenLinkSync);
@@ -3294,6 +3469,10 @@ export const App: React.FC = () => {
     async (sectionId: string, color: SectionColorKey) => {
       const target = allSectionsRef.current.find((s) => s.id === sectionId && !s.deleted);
       if (!target || target.color === color) return;
+      if (isPinnedSection(target)) {
+        updateEnvironmentPreferences({ giornataColor: color });
+        return;
+      }
       const updated: Section = {
         ...target,
         color,
@@ -3303,7 +3482,7 @@ export const App: React.FC = () => {
       await backend.upsertSection(updated);
       scheduleDriveSync();
     },
-    [scheduleDriveSync]
+    [scheduleDriveSync, updateEnvironmentPreferences]
   );
 
   const handleRenameSection = useCallback(
@@ -3327,7 +3506,6 @@ export const App: React.FC = () => {
   // Sort custom sections while keeping "Giornata" strictly pinned at the top
   const handleSortSections = useCallback(
     async (mode: Exclude<SectionSortMode, 'manual'>) => {
-      const pinned = sections.filter(isPinnedSection);
       const custom = sections.filter((s) => !isPinnedSection(s));
 
       const sortedCustom = [...custom].sort((a, b) => {
@@ -3344,7 +3522,6 @@ export const App: React.FC = () => {
       });
 
       const updatedSections: Section[] = [
-        ...pinned.map((s) => ({ ...s, sortOrder: 0 })),
         ...sortedCustom.map((s, idx) => ({
           ...s,
           sortOrder: idx + 1,
@@ -3354,12 +3531,11 @@ export const App: React.FC = () => {
 
       const updatedById = new Map(updatedSections.map((s) => [s.id, s]));
       setAllSections((prev) => prev.map((s) => updatedById.get(s.id) || s));
-      setSectionSortMode(mode);
-      backend.patchUiSettings({ sectionSortMode: mode });
+      updateEnvironmentPreferences({ sectionSortMode: mode });
       await backend.saveSectionsOrder(updatedSections);
       scheduleDriveSync();
     },
-    [sections, scheduleDriveSync]
+    [sections, scheduleDriveSync, updateEnvironmentPreferences]
   );
 
   // Drag-and-drop reorder custom sections ("Giornata" can never be dragged or displaced)
@@ -3372,7 +3548,6 @@ export const App: React.FC = () => {
         return;
       }
 
-      const pinned = sections.filter(isPinnedSection);
       const custom = sections.filter((s) => !isPinnedSection(s) && s.id !== draggedId);
       const targetIdx = custom.findIndex((s) => s.id === targetId);
       if (targetIdx < 0) return;
@@ -3381,7 +3556,6 @@ export const App: React.FC = () => {
       custom.splice(insertIdx, 0, dragged);
 
       const updatedSections: Section[] = [
-        ...pinned.map((s) => ({ ...s, sortOrder: 0 })),
         ...custom.map((s, idx) => ({
           ...s,
           sortOrder: idx + 1,
@@ -3391,12 +3565,11 @@ export const App: React.FC = () => {
 
       const updatedById = new Map(updatedSections.map((s) => [s.id, s]));
       setAllSections((prev) => prev.map((s) => updatedById.get(s.id) || s));
-      setSectionSortMode('manual');
-      backend.patchUiSettings({ sectionSortMode: 'manual' });
+      updateEnvironmentPreferences({ sectionSortMode: 'manual' });
       await backend.saveSectionsOrder(updatedSections);
       scheduleDriveSync();
     },
-    [sections, scheduleDriveSync]
+    [sections, scheduleDriveSync, updateEnvironmentPreferences]
   );
 
   // Move Section to Trash (with confirmation)
@@ -3952,6 +4125,7 @@ export const App: React.FC = () => {
           }}
           onRenameSection={handleRenameSection}
           onChangeSectionColor={handleChangeSectionColor}
+          onTransferSection={environments.length > 1 ? (id) => setTransferSource({ kind: 'section', id }) : undefined}
           onRequestDeleteSection={handleRequestDeleteSection}
           auth={auth}
           onOpenSettings={(tab = 'preferences') => {
@@ -4015,6 +4189,9 @@ export const App: React.FC = () => {
             onJumpToNote={handleJumpToNote}
             onUnlinkSyncedCopy={handleUnlinkSyncedCopy}
             onOpenLinkSync={openLinkSyncForNote}
+            onTransferNote={environments.length > 1
+              ? (id, draft, saveDraft) => setTransferSource({ kind: 'note', id, draft, saveDraft })
+              : undefined}
             onRequestDeleteNote={handleRequestDeleteNote}
             onDiscardEmptyNote={handleDiscardEmptyNote}
             eventTitleOverrides={activeEnvEventTitleOverrides}
@@ -4083,6 +4260,7 @@ export const App: React.FC = () => {
               onJumpToNote={handleJumpToNote}
               onUnlinkSyncedCopy={handleUnlinkSyncedCopy}
               onOpenLinkSync={openLinkSyncForNote}
+              onTransferNote={environments.length > 1 ? (id) => setTransferSource({ kind: 'note', id }) : undefined}
               onRequestDeleteNote={handleRequestDeleteNote}
               onCreateNote={() => handleCreateNote()}
             />
@@ -4167,9 +4345,7 @@ export const App: React.FC = () => {
         <SettingsModal
           hideGiornataDaysWithoutNotes={hideGiornataDaysWithoutNotes}
           onChangeHideGiornataDaysWithoutNotes={(hide) => {
-            setHideGiornataDaysWithoutNotes(hide);
-            backend.patchUiSettings({ hideGiornataDaysWithoutNotes: hide });
-            scheduleDriveSync();
+            updateEnvironmentPreferences({ hideGiornataDaysWithoutNotes: hide });
           }}
           initialTab={settingsInitialTab}
           theme={theme}
@@ -4231,6 +4407,25 @@ export const App: React.FC = () => {
           loadingGoogleCalendars={loadingGoogleCalendars}
           onRefreshGoogleCalendars={refreshAvailableGoogleCalendars}
           onChangeGoogleCalendars={handleChangeGoogleCalendars}
+        />
+      )}
+
+      {transferSource && (
+        <EnvironmentTransferModal
+          source={transferSource}
+          title={transferSource.kind === 'section'
+            ? allSections.find((section) => section.id === transferSource.id)?.name || 'Sezione'
+            : transferSource.kind === 'block'
+              ? extractAllDateBlocksWithIndex(allNotes.find((note) => note.id === transferSource.id)?.contentHtml)
+                [transferSource.blockIndex]?.title || 'Box data'
+              : allNotes.find((note) => note.id === transferSource.id)?.title || transferSource.draft?.title || 'Nota'}
+          environments={environments.filter((env) => env.id !== activeEnvironment.id)}
+          sections={allSections.filter((section) => !section.deleted).map((section) => ({
+            ...section, environmentId: section.environmentId || DEFAULT_ENVIRONMENT_ID,
+          }))}
+          notes={notes}
+          onClose={() => setTransferSource(null)}
+          onTransfer={(mode, target) => handleEnvironmentTransfer(transferSource, mode, target)}
         />
       )}
 

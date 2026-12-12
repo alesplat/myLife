@@ -156,6 +156,10 @@ impl Database {
 
     pub fn upsert_section(&self, section: &Section) -> Result<Section, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        Self::upsert_section_on(&conn, section)
+    }
+
+    fn upsert_section_on(conn: &rusqlite::Connection, section: &Section) -> Result<Section, String> {
         let is_pinned = section.is_default || section.id == "giornata";
         let deleted = if is_pinned { false } else { section.deleted };
         let deleted_at = if is_pinned {
@@ -338,6 +342,10 @@ impl Database {
 
     pub fn upsert_note(&self, note: &Note) -> Result<Note, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        Self::upsert_note_on(&conn, note)
+    }
+
+    fn upsert_note_on(conn: &rusqlite::Connection, note: &Note) -> Result<Note, String> {
         let linked_json = note
             .linked_event
             .as_ref()
@@ -383,6 +391,18 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
         Ok(note.clone())
+    }
+
+    pub fn save_transferred_content(&self, section: Option<&Section>, notes: &[Note]) -> Result<(), String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        if let Some(section) = section {
+            Self::upsert_section_on(&tx, section)?;
+        }
+        for note in notes {
+            Self::upsert_note_on(&tx, note)?;
+        }
+        tx.commit().map_err(|e| e.to_string())
     }
 
     pub fn soft_delete_note(&self, note_id: &str) -> Result<(), String> {
@@ -821,10 +841,38 @@ impl Database {
             let timestamp = |value: &serde_json::Value| {
                 value.get("updatedAt").and_then(|v| v.as_str()).unwrap_or("").to_owned()
             };
-            let mut merged = match local_ui.as_ref() {
-                Some(local) if timestamp(local) > timestamp(remote_ui) => local.clone(),
-                _ => remote_ui.clone(),
+            let (preferred, alternate) = match local_ui.as_ref() {
+                Some(local) if timestamp(local) > timestamp(remote_ui) => (local, Some(remote_ui)),
+                other => (remote_ui, other),
             };
+            let mut merged = preferred.clone();
+            if let (Some(environments), Some(alternate_environments)) = (
+                merged.get_mut("environments").and_then(|value| value.as_array_mut()),
+                alternate.and_then(|value| value.get("environments")).and_then(|value| value.as_array()),
+            ) {
+                let by_id: HashMap<_, _> = alternate_environments.iter()
+                    .filter_map(|environment| Some((environment.get("id")?.as_str()?, environment)))
+                    .collect();
+                for environment in environments {
+                    let Some(alternate_env) = environment.get("id").and_then(|id| id.as_str())
+                        .and_then(|id| by_id.get(id)) else { continue };
+                    let Some(preferences) = alternate_env.get("preferences").filter(|value| value.is_object())
+                        else { continue };
+                    let alternate_time = alternate_env.get("preferencesUpdatedAt");
+                    let alternate_stamp = alternate_time.and_then(|value| value.as_str()).unwrap_or("");
+                    let current_stamp = environment.get("preferencesUpdatedAt")
+                        .and_then(|value| value.as_str()).unwrap_or("");
+                    if environment.get("preferences").is_some() && alternate_stamp <= current_stamp {
+                        continue;
+                    }
+                    if let Some(fields) = environment.as_object_mut() {
+                        fields.insert("preferences".to_string(), preferences.clone());
+                        if let Some(time) = alternate_time {
+                            fields.insert("preferencesUpdatedAt".to_string(), time.clone());
+                        }
+                    }
+                }
+            }
             let local_ai = local_ui.as_ref().and_then(|local| local.get("aiPreferences"))
                 .filter(|value| value.is_object());
             let remote_ai = remote_ui.get("aiPreferences").filter(|value| value.is_object());

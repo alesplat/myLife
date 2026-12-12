@@ -105,6 +105,7 @@ interface NoteEditorProps {
   onClearSearchHighlight?: () => void;
   onMobileBack?: () => void;
   onPatchNote: (noteId: string, patch: NotePatch) => void;
+  onTransferNote?: (noteId: string) => void;
   onMoveNoteToSection: (noteId: string, targetSectionId: string) => void;
   onCopyNoteToSection: (noteId: string, targetSectionId: string) => void;
   onJumpToNote: (targetNote: Note, syncGroupId?: string | null) => void;
@@ -134,6 +135,7 @@ interface ActiveNoteEditorProps {
   onClearSearchHighlight?: () => void;
   onMobileBack?: () => void;
   onPatchNote: (noteId: string, patch: NotePatch) => void;
+  onTransferNote?: (noteId: string) => void;
   onMoveNoteToSection: (noteId: string, targetSectionId: string) => void;
   onCopyNoteToSection: (noteId: string, targetSectionId: string) => void;
   onJumpToNote: (targetNote: Note, syncGroupId?: string | null) => void;
@@ -157,6 +159,7 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
   onClearSearchHighlight,
   onMobileBack,
   onPatchNote,
+  onTransferNote,
   onMoveNoteToSection,
   onCopyNoteToSection,
   onJumpToNote,
@@ -169,10 +172,11 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
   const defaultNoteFontFamily = note.defaultFontFamily ?? globalDefaultFontFamily;
   const defaultNoteLineHeight = note.defaultLineHeight ?? globalDefaultLineHeight;
   const noteTypography = useMemo(() => ({
+    noteId: note.id,
     fontSize: defaultNoteFontSize,
     fontFamily: defaultNoteFontFamily,
     lineHeight: defaultNoteLineHeight,
-  }), [defaultNoteFontSize, defaultNoteFontFamily, defaultNoteLineHeight]);
+  }), [note.id, defaultNoteFontSize, defaultNoteFontFamily, defaultNoteLineHeight]);
 
   // Locked note ID for the entire lifecycle of this keyed instance
   const lockedNoteId = note.id;
@@ -426,14 +430,17 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
     };
   }, [lockedNoteId, autoFocusTitle, searchJumpTarget]);
 
-  const sortableDateBlocks = useEditorState({
+  const dateBlockSort = useEditorState({
     editor,
     selector: ({ editor: current }) => {
       let count = 0;
+      let originalCount = 0;
       current?.state.doc.forEach((node) => {
-        if (node.type.name === 'dateSectionBlock') count++;
+        if (node.type.name !== 'dateSectionBlock') return;
+        count++;
+        if (node.attrs.originalOrder !== null) originalCount++;
       });
-      return count > 1;
+      return { sortable: count > 1, restorable: originalCount > 1 };
     },
   });
 
@@ -564,6 +571,15 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
                   aria-label="Sposta nota nella sezione"
                 >
                   <div className="m3-dropdown-header">Sposta nota in...</div>
+                  {onTransferNote && (
+                    <button type="button" className="m3-dropdown-item" role="menuitem" onClick={() => {
+                      setHeaderMenu(null);
+                      setMobileHeaderActionsOpen(false);
+                      onTransferNote(lockedNoteId);
+                    }}>
+                      <span className="m3-dropdown-item-main">Trasferisci in un altro ambiente</span>
+                    </button>
+                  )}
                   {otherSections.length === 0 ? (
                     <div className="m3-dropdown-empty">
                       Crea una nuova sezione a sinistra per poter spostare le note.
@@ -627,6 +643,15 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
                   aria-label="Copia nota nella sezione"
                 >
                   <div className="m3-dropdown-header">Copia nota in...</div>
+                  {onTransferNote && (
+                    <button type="button" className="m3-dropdown-item" role="menuitem" onClick={() => {
+                      setHeaderMenu(null);
+                      setMobileHeaderActionsOpen(false);
+                      onTransferNote(lockedNoteId);
+                    }}>
+                      <span className="m3-dropdown-item-main">Trasferisci in un altro ambiente</span>
+                    </button>
+                  )}
                   <div className="m3-dropdown-scroll">
                     {copyTargetSections.map((sec) => {
                       const secPal = SECTION_PALETTES[sec.color] || SECTION_PALETTES.sage;
@@ -1055,7 +1080,7 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
             }}
           />
 
-          {sortableDateBlocks && (
+          {dateBlockSort?.sortable && (
             <div className="m3-dropdown-anchor" ref={sortDateBlocksAnchorRef}>
               <button type="button" className="tb-btn" aria-label="Ordina box data"
                 title="Ordina box data" aria-haspopup="menu" aria-expanded={openMenu === 'sortDateBlocks'}
@@ -1066,14 +1091,19 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
               <ToolbarPopover open={openMenu === 'sortDateBlocks'} anchorRef={sortDateBlocksAnchorRef}
                 onClose={() => setOpenMenu((menu) => menu === 'sortDateBlocks' ? null : menu)}
                 className="m3-dropdown-menu" role="menu" ariaLabel="Ordina box data">
-                {(['asc', 'desc'] as const).map((direction) => (
+                {([
+                  ['asc', 'Dal più vecchio al più recente'],
+                  ['desc', 'Dal più recente al più vecchio'],
+                  ['original', 'Ripristina originale'],
+                ] as const).map(([direction, label]) => (
                   <button key={direction} type="button" role="menuitem" className="m3-dropdown-item"
+                    disabled={direction === 'original' && !dateBlockSort.restorable}
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => {
                       if (editor?.isEditable) sortDateBlocks(editor, direction);
                       setOpenMenu(null);
                     }}>
-                    {direction === 'asc' ? 'Dal più vecchio al più recente' : 'Dal più recente al più vecchio'}
+                    {label}
                   </button>
                 ))}
               </ToolbarPopover>
@@ -1232,6 +1262,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   onClearSearchHighlight,
   onMobileBack,
   onPatchNote,
+  onTransferNote,
   onMoveNoteToSection,
   onCopyNoteToSection,
   onJumpToNote,
@@ -1304,6 +1335,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       onClearSearchHighlight={onClearSearchHighlight}
       onMobileBack={onMobileBack}
       onPatchNote={onPatchNote}
+      onTransferNote={onTransferNote}
       onMoveNoteToSection={onMoveNoteToSection}
       onCopyNoteToSection={onCopyNoteToSection}
       onJumpToNote={onJumpToNote}

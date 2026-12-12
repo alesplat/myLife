@@ -130,6 +130,7 @@ const FeedNoteBody: React.FC<FeedNoteBodyProps> = ({
   onSelectionStateChange,
 }) => {
   const bodyRef = useRef<HTMLDivElement>(null);
+  const scrollAfterCollapse = useRef(false);
   const [hasOverflow, setHasOverflow] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const lockedNoteId = note.id;
@@ -140,8 +141,8 @@ const FeedNoteBody: React.FC<FeedNoteBodyProps> = ({
   const fontFamily = typographyNote?.defaultFontFamily ?? defaultNoteFontFamily;
   const lineHeight = typographyNote?.defaultLineHeight ?? defaultNoteLineHeight;
   const noteTypography = useMemo(
-    () => ({ fontSize, fontFamily, lineHeight }),
-    [fontSize, fontFamily, lineHeight]
+    () => ({ noteId: note.id, fontSize, fontFamily, lineHeight }),
+    [note.id, fontSize, fontFamily, lineHeight]
   );
   const noteTypographyVars = useMemo(
     () => buildNoteTypographyVars(fontSize, fontFamily, lineHeight) as React.CSSProperties,
@@ -248,6 +249,16 @@ const FeedNoteBody: React.FC<FeedNoteBodyProps> = ({
   }, [collapsible, searchHighlightQuery, searchHighlightToken]);
 
   const collapsed = collapsible && hasOverflow && !expanded;
+  useLayoutEffect(() => {
+    if (!collapsed || !scrollAfterCollapse.current) return;
+    scrollAfterCollapse.current = false;
+    const card = bodyRef.current?.closest('.giornata-note-card, .giornata-event-card');
+    const feed = card?.closest('.giornata-feed-scroll');
+    if (!card || !feed) return;
+    const dayHeader = card.closest('.giornata-day-block')?.querySelector('.giornata-day-header');
+    const headerHeight = dayHeader?.getBoundingClientRect().height ?? 0;
+    feed.scrollTop += card.getBoundingClientRect().top - feed.getBoundingClientRect().top - headerHeight - 8;
+  }, [collapsed]);
   return (
     <div className="giornata-note-body" style={noteTypographyVars}>
       <div
@@ -264,7 +275,8 @@ const FeedNoteBody: React.FC<FeedNoteBodyProps> = ({
         <button type="button" className="pill-btn tonal giornata-note-expand" aria-expanded={expanded}
           onClick={(event) => {
             event.stopPropagation();
-            setExpanded((value) => !value);
+            scrollAfterCollapse.current = expanded;
+            setExpanded(!expanded);
           }}>
           {expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
           {expanded ? 'Riduci' : 'Espandi'}
@@ -279,6 +291,7 @@ interface NoteQuickActionsProps {
   section: Section;
   sections: Section[];
   allNotes: Note[];
+  onTransferNote?: (note: Note) => void;
   onOpenFullscreen?: (note: Note) => void;
   onStoredAction?: (action: () => void) => void;
   onMoveNoteToSection: (noteId: string, targetSectionId: string) => void;
@@ -297,6 +310,7 @@ const NoteQuickActions: React.FC<NoteQuickActionsProps> = ({
   section,
   sections,
   allNotes,
+  onTransferNote,
   onOpenFullscreen,
   onStoredAction,
   onMoveNoteToSection,
@@ -451,6 +465,17 @@ const NoteQuickActions: React.FC<NoteQuickActionsProps> = ({
                 </span>
                 <ChevronRight size={12} style={{ opacity: 0.55 }} />
               </button>
+
+              {onTransferNote && (
+                <button type="button" role="menuitem" className="m3-dropdown-item" onClick={(event) => {
+                  event.stopPropagation();
+                  setMenu(null);
+                  setMobileActionsOpen(false);
+                  onTransferNote(note);
+                }}>
+                  <span className="m3-dropdown-item-main">Trasferisci in un altro ambiente</span>
+                </button>
+              )}
 
               {canLinkSync && onOpenLinkSync && (
                 <button
@@ -926,6 +951,7 @@ interface GiornataFeedViewProps {
   notesInSection: Note[];
   allEvents: CalendarEvent[];
   availableGoogleCalendars?: GoogleCalendarInfo[];
+  onTransferNote?: (id: string, draft?: Note, saveDraft?: () => Promise<void> | undefined) => void;
   onSelectNote: (noteId: string) => void;
   onPatchNote: (noteId: string, patch: NotePatch) => void;
   onCreateNoteForDate: (
@@ -991,6 +1017,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   notesInSection,
   allEvents,
   availableGoogleCalendars = [],
+  onTransferNote,
   onSelectNote,
   onPatchNote,
   onCreateNoteForDate,
@@ -1798,6 +1825,14 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     });
   };
 
+  const openNoteTransfer = onTransferNote
+    ? (note: Note) => {
+        const draft = eventCommentDraftRef.current;
+        if (draft?.id === note.id) onTransferNote(note.id, draft, () => saveEventCommentDraft(draft));
+        else onTransferNote(note.id);
+      }
+    : undefined;
+
   const deleteEventComment = (note: Note) => {
     const draft = eventCommentDraftRef.current;
     if (draft?.id !== note.id) {
@@ -2441,6 +2476,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
 
                             {linkedNote && showEventEditor && (
                               <NoteQuickActions
+                                onTransferNote={openNoteTransfer}
                                 note={linkedNote}
                                 onStoredAction={savedNote ? undefined : (action) =>
                                   runEventDraftAction(linkedNote, action)
@@ -2467,6 +2503,22 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                             )}
                             {!showEventEditor && (
                               <div className="giornata-card-actions">
+                                {onTransferNote && (
+                                  <button type="button" className="icon-btn-sm"
+                                    title="Trasferisci in un altro ambiente"
+                                    aria-label="Trasferisci in un altro ambiente"
+                                    onMouseDown={(event) => event.preventDefault()}
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      if (savedNote) onTransferNote(savedNote.id);
+                                      else {
+                                        const comment = createEventCommentDraft(dayIso, effectiveEvent);
+                                        onTransferNote(comment.id, comment);
+                                      }
+                                    }}>
+                                    <FolderInput size={12} />
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   className="icon-btn-sm trash-hover-danger"
@@ -2625,6 +2677,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                                 {format(parseISO(note.updatedAt), 'HH:mm')}
                               </span>
                               <NoteQuickActions
+                                onTransferNote={openNoteTransfer}
                                 note={note}
                                 section={section}
                                 sections={sections}
@@ -2736,6 +2789,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <NoteQuickActions
+                    onTransferNote={openNoteTransfer}
                     note={fsNote}
                     onStoredAction={fullscreenSavedNote ? undefined : (action) =>
                       runEventDraftAction(fsNote, action)

@@ -53,6 +53,7 @@ interface SidebarProps {
   onSelectTrash: () => void;
   onNewSection: () => void;
   onRenameSection: (sectionId: string, nextName: string) => void;
+  onTransferSection?: (sectionId: string) => void;
   onChangeSectionColor: (sectionId: string, color: SectionColorKey) => void;
   onRequestDeleteSection: (section: Section) => void;
   auth: AuthStatus;
@@ -82,6 +83,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectTrash,
   onNewSection,
   onRenameSection,
+  onTransferSection,
   onChangeSectionColor,
   onRequestDeleteSection,
   auth,
@@ -640,6 +642,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       <span className="m3-dropdown-item-main">
                         <Pencil size={12} />
                         <span>Rinomina sezione</span>
+                      </span>
+                    </button>
+                  )}
+
+                  {!isPinned && onTransferSection && (
+                    <button
+                      type="button"
+                      className="m3-dropdown-item"
+                      onClick={() => {
+                        setColorMenuSectionId(null);
+                        onTransferSection(section.id);
+                      }}
+                    >
+                      <span className="m3-dropdown-item-main">
+                        <Layers size={12} />
+                        <span>Trasferisci in un altro ambiente</span>
                       </span>
                     </button>
                   )}

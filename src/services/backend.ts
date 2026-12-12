@@ -1,3 +1,4 @@
+import { SECTION_PALETTES } from '../theme';
 import { invoke } from '@tauri-apps/api/core';
 import { format } from 'date-fns';
 import type {
@@ -14,6 +15,7 @@ import type {
   SyncResult,
   ThemeMode,
   UiSettings,
+  EnvironmentPreferences,
   WorkspaceEnvironment,
 } from '../types';
 import {
@@ -309,6 +311,37 @@ export function resolveDefaultEnvironmentId(
   return work.id;
 }
 
+function normalizeEnvironmentPreferences(raw: Partial<EnvironmentPreferences>): Partial<EnvironmentPreferences> {
+  const values: Partial<EnvironmentPreferences> = {};
+  if (typeof raw.hideGiornataDaysWithoutNotes === 'boolean') {
+    values.hideGiornataDaysWithoutNotes = raw.hideGiornataDaysWithoutNotes;
+  }
+  if (raw.theme === 'light' || raw.theme === 'dark') values.theme = raw.theme;
+  if (raw.surfaceTintMode === 'static' || raw.surfaceTintMode === 'dynamic') values.surfaceTintMode = raw.surfaceTintMode;
+  if (raw.staticSurfaceColor === 'neutral' || (raw.staticSurfaceColor &&
+      Object.prototype.hasOwnProperty.call(SECTION_PALETTES, raw.staticSurfaceColor))) {
+    values.staticSurfaceColor = raw.staticSurfaceColor;
+  }
+  if (raw.giornataColor && Object.prototype.hasOwnProperty.call(SECTION_PALETTES, raw.giornataColor)) {
+    values.giornataColor = raw.giornataColor;
+  }
+  if (raw.uiFontScale === 'small' || raw.uiFontScale === 'default' || raw.uiFontScale === 'large') {
+    values.uiFontScale = raw.uiFontScale;
+  }
+  const size = raw.defaultNoteFontSize;
+  if (typeof size === 'number' && size >= 11 && size <= 32) values.defaultNoteFontSize = Math.round(size);
+  if (typeof raw.defaultNoteFontFamily === 'string' && raw.defaultNoteFontFamily.trim()) {
+    values.defaultNoteFontFamily = raw.defaultNoteFontFamily.trim();
+  }
+  if (raw.defaultNoteLineHeight && VALID_LINE_HEIGHTS.has(raw.defaultNoteLineHeight)) {
+    values.defaultNoteLineHeight = raw.defaultNoteLineHeight;
+  }
+  if (raw.sectionSortMode && ['manual', 'name-asc', 'name-desc', 'created-asc', 'created-desc'].includes(raw.sectionSortMode)) {
+    values.sectionSortMode = raw.sectionSortMode;
+  }
+  return values;
+}
+
 function normalizeEnvironments(raw: unknown): WorkspaceEnvironment[] {
   if (!Array.isArray(raw) || raw.length === 0) {
     return DEFAULT_ENVIRONMENTS.map((e) => ({ ...e }));
@@ -330,6 +363,10 @@ function normalizeEnvironments(raw: unknown): WorkspaceEnvironment[] {
           ? obj.includeTeams
           : id === DEFAULT_ENVIRONMENT_ID,
     };
+    if (obj.preferences && typeof obj.preferences === 'object') {
+      env.preferences = normalizeEnvironmentPreferences(obj.preferences);
+      if (typeof obj.preferencesUpdatedAt === 'string') env.preferencesUpdatedAt = obj.preferencesUpdatedAt;
+    }
     if (Array.isArray(obj.googleCalendars)) {
       env.googleCalendars = normalizeGoogleCalendars(obj.googleCalendars, []);
     }
@@ -955,6 +992,24 @@ export const backend = {
     return updated;
   },
 
+  async saveTransferredContent(section: Section | null, notes: Note[]): Promise<void> {
+    if (isTauriRuntime()) {
+      return enqueueTauriWrite(() => invoke<void>('save_transferred_content', { section, notes }));
+    }
+    hydrateWebStoreIfNeeded();
+    if (section) {
+      memSections = [...memSections.filter((item) => item.id !== section.id), section];
+      markSectionsDirty([section.id]);
+      flushSectionsToStorage();
+    }
+    if (notes.length) {
+      const updated = new Set(notes.map((note) => note.id));
+      memNotes = sortNotesStable([...memNotes.filter((note) => !updated.has(note.id)), ...notes]);
+      markNotesDirty(notes.map((note) => note.id));
+      flushNotesToStorage();
+    }
+  },
+
   async saveSectionsOrder(orderedSections: Section[]): Promise<void> {
     if (isTauriRuntime()) {
       await Promise.all(
@@ -1169,11 +1224,13 @@ export const backend = {
     defaultFontSize?: number;
     defaultFontFamily?: string;
     defaultLineHeight?: string;
-  }): Promise<void> {
+  }, noteIds: ReadonlySet<string>): Promise<void> {
+    if (noteIds.size === 0) return;
     if (isTauriRuntime()) {
       return enqueueTauriWrite(async () => {
         const all = await this.listAllNotes();
         for (const n of all) {
+          if (!noteIds.has(n.id)) continue;
           let changed = false;
           const next: Note = { ...n };
           if (defaults.defaultFontSize !== undefined && next.defaultFontSize == null) {
@@ -1199,6 +1256,7 @@ export const backend = {
     hydrateWebStoreIfNeeded();
     const touchedIds: string[] = [];
     memNotes = memNotes.map((n) => {
+      if (!noteIds.has(n.id)) return n;
       let changed = false;
       const next: Note = { ...n };
       if (defaults.defaultFontSize !== undefined && next.defaultFontSize == null) {

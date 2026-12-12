@@ -61,6 +61,15 @@ fn upsert_note(state: State<'_, AppState>, note: Note) -> Result<Note, String> {
 }
 
 #[tauri::command]
+fn save_transferred_content(
+    state: State<'_, AppState>,
+    section: Option<Section>,
+    notes: Vec<Note>,
+) -> Result<(), String> {
+    state.db.save_transferred_content(section.as_ref(), &notes)
+}
+
+#[tauri::command]
 fn delete_note(state: State<'_, AppState>, note_id: String) -> Result<(), String> {
     state.db.soft_delete_note(&note_id)
 }
@@ -213,6 +222,7 @@ pub fn run() {
             list_notes,
             list_all_notes,
             upsert_note,
+            save_transferred_content,
             delete_note,
             restore_note,
             permanently_delete_note,
