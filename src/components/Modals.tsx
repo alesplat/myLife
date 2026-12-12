@@ -2111,15 +2111,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               AI
             </button>
           </div>
-          {activeTab === 'preferences' && (
-            <div className="settings-environment-scope">
-              <span className="settings-environment-icon"><Layers size={17} aria-hidden="true" /></span>
-              <div>
-                <span>Ambiente in modifica</span>
-                <strong>{activeEnvironmentName}</strong>
-              </div>
+          <div className="settings-environment-scope">
+            <span className="settings-environment-icon"><Layers size={17} aria-hidden="true" /></span>
+            <div>
+              <span>Ambiente in modifica</span>
+              <strong>{activeEnvironmentName}</strong>
             </div>
-          )}
+          </div>
         </div>
 
         <div ref={prefSectionRef} className="settings-modal-body">

@@ -913,7 +913,7 @@ body.is-resizing-pane * {
 
 .calendar-month-selectors {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 4.1rem;
+  grid-template-columns: minmax(0, 1fr) max(82px, 4.65rem);
   align-items: center;
   gap: 4px;
 }
@@ -3553,6 +3553,21 @@ body.is-resizing-pane * {
   max-width: calc(100vw - 24px);
   padding: 12px 12px 10px;
   border-radius: 18px;
+}
+
+@media (max-width: 360px) {
+  .calendar-month-navigation {
+    grid-template-columns: 22px minmax(0, 1fr) 22px;
+  }
+
+  .calendar-month-selectors {
+    grid-template-columns: minmax(0, 1fr) max(74px, 4.25rem);
+  }
+
+  .giornata-cal-popover,
+  .date-block-cal-popover {
+    padding-inline: 8px;
+  }
 }
 
 .date-block-cal-popover.right-aligned {
