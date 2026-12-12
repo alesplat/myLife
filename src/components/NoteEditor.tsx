@@ -75,6 +75,7 @@ import { ToolbarPopover } from './ToolbarPopover';
 import { EventPeopleBadge } from './EventPeopleBadge';
 import { AiAssistButton } from './AiAssistButton';
 import { SelectionAiBubble } from './SelectionAiBubble';
+import { ScrollJumpButton } from './ScrollJumpButton';
 import { htmlToPlainText } from '../services/aiService';
 import { hasSyncedDateBlock, normalizeHtmlForEditorCompare } from '../utils/dateBlockSync';
 import { resolveCalendarBadge } from '../utils/calendarBadge';
@@ -1202,6 +1203,7 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
           contextLabel={`Nota: ${note.title.trim() || 'Senza titolo'}`}
         />
       </div>
+      <ScrollJumpButton scrollRef={bodyScrollRef} resetKey={note.id} />
       </main>
     </>
   );
