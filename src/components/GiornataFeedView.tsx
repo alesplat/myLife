@@ -89,6 +89,13 @@ function hasUnwrittenEventComment(note: Note | null | undefined): boolean {
   return Boolean(note?.linkedEvent && !note.syncGroupId && isNoteContentEmpty(note.contentHtml));
 }
 
+function hasGiornataNoteContent(note: Note): boolean {
+  const isCalendarNote = note.linkedEvent && !note.linkedEvent.id.startsWith('local_');
+  return !note.deleted && (
+    !isNoteContentEmpty(note.contentHtml) || (!isCalendarNote && Boolean(note.title.trim()))
+  );
+}
+
 function timeSortKey(raw: string | undefined | null): number {
   if (!raw) return 99999;
   const trimmed = raw.trim();
@@ -483,17 +490,6 @@ const NoteQuickActions: React.FC<NoteQuickActionsProps> = ({
                 <ChevronRight size={12} style={{ opacity: 0.55 }} />
               </button>
 
-              {onTransferNote && (
-                <button type="button" role="menuitem" className="m3-dropdown-item" onClick={(event) => {
-                  event.stopPropagation();
-                  setMenu(null);
-                  setMobileActionsOpen(false);
-                  onTransferNote(note);
-                }}>
-                  <span className="m3-dropdown-item-main">Trasferisci in un altro ambiente</span>
-                </button>
-              )}
-
               {canLinkSync && onOpenLinkSync && (
                 <button
                   type="button"
@@ -632,6 +628,19 @@ const NoteQuickActions: React.FC<NoteQuickActionsProps> = ({
                     </span>
                   </button>
                   <div className="sync-copies-divider" />
+                  {onTransferNote && (
+                    <button type="button" role="menuitem" className="m3-dropdown-item" onClick={(event) => {
+                      event.stopPropagation();
+                      setMenu(null);
+                      setMobileActionsOpen(false);
+                      onTransferNote(note);
+                    }}>
+                      <span className="m3-dropdown-item-main">
+                        <FolderInput size={13} style={{ flexShrink: 0 }} />
+                        <span>Trasferisci in un altro ambiente</span>
+                      </span>
+                    </button>
+                  )}
                   {otherSections.length === 0 ? (
                     <div className="m3-dropdown-empty">
                       Crea una sezione a sinistra per spostare la nota.
@@ -1344,10 +1353,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   }, [selectedDateIso, rangeStartIso, rangeEndIso]);
 
   const daysWithNotes = useMemo(() => new Set(
-    notesInSection.filter((note) => !note.deleted && (
-      !isNoteContentEmpty(note.contentHtml) || note.syncGroupId ||
-      (!note.linkedEvent && note.title.trim())
-    )).map((note) => note.dateIso)
+    notesInSection.filter(hasGiornataNoteContent).map((note) => note.dateIso)
   ), [notesInSection]);
   const editingDateIso = eventCommentDraft?.dateIso ??
     notesInSection.find((note) => note.id === focusedNoteId)?.dateIso;
@@ -1359,7 +1365,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
 
   const visibleDays = useMemo(() => {
     if (hideDaysWithoutNotes) {
-      const dates = new Set(daysWithNotes);
+      const dates = new Set([todayIso, ...daysWithNotes]);
       if (revealedDateIso) dates.add(revealedDateIso);
       if (editingDateIso) dates.add(editingDateIso);
       return [...dates].filter((day) =>
@@ -1571,6 +1577,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   }, [allEvents]);
 
   const datesWithContent = useMemo(() => {
+    if (hideDaysWithoutNotes) return daysWithNotes;
     const set = new Set<string>();
     for (const n of notesInSection) {
       if (!n.deleted) set.add(n.dateIso);
@@ -1579,7 +1586,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
       set.add(ev.dateIso);
     }
     return set;
-  }, [notesInSection, allEvents]);
+  }, [notesInSection, allEvents, daysWithNotes, hideDaysWithoutNotes]);
 
   const monthDays = useMemo(() => calendarMonthDays(calendarMonthDate), [calendarMonthDate]);
 
@@ -2222,16 +2229,16 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
             </button>
           </div>
 
-          {hideDaysWithoutNotes && visibleDays.length === 0 && (
-            <p className="giornata-filter-empty">Nessuna data con note in questo intervallo.</p>
-          )}
-
           {visibleDays.map((dayIso, index) => {
             const startsMonth = index === 0 || dayIso.slice(0, 7) !== visibleDays[index - 1].slice(0, 7);
             const isToday = dayIso === todayIso;
             const isEditingDay = Boolean(focusedNoteObj && focusedNoteObj.dateIso === dayIso);
+            const showUnannotatedEvents = !hideDaysWithoutNotes || isToday || dayIso === revealedDateIso;
             const rawDayEvents = eventsByDate.get(dayIso) || [];
-            const dayNotes = notesByDate.get(dayIso) || [];
+            const savedDayNotes = notesByDate.get(dayIso) || [];
+            const dayNotes = showUnannotatedEvents ? savedDayNotes : savedDayNotes.filter((note) =>
+              hasGiornataNoteContent(note) || note.id === focusedNoteId || note.id === fullscreenNoteId
+            );
 
             // Map synced events to at most one primary linked note so extra notes are always shown
             const eventNoteMap = new Map<string, Note>();
@@ -2246,7 +2253,10 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
             }
 
             // Sort appointments by live calendar start time
-            const dayEvents = [...rawDayEvents].sort((a, b) => {
+            const dayEvents = rawDayEvents.filter((event) =>
+              showUnannotatedEvents || eventNoteMap.has(event.id) ||
+              (eventCommentDraft?.dateIso === dayIso && eventCommentDraft.linkedEvent?.id === event.id)
+            ).sort((a, b) => {
               const noteA = eventNoteMap.get(a.id);
               const noteB = eventNoteMap.get(b.id);
               const startA = a.startTime || noteA?.linkedEvent?.startTime;

@@ -2739,12 +2739,6 @@ body.is-resizing-pane * {
   margin-top: 6px;
 }
 
-.giornata-filter-empty {
-  color: var(--text-secondary);
-  text-align: center;
-  font-size: 0.875rem;
-}
-
 .giornata-note-body .tiptap {
   min-height: 44px;
   caret-color: var(--accent);

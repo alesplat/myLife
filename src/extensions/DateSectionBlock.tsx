@@ -1007,27 +1007,6 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
                     <ChevronRight size={12} style={{ opacity: 0.55 }} />
                   </button>
 
-                  {parentNoteId && canTransferBetweenEnvironments && (
-                    <button type="button" role="menuitem" className="m3-dropdown-item"
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => {
-                        const pos = typeof getPos === 'function' ? getPos() : undefined;
-                        if (typeof pos !== 'number') return;
-                        let blockIndex = 0;
-                        editor.state.doc.nodesBetween(0, pos, (child, offset) => {
-                          if (child.type.name === 'dateSectionBlock' && offset < pos) blockIndex++;
-                        });
-                        setMenu(null);
-                        setMobileActionsOpen(false);
-                        setIsFullscreen(false);
-                        window.dispatchEvent(new CustomEvent('giorno:transfer-date-block', {
-                          detail: { kind: 'block', id: parentNoteId, blockIndex },
-                        }));
-                      }}>
-                      <span className="m3-dropdown-item-main">Trasferisci in un altro ambiente</span>
-                    </button>
-                  )}
-
                   {!(syncGroupId && otherSyncedCopies.length > 0) && (
                     <button
                       type="button"
@@ -1154,6 +1133,29 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
                         </span>
                       </button>
                       <div className="sync-copies-divider" />
+                      {parentNoteId && canTransferBetweenEnvironments && (
+                        <button type="button" role="menuitem" className="m3-dropdown-item"
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => {
+                            const pos = typeof getPos === 'function' ? getPos() : undefined;
+                            if (typeof pos !== 'number') return;
+                            let blockIndex = 0;
+                            editor.state.doc.nodesBetween(0, pos, (child, offset) => {
+                              if (child.type.name === 'dateSectionBlock' && offset < pos) blockIndex++;
+                            });
+                            setMenu(null);
+                            setMobileActionsOpen(false);
+                            setIsFullscreen(false);
+                            window.dispatchEvent(new CustomEvent('giorno:transfer-date-block', {
+                              detail: { kind: 'block', id: parentNoteId, blockIndex },
+                            }));
+                          }}>
+                          <span className="m3-dropdown-item-main">
+                            <FolderInput size={13} style={{ flexShrink: 0 }} />
+                            <span>Trasferisci in un altro ambiente</span>
+                          </span>
+                        </button>
+                      )}
                       <div className="m3-dropdown-scroll">
                         {sections.map((sec) => {
                           const secPal = SECTION_PALETTES[sec.color] || SECTION_PALETTES.slate;
