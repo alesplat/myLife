@@ -1806,6 +1806,8 @@ export const NewSectionModal: React.FC<NewSectionModalProps> = ({ onClose, onCre
 export type SettingsModalTab = 'preferences' | 'account' | 'ai';
 
 interface SettingsModalProps {
+  hideGiornataDaysWithoutNotes: boolean;
+  onChangeHideGiornataDaysWithoutNotes: (hide: boolean) => void;
   initialTab?: SettingsModalTab;
   theme: ThemeMode;
   surfaceTintMode: SurfaceTintMode;
@@ -1861,6 +1863,8 @@ const NOTE_GAP_PREVIEW: Record<string, string> = {
 
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
+  hideGiornataDaysWithoutNotes,
+  onChangeHideGiornataDaysWithoutNotes,
   initialTab = 'preferences',
   theme,
   surfaceTintMode,
@@ -2110,6 +2114,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div ref={prefSectionRef} className="settings-modal-body">
         {activeTab === 'preferences' ? (
           <>
+            <div className="settings-group">
+              <div className="settings-group-label">Giornata</div>
+              <div className="settings-section-card">
+                <label className="settings-row">
+                  <span className="settings-row-lead">
+                    <span className="settings-row-icon"><Calendar size={15} /></span>
+                    <span className="settings-row-info">
+                      <span className="settings-row-title">Nascondi le date senza note</span>
+                      <span className="settings-row-desc">Puoi aprire qualsiasi data dal calendario.</span>
+                    </span>
+                  </span>
+                  <input type="checkbox" aria-label="Nascondi le date senza note"
+                    checked={hideGiornataDaysWithoutNotes}
+                    onChange={(event) => onChangeHideGiornataDaysWithoutNotes(event.target.checked)} />
+                </label>
+              </div>
+            </div>
             {/* Theme & UI Font Scale */}
             <div className="settings-group">
               <div className="settings-group-label">Aspetto dell&apos;interfaccia</div>

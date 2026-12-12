@@ -254,6 +254,7 @@ function buildDefaultUiSettings(): UiSettings {
 
   return {
     updatedAt: DEFAULT_SEED_EPOCH,
+    hideGiornataDaysWithoutNotes: false,
     theme,
     surfaceTintMode: 'dynamic',
     staticSurfaceColor: 'neutral',
@@ -394,6 +395,7 @@ function normalizeUiSettings(raw: Partial<UiSettings> | null | undefined): UiSet
   return {
     updatedAt: typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : base.updatedAt,
     aiPreferences: normalizeSyncedAiPreferences(raw.aiPreferences),
+    hideGiornataDaysWithoutNotes: raw.hideGiornataDaysWithoutNotes === true,
     theme: raw.theme === 'dark' ? 'dark' : raw.theme === 'light' ? 'light' : base.theme,
     surfaceTintMode:
       raw.surfaceTintMode === 'static' || raw.surfaceTintMode === 'dynamic'

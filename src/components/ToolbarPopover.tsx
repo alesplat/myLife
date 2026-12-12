@@ -140,7 +140,10 @@ export const ToolbarPopover: React.FC<ToolbarPopoverProps> = ({
       className={`${className} toolbar-popover-portal`}
       role={role}
       aria-label={ariaLabel}
-      onMouseDown={(e) => e.preventDefault()}
+      onMouseDown={(event) => {
+        if (event.target instanceof Element && event.target.closest('select')) return;
+        event.preventDefault();
+      }}
       style={{
         ...style,
         position: 'fixed',

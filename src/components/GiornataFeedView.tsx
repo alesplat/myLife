@@ -1,18 +1,14 @@
+import { calendarMonthDays } from '../utils/calendarMonthDays';
+import { CalendarMonthNavigation } from './CalendarMonthNavigation';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useEditor, EditorContent, type Editor } from '@tiptap/react';
 import {
   addDays,
-  addMonths,
   eachDayOfInterval,
-  endOfMonth,
-  endOfWeek,
   format,
   isSameMonth,
   parseISO,
-  startOfMonth,
-  startOfWeek,
   subDays,
-  subMonths,
 } from 'date-fns';
 import { it } from 'date-fns/locale';
 import {
@@ -102,12 +98,15 @@ function timeSortKey(raw: string | undefined | null): number {
   return Number(m[1]) * 60 + Number(m[2]);
 }
 
+const NOTE_PREVIEW_HEIGHT = 248;
+
 interface FeedNoteBodyProps {
   note: Note;
   defaultNoteFontSize: number;
   defaultNoteFontFamily: string;
   defaultNoteLineHeight: string;
   autoFocus?: boolean;
+  collapsible?: boolean;
   searchHighlightQuery?: string;
   searchHighlightToken?: number;
   onPatchNote: (noteId: string, patch: NotePatch) => void;
@@ -122,6 +121,7 @@ const FeedNoteBody: React.FC<FeedNoteBodyProps> = ({
   defaultNoteFontFamily,
   defaultNoteLineHeight,
   autoFocus = false,
+  collapsible = false,
   searchHighlightQuery = '',
   searchHighlightToken = 0,
   onPatchNote,
@@ -129,6 +129,9 @@ const FeedNoteBody: React.FC<FeedNoteBodyProps> = ({
   onEditorBlur,
   onSelectionStateChange,
 }) => {
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [hasOverflow, setHasOverflow] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const lockedNoteId = note.id;
   const noteRef = useRef<Note>(note);
   noteRef.current = note;
@@ -154,6 +157,9 @@ const FeedNoteBody: React.FC<FeedNoteBodyProps> = ({
     content: initialContentRef.current,
     autofocus: autoFocus ? 'end' : false,
     onFocus: ({ editor: ed }) => {
+      if (bodyRef.current && bodyRef.current.scrollHeight > NOTE_PREVIEW_HEIGHT) {
+        setExpanded(true);
+      }
       onEditorFocus(ed, noteRef.current);
       onSelectionStateChange(ed);
     },
@@ -223,11 +229,47 @@ const FeedNoteBody: React.FC<FeedNoteBodyProps> = ({
     setSearchHighlight(editor, searchHighlightQuery || '');
   }, [editor, searchHighlightQuery, searchHighlightToken]);
 
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (!collapsible || !body) return;
+    const measure = () => {
+      const overflows = body.scrollHeight > NOTE_PREVIEW_HEIGHT;
+      setHasOverflow(overflows);
+      if (overflows && editor?.isFocused) setExpanded(true);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(body);
+    return () => observer.disconnect();
+  }, [collapsible, editor]);
+
+  useEffect(() => {
+    if (collapsible && searchHighlightToken && searchHighlightQuery) setExpanded(true);
+  }, [collapsible, searchHighlightQuery, searchHighlightToken]);
+
+  const collapsed = collapsible && hasOverflow && !expanded;
   return (
     <div className="giornata-note-body" style={noteTypographyVars}>
-      <NoteTypographyContext.Provider value={noteTypography}>
-        <EditorContent editor={editor} />
-      </NoteTypographyContext.Provider>
+      <div
+        className={collapsed ? 'giornata-note-preview' : undefined}
+        style={collapsed ? { maxHeight: NOTE_PREVIEW_HEIGHT } : undefined}
+      >
+        <div ref={bodyRef}>
+          <NoteTypographyContext.Provider value={noteTypography}>
+            <EditorContent editor={editor} />
+          </NoteTypographyContext.Provider>
+        </div>
+      </div>
+      {collapsible && hasOverflow && (
+        <button type="button" className="pill-btn tonal giornata-note-expand" aria-expanded={expanded}
+          onClick={(event) => {
+            event.stopPropagation();
+            setExpanded((value) => !value);
+          }}>
+          {expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+          {expanded ? 'Riduci' : 'Espandi'}
+        </button>
+      )}
     </div>
   );
 };
@@ -879,6 +921,7 @@ interface GiornataFeedViewProps {
   sections: Section[];
   allNotes: Note[];
   selectedDateIso: string;
+  hideDaysWithoutNotes: boolean;
   onSelectDate: (iso: string) => void;
   notesInSection: Note[];
   allEvents: CalendarEvent[];
@@ -943,6 +986,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   sections,
   allNotes,
   selectedDateIso,
+  hideDaysWithoutNotes,
   onSelectDate,
   notesInSection,
   allEvents,
@@ -988,6 +1032,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   );
 
   // Calendar popover state (opened by clicking any date in the feed or header)
+  const [revealedDateIso, setRevealedDateIso] = useState<string | null>(null);
   const [showCalendarPopover, setShowCalendarPopover] = useState(false);
   const [calendarMonthDate, setCalendarMonthDate] = useState<Date>(() => parseISO(selectedDateIso));
   const [scrollJumpToken, setScrollJumpToken] = useState(0);
@@ -1139,6 +1184,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
       finishEventCommentDraft(fullscreenNoteId);
       if (fsNote?.linkedEvent && isNoteContentEmpty(fsNote.contentHtml)) {
         setEditingEventNoteId((cur) => (cur === fsNote.id ? null : cur));
+        setRevealedDateIso((cur) => (cur === fsNote.dateIso ? null : cur));
       } else if (
         fsNote &&
         !fsNote.linkedEvent &&
@@ -1147,6 +1193,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
         isNoteContentEmpty(fsNote.contentHtml)
       ) {
         onDiscardEmptyNote(fsNote.id);
+        setRevealedDateIso((cur) => (cur === fsNote.dateIso ? null : cur));
       }
       setFocusedNoteId(null);
       setAutoFocusNoteId(null);
@@ -1256,12 +1303,40 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     }
   }, [selectedDateIso, rangeStartIso, rangeEndIso]);
 
+  const daysWithNotes = useMemo(() => new Set(
+    notesInSection.filter((note) => !note.deleted && (
+      !isNoteContentEmpty(note.contentHtml) || note.syncGroupId ||
+      (!note.linkedEvent && note.title.trim())
+    )).map((note) => note.dateIso)
+  ), [notesInSection]);
+  const editingDateIso = eventCommentDraft?.dateIso ??
+    notesInSection.find((note) => note.id === focusedNoteId)?.dateIso;
   const visibleDays = useMemo(() => {
     const start = parseISO(rangeStartIso);
     const end = parseISO(rangeEndIso);
-    if (start > end) return [selectedDateIso];
-    return eachDayOfInterval({ start, end }).map((d) => format(d, 'yyyy-MM-dd'));
-  }, [rangeStartIso, rangeEndIso, selectedDateIso]);
+    const days = start > end
+      ? [selectedDateIso]
+      : eachDayOfInterval({ start, end }).map((date) => format(date, 'yyyy-MM-dd'));
+    return hideDaysWithoutNotes
+      ? days.filter((day) => daysWithNotes.has(day) || day === revealedDateIso || day === editingDateIso)
+      : days;
+  }, [
+    rangeStartIso, rangeEndIso, selectedDateIso, hideDaysWithoutNotes,
+    daysWithNotes, revealedDateIso, editingDateIso,
+  ]);
+
+  useEffect(() => {
+    if (!hideDaysWithoutNotes || !revealedDateIso) return;
+    const dismissOnOutsideClick = (event: MouseEvent) => {
+      if (!(event.target instanceof Element)) return;
+      if (event.target.closest('.giornata-sticky-header, .modal-overlay, [data-toolbar-popover="true"]')) return;
+      if (event.target.closest('[data-giornata-date]')?.getAttribute('data-giornata-date') !== revealedDateIso) {
+        setRevealedDateIso(null);
+      }
+    };
+    document.addEventListener('click', dismissOnOutsideClick, true);
+    return () => document.removeEventListener('click', dismissOnOutsideClick, true);
+  }, [hideDaysWithoutNotes, revealedDateIso]);
 
   const scrollToDayElement = useCallback((el: HTMLElement) => {
     const scroller = feedScrollRef.current;
@@ -1391,6 +1466,9 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
       return;
     }
 
+    if (hideDaysWithoutNotes && !daysWithNotes.has(targetNote.dateIso)) {
+      setRevealedDateIso(targetNote.dateIso);
+    }
     if (targetNote.linkedEvent) {
       setEditingEventNoteId(targetNote.id);
     }
@@ -1412,7 +1490,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     });
 
     return () => cancelAnimationFrame(raf1);
-  }, [searchJumpTarget, notesInSection, visibleDays, rangeStartIso, rangeEndIso]);
+  }, [searchJumpTarget, notesInSection, visibleDays, rangeStartIso, rangeEndIso, hideDaysWithoutNotes, daysWithNotes]);
 
   // Index notes by dateIso sorted chronologically ASC so each new note appears BELOW existing ones
   const notesByDate = useMemo(() => {
@@ -1450,15 +1528,12 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     return set;
   }, [notesInSection, allEvents]);
 
-  const monthDays = useMemo(() => {
-    const start = startOfWeek(startOfMonth(calendarMonthDate), { weekStartsOn: 1 });
-    const end = endOfWeek(endOfMonth(calendarMonthDate), { weekStartsOn: 1 });
-    return eachDayOfInterval({ start, end });
-  }, [calendarMonthDate]);
+  const monthDays = useMemo(() => calendarMonthDays(calendarMonthDate), [calendarMonthDate]);
 
   const jumpToDate = useCallback(
     (iso: string) => {
       setShowCalendarPopover(false);
+      setRevealedDateIso(iso);
       pinToInitialDateRef.current = null;
       pendingRestoreScrollTopRef.current = null;
       if (jumpRetryTimerRef.current !== null) {
@@ -1870,27 +1945,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
             {showCalendarPopover && (
               <div className="giornata-cal-popover" role="dialog" aria-label="Seleziona data">
                 <div className="mini-cal-header">
-                  <div className="cal-nav-group">
-                    <button
-                      type="button"
-                      className="icon-btn-sm"
-                      title="Mese precedente"
-                      onClick={() => setCalendarMonthDate((d) => subMonths(d, 1))}
-                    >
-                      <ChevronLeft size={15} />
-                    </button>
-                    <span className="cal-month-title">
-                      {format(calendarMonthDate, 'MMMM yyyy', { locale: it })}
-                    </span>
-                    <button
-                      type="button"
-                      className="icon-btn-sm"
-                      title="Mese successivo"
-                      onClick={() => setCalendarMonthDate((d) => addMonths(d, 1))}
-                    >
-                      <ChevronRight size={15} />
-                    </button>
-                  </div>
+                  <CalendarMonthNavigation date={calendarMonthDate} onChange={setCalendarMonthDate} />
                   <button
                     type="button"
                     className="oggi-btn"
@@ -2105,6 +2160,10 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
             </button>
           </div>
 
+          {hideDaysWithoutNotes && visibleDays.length === 0 && (
+            <p className="giornata-filter-empty">Nessuna data con note in questo intervallo.</p>
+          )}
+
           {visibleDays.map((dayIso) => {
             const isToday = dayIso === todayIso;
             const isEditingDay = Boolean(focusedNoteObj && focusedNoteObj.dateIso === dayIso);
@@ -2152,6 +2211,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
             return (
               <section
                 key={dayIso}
+                data-giornata-date={dayIso}
                 ref={(el) => {
                   if (el) dayRefs.current.set(dayIso, el);
                   else dayRefs.current.delete(dayIso);
@@ -2428,6 +2488,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                             <FeedNoteBody
                               key={linkedNote.id}
                               note={linkedNote}
+                              collapsible
                               defaultNoteFontSize={defaultNoteFontSize}
                               defaultNoteFontFamily={defaultNoteFontFamily}
                               defaultNoteLineHeight={defaultNoteLineHeight}
@@ -2487,32 +2548,29 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                             searchJumpTarget?.noteId === note.id ? 'search-jump-card' : ''
                           }`}
                           tabIndex={-1}
-                          onBlur={(e) => {
-                            if (isPickingImageRef.current) return;
-                            if (fullscreenNoteId === note.id) return;
-                            const nextTarget = e.relatedTarget as Node | null;
-                            if (nextTarget && e.currentTarget.contains(nextTarget)) return;
-                            if (nextTarget && toolbarRef.current?.contains(nextTarget)) return;
-                            if (
-                              nextTarget instanceof Element &&
-                              nextTarget.closest('[data-toolbar-popover="true"]')
-                            ) {
-                              return;
-                            }
-                            if (nextTarget && cursorBannerRef.current?.contains(nextTarget)) return;
-                            setFocusedNoteId((cur) => (cur === note.id ? null : cur));
-                            setAutoFocusNoteId((cur) => (cur === note.id ? null : cur));
-                            if (focusedNoteId === note.id) {
-                              setActiveEditor(null);
-                            }
-                            if (
-                              !note.linkedEvent &&
-                              !note.syncGroupId &&
-                              !note.title.trim() &&
-                              isNoteContentEmpty(note.contentHtml)
-                            ) {
-                              onDiscardEmptyNote(note.id);
-                            }
+                          onBlur={(event) => {
+                            if (isPickingImageRef.current || fullscreenNoteId === note.id) return;
+                            const card = event.currentTarget;
+                            const leaveCard = (nextTarget: Node | null) => {
+                              if (nextTarget && (
+                                card.contains(nextTarget) || toolbarRef.current?.contains(nextTarget) ||
+                                cursorBannerRef.current?.contains(nextTarget) ||
+                                (nextTarget instanceof Element &&
+                                  nextTarget.closest('[data-toolbar-popover="true"], .modal-overlay'))
+                              )) return;
+                              setFocusedNoteId((cur) => (cur === note.id ? null : cur));
+                              setAutoFocusNoteId((cur) => (cur === note.id ? null : cur));
+                              setActiveEditor((current) =>
+                                current && !current.isDestroyed && card.contains(current.view.dom) ? null : current
+                              );
+                              if (!note.linkedEvent && !note.syncGroupId &&
+                                !note.title.trim() && isNoteContentEmpty(note.contentHtml)) {
+                                onDiscardEmptyNote(note.id);
+                              }
+                            };
+                            // Some browsers briefly clear focus when moving from the title into the editor.
+                            if (event.relatedTarget) leaveCard(event.relatedTarget);
+                            else requestAnimationFrame(() => leaveCard(document.activeElement));
                           }}
                           onClick={() => {
                             onSelectDate(dayIso);
@@ -2592,6 +2650,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                           <FeedNoteBody
                             key={note.id}
                             note={note}
+                            collapsible
                             defaultNoteFontSize={defaultNoteFontSize}
                             defaultNoteFontFamily={defaultNoteFontFamily}
                             defaultNoteLineHeight={defaultNoteLineHeight}

@@ -1,19 +1,16 @@
+import { calendarMonthDays } from '../utils/calendarMonthDays';
+import { sortDateBlocks } from '../utils/sortDateBlocks';
+import { CalendarMonthNavigation } from './CalendarMonthNavigation';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useEditor, EditorContent } from '@tiptap/react';
+import { useEditor, useEditorState, EditorContent } from '@tiptap/react';
 import {
-  addMonths,
-  eachDayOfInterval,
-  endOfMonth,
-  endOfWeek,
   format,
   isSameMonth,
   parseISO,
-  startOfMonth,
-  startOfWeek,
-  subMonths,
 } from 'date-fns';
 import { it } from 'date-fns/locale';
 import {
+  ArrowUpDown,
   Bold,
   Italic,
   Underline as UnderlineIcon,
@@ -32,7 +29,6 @@ import {
   CalendarDays,
   CalendarPlus,
   ChevronLeft,
-  ChevronRight,
   MoreHorizontal,
   SlidersHorizontal,
   Maximize2,
@@ -186,15 +182,12 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
   const isApplyingRemoteRef = useRef<boolean>(false);
 
   const todayIso = format(new Date(), 'yyyy-MM-dd');
-  const [openMenu, setOpenMenu] = useState<'dateBlock' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'dateBlock' | 'sortDateBlocks' | null>(null);
   const [dateBlockDraftIso, setDateBlockDraftIso] = useState<string>(() => todayIso);
   const [dateBlockMonthDate, setDateBlockMonthDate] = useState<Date>(() => new Date());
+  const sortDateBlocksAnchorRef = useRef<HTMLDivElement | null>(null);
   const dateBlockAnchorRef = useRef<HTMLDivElement | null>(null);
-  const dateBlockMonthDays = useMemo(() => {
-    const start = startOfWeek(startOfMonth(dateBlockMonthDate), { weekStartsOn: 1 });
-    const end = endOfWeek(endOfMonth(dateBlockMonthDate), { weekStartsOn: 1 });
-    return eachDayOfInterval({ start, end });
-  }, [dateBlockMonthDate]);
+  const dateBlockMonthDays = useMemo(() => calendarMonthDays(dateBlockMonthDate), [dateBlockMonthDate]);
   const [headerMenu, setHeaderMenu] = useState<'move' | 'copy' | 'export' | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [mobileHeaderActionsOpen, setMobileHeaderActionsOpen] = useState(false);
@@ -432,6 +425,17 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
       window.clearTimeout(timer);
     };
   }, [lockedNoteId, autoFocusTitle, searchJumpTarget]);
+
+  const sortableDateBlocks = useEditorState({
+    editor,
+    selector: ({ editor: current }) => {
+      let count = 0;
+      current?.state.doc.forEach((node) => {
+        if (node.type.name === 'dateSectionBlock') count++;
+      });
+      return count > 1;
+    },
+  });
 
   const applySelectionFontSize = (nextPx: number) => {
     const clamped = Math.min(36, Math.max(10, nextPx));
@@ -1051,6 +1055,31 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
             }}
           />
 
+          {sortableDateBlocks && (
+            <div className="m3-dropdown-anchor" ref={sortDateBlocksAnchorRef}>
+              <button type="button" className="tb-btn" aria-label="Ordina box data"
+                title="Ordina box data" aria-haspopup="menu" aria-expanded={openMenu === 'sortDateBlocks'}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setOpenMenu((menu) => menu === 'sortDateBlocks' ? null : 'sortDateBlocks')}>
+                <ArrowUpDown size={14} />
+              </button>
+              <ToolbarPopover open={openMenu === 'sortDateBlocks'} anchorRef={sortDateBlocksAnchorRef}
+                onClose={() => setOpenMenu((menu) => menu === 'sortDateBlocks' ? null : menu)}
+                className="m3-dropdown-menu" role="menu" ariaLabel="Ordina box data">
+                {(['asc', 'desc'] as const).map((direction) => (
+                  <button key={direction} type="button" role="menuitem" className="m3-dropdown-item"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      if (editor?.isEditable) sortDateBlocks(editor, direction);
+                      setOpenMenu(null);
+                    }}>
+                    {direction === 'asc' ? 'Dal più vecchio al più recente' : 'Dal più recente al più vecchio'}
+                  </button>
+                ))}
+              </ToolbarPopover>
+            </div>
+          )}
+
           <div className="m3-dropdown-anchor" ref={dateBlockAnchorRef}>
             <button
               type="button"
@@ -1080,29 +1109,7 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
               ariaLabel="Inserisci blocco data"
             >
               <div className="mini-cal-header">
-                <div className="cal-nav-group">
-                  <button
-                    type="button"
-                    className="icon-btn-sm"
-                    title="Mese precedente"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => setDateBlockMonthDate((d) => subMonths(d, 1))}
-                  >
-                    <ChevronLeft size={15} />
-                  </button>
-                  <span className="cal-month-title">
-                    {format(dateBlockMonthDate, 'MMMM yyyy', { locale: it })}
-                  </span>
-                  <button
-                    type="button"
-                    className="icon-btn-sm"
-                    title="Mese successivo"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => setDateBlockMonthDate((d) => addMonths(d, 1))}
-                  >
-                    <ChevronRight size={15} />
-                  </button>
-                </div>
+                <CalendarMonthNavigation date={dateBlockMonthDate} onChange={setDateBlockMonthDate} />
                 <button
                   type="button"
                   className="oggi-btn"

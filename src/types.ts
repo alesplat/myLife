@@ -140,6 +140,7 @@ export interface WorkspaceEnvironment {
 
 export interface UiSettings {
   updatedAt: string;
+  hideGiornataDaysWithoutNotes: boolean;
   aiPreferences?: SyncedAiPreferences;
   theme: ThemeMode;
   surfaceTintMode?: SurfaceTintMode;

@@ -167,6 +167,9 @@ interface DriveSyncIssue {
 export const App: React.FC = () => {
   const initialUi = useMemo(() => backend.getUiSettings(), []);
 
+  const [hideGiornataDaysWithoutNotes, setHideGiornataDaysWithoutNotes] = useState(
+    initialUi.hideGiornataDaysWithoutNotes
+  );
   const [theme, setTheme] = useState<ThemeMode>(initialUi.theme);
   const [surfaceTintMode, setSurfaceTintMode] = useState<SurfaceTintMode>(
     initialUi.surfaceTintMode || 'dynamic'
@@ -670,6 +673,7 @@ export const App: React.FC = () => {
   }, []);
 
   const applyUiSettingsToState = useCallback((ui: UiSettings) => {
+    setHideGiornataDaysWithoutNotes(ui.hideGiornataDaysWithoutNotes);
     setTheme(ui.theme);
     setSurfaceTintMode(ui.surfaceTintMode || 'dynamic');
     setStaticSurfaceColor(ui.staticSurfaceColor || 'neutral');
@@ -3250,7 +3254,9 @@ export const App: React.FC = () => {
   const handleDiscardEmptyNote = useCallback(
     async (noteId: string) => {
       const target = allNotesRef.current.find((n) => n.id === noteId && !n.deleted);
-      if (!target || target.syncGroupId || target.linkedEvent) return;
+      if (!target || target.syncGroupId || target.linkedEvent ||
+        target.title.trim() || !isNoteContentEmpty(target.contentHtml)) return;
+      allNotesRef.current = allNotesRef.current.filter((note) => note.id !== noteId);
       setAllNotes((prev) => prev.filter((n) => n.id !== noteId));
       setActiveNoteId((cur) => (cur === noteId ? null : cur));
       await backend.permanentlyDeleteNote(noteId);
@@ -3986,6 +3992,7 @@ export const App: React.FC = () => {
           />
         ) : isGiornataActive ? (
           <GiornataFeedView
+            hideDaysWithoutNotes={hideGiornataDaysWithoutNotes}
             section={activeSection}
             sections={sections}
             allNotes={notes}
@@ -4158,6 +4165,12 @@ export const App: React.FC = () => {
 
       {showSettings && (
         <SettingsModal
+          hideGiornataDaysWithoutNotes={hideGiornataDaysWithoutNotes}
+          onChangeHideGiornataDaysWithoutNotes={(hide) => {
+            setHideGiornataDaysWithoutNotes(hide);
+            backend.patchUiSettings({ hideGiornataDaysWithoutNotes: hide });
+            scheduleDriveSync();
+          }}
           initialTab={settingsInitialTab}
           theme={theme}
           surfaceTintMode={surfaceTintMode}

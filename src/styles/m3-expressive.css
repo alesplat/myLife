@@ -901,6 +901,32 @@ body.is-resizing-pane * {
   gap: 2px;
 }
 
+.calendar-month-navigation {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) 24px;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  margin-inline-end: 6px;
+}
+
+.calendar-month-selectors {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 3.75rem;
+  align-items: center;
+}
+
+.calendar-month-selectors select {
+  min-width: 0;
+  width: 100%;
+  border: 0;
+  border-radius: 6px;
+  background: var(--surface-container-low);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
 .icon-btn-sm {
   width: 24px;
   height: 24px;
@@ -2605,6 +2631,21 @@ body.is-resizing-pane * {
 .icon-btn-sm.active-tonal {
   background: var(--accent-container);
   color: var(--accent-on-container);
+}
+
+.giornata-note-preview {
+  overflow: clip;
+}
+
+.giornata-note-expand {
+  align-self: flex-start;
+  margin-top: 6px;
+}
+
+.giornata-filter-empty {
+  color: var(--text-secondary);
+  text-align: center;
+  font-size: 0.875rem;
 }
 
 .giornata-note-body .tiptap {

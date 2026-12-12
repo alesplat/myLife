@@ -1,3 +1,5 @@
+import { calendarMonthDays } from '../utils/calendarMonthDays';
+import { CalendarMonthNavigation } from '../components/CalendarMonthNavigation';
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Node, mergeAttributes } from '@tiptap/core';
 import {
@@ -10,17 +12,10 @@ import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { DOMSerializer } from '@tiptap/pm/model';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import {
-  addMonths,
-  eachDayOfInterval,
-  endOfMonth,
-  endOfWeek,
   format,
   isSameMonth,
   isValid,
   parseISO,
-  startOfMonth,
-  startOfWeek,
-  subMonths,
 } from 'date-fns';
 import { it } from 'date-fns/locale';
 import {
@@ -290,11 +285,7 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
     return isValid(parsed) ? parsed : new Date();
   });
 
-  const datePickerMonthDays = useMemo(() => {
-    const start = startOfWeek(startOfMonth(datePickerMonthDate), { weekStartsOn: 1 });
-    const end = endOfWeek(endOfMonth(datePickerMonthDate), { weekStartsOn: 1 });
-    return eachDayOfInterval({ start, end });
-  }, [datePickerMonthDate]);
+  const datePickerMonthDays = useMemo(() => calendarMonthDays(datePickerMonthDate), [datePickerMonthDate]);
 
   const currentSection = sections.find((s) => s.id === activeSectionId);
   const isGiornataSection = Boolean(
@@ -749,29 +740,7 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
                   onClick={(e) => e.stopPropagation()}
                 >
                   <div className="mini-cal-header">
-                    <div className="cal-nav-group">
-                      <button
-                        type="button"
-                        className="icon-btn-sm"
-                        title="Mese precedente"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => setDatePickerMonthDate((d) => subMonths(d, 1))}
-                      >
-                        <ChevronLeft size={15} />
-                      </button>
-                      <span className="cal-month-title">
-                        {format(datePickerMonthDate, 'MMMM yyyy', { locale: it })}
-                      </span>
-                      <button
-                        type="button"
-                        className="icon-btn-sm"
-                        title="Mese successivo"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => setDatePickerMonthDate((d) => addMonths(d, 1))}
-                      >
-                        <ChevronRight size={15} />
-                      </button>
-                    </div>
+                    <CalendarMonthNavigation date={datePickerMonthDate} onChange={setDatePickerMonthDate} />
                     <button
                       type="button"
                       className="oggi-btn"
