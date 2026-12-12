@@ -113,7 +113,7 @@ export function htmlToPlainText(html: string): string {
     if (tag === 'ul') {
       Array.from(el.children).forEach((li) => {
         const text = (li.textContent || '').trim();
-        if (text) lines.push(`- ${text}`);
+        if (text) lines.push(li.hasAttribute('data-bullet-hidden') ? text : `- ${text}`);
       });
       lines.push('');
       return;
@@ -220,7 +220,9 @@ export function htmlToMarkdown(html: string): string {
     if (tag === 'ul') {
       Array.from(el.children).forEach((li) => {
         const text = Array.from(li.childNodes).map(inlineMd).join('').trim();
-        if (text) lines.push(`- ${text}`);
+        if (!text) return;
+        if (li.hasAttribute('data-bullet-hidden')) lines.push('', text, '');
+        else lines.push(`- ${text}`);
       });
       lines.push('');
       return;
