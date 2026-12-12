@@ -1,5 +1,8 @@
-import { Extension } from '@tiptap/core';
-import type { Editor } from '@tiptap/core';
+import { Extension, type Editor } from '@tiptap/core';
+import type { ResolvedPos } from '@tiptap/pm/model';
+import { liftListItem } from '@tiptap/pm/schema-list';
+import { EditorState, Selection } from '@tiptap/pm/state';
+import { canSplit } from '@tiptap/pm/transform';
 
 export type BulletStyleKey =
   | 'disc'
@@ -51,10 +54,18 @@ export function getCurrentBulletStyle(editor: Editor | null): BulletStyleKey | n
   return null;
 }
 
+function isBulletParagraph(position: ResolvedPos): boolean {
+  return position.depth >= 3 &&
+    position.parent.type.name === 'paragraph' &&
+    position.node(-1).type.name === 'listItem' &&
+    position.node(-2).type.name === 'bulletList';
+}
+
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
     bulletListStyle: {
       setBulletListStyle: (style: BulletStyleKey) => ReturnType;
+      exitBulletList: () => ReturnType;
     };
   }
 }
@@ -90,6 +101,34 @@ export const BulletListStyle = Extension.create({
 
   addCommands() {
     return {
+      exitBulletList:
+        () =>
+        ({ state, tr, dispatch, commands }) => {
+          const { $from, $to } = state.selection;
+          if (!isBulletParagraph($from) || !$from.sameParent($to) || $from.index(-1) === 0) {
+            return commands.liftListItem('listItem');
+          }
+
+          // Backspace in older notes could leave this paragraph inside the preceding item.
+          // Isolate it so lifting preserves the preceding item and its bullet.
+          const scratch = EditorState.create({ doc: state.doc, selection: state.selection });
+          const split = scratch.tr;
+          const before = $from.before();
+          const after = $from.after();
+          if ($from.indexAfter(-1) < $from.node(-1).childCount && canSplit(split.doc, after)) {
+            split.split(after);
+          }
+          if (!canSplit(split.doc, before)) return false;
+          split.split(before);
+
+          return liftListItem(state.schema.nodes.listItem)(
+            scratch.apply(split),
+            dispatch ? (lifted) => {
+              for (const step of [...split.steps, ...lifted.steps]) tr.step(step);
+              tr.setSelection(Selection.fromJSON(tr.doc, lifted.selection.toJSON())).scrollIntoView();
+            } : undefined,
+          );
+        },
       setBulletListStyle:
         (style: BulletStyleKey) =>
         ({ editor, state, dispatch }) => {
@@ -147,6 +186,15 @@ export const BulletListStyle = Extension.create({
 
   addKeyboardShortcuts() {
     return {
+      Backspace: () => {
+        const { selection } = this.editor.state;
+        return selection.empty && selection.$from.parentOffset === 0 &&
+          isBulletParagraph(selection.$from) && this.editor.commands.exitBulletList();
+      },
+      'Shift-Tab': () =>
+        getCurrentBulletStyle(this.editor) !== null && this.editor.commands.exitBulletList(),
+      'Mod-Shift-8': () =>
+        getCurrentBulletStyle(this.editor) !== null && this.editor.commands.exitBulletList(),
       Tab: () => {
         const { state } = this.editor;
         const { $from } = state.selection;

@@ -100,8 +100,8 @@ export const BulletListButton: React.FC<BulletListButtonProps> = ({
 
   const handleToggleDefault = () => {
     if (!editor || editor.isDestroyed) return;
-    if (isBulletActive) {
-      editor.chain().focus().toggleBulletList().run();
+    if (getCurrentBulletStyle(editor) !== null) {
+      editor.chain().focus().exitBulletList().run();
     } else {
       editor.chain().focus().setBulletListStyle(lastStyle).run();
     }
@@ -118,8 +118,8 @@ export const BulletListButton: React.FC<BulletListButtonProps> = ({
 
   const handleRemoveBullets = () => {
     if (!editor || editor.isDestroyed) return;
-    if (isBulletActive) {
-      editor.chain().focus().toggleBulletList().run();
+    if (getCurrentBulletStyle(editor) !== null) {
+      editor.chain().focus().exitBulletList().run();
     }
     setOpen(false);
     onApplied?.();
