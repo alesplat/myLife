@@ -23,7 +23,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         <div className="login-header">
           <div className="login-logo-row">
             <div className="brand-mark brand-mark-img" style={{ width: 34, height: 34 }}>
-              <img src="./icon-192.png?v=5" alt="myLife" />
+              <img src="./icon-192.png?v=6" alt="myLife" />
             </div>
             <span className="brand-name" style={{ fontSize: 19 }}>
               myLife

@@ -91,7 +91,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         )}
         <div className="brand-mark brand-mark-img">
-          <img src="./icon-192.png?v=5" alt="myLife" />
+          <img src="./icon-192.png?v=6" alt="myLife" />
         </div>
         <span className="brand-name">myLife</span>
       </div>

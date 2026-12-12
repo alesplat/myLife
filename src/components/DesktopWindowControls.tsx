@@ -71,7 +71,7 @@ export function DesktopWindowTitleBar() {
   return (
     <header className="desktop-window-title-bar" data-tauri-drag-region>
       <span className="desktop-window-title">
-        <img src="./icon-192.png?v=5" alt="" />
+        <img src="./icon-192.png?v=6" alt="" />
         myLife
       </span>
       <DesktopWindowControls />
