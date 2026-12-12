@@ -1377,19 +1377,6 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
 
   const [requestedMonths, setRequestedMonths] = useState<string[]>([]);
   const pendingMonthRef = useRef<string | null>(null);
-  const loadAdjacentMonth = (direction: -1 | 1) => {
-    const start = hideDaysWithoutNotes && historyStartIso < rangeStartIso ? historyStartIso : rangeStartIso;
-    const boundary = parseISO(direction < 0 ? start : rangeEndIso);
-    const month = addMonths(boundary, direction);
-    if (hideDaysWithoutNotes) {
-      const key = format(month, 'yyyy-MM');
-      pendingMonthRef.current = key;
-      setRequestedMonths((months) => months.includes(key) ? months : [...months, key]);
-    }
-    if (direction > 0) setRangeEndIso(format(endOfMonth(month), 'yyyy-MM-dd'));
-    else if (hideDaysWithoutNotes) setExtraHistoryStartIso(format(startOfMonth(month), 'yyyy-MM-dd'));
-    else setRangeStartIso(format(startOfMonth(month), 'yyyy-MM-dd'));
-  };
 
   const visibleDays = useMemo(() => {
     if (hideDaysWithoutNotes) {
@@ -1425,6 +1412,32 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     );
     return [...visibleDays, ...emptyMonths].sort();
   }, [visibleDays, requestedMonths, hideDaysWithoutNotes, historyStartIso, rangeStartIso, rangeEndIso, todayIso]);
+
+  const loadAdjacentMonth = (direction: -1 | 1) => {
+    const start = hideDaysWithoutNotes && historyStartIso < rangeStartIso ? historyStartIso : rangeStartIso;
+    const loadedEdge = direction < 0 ? start : rangeEndIso;
+    const shownEdge = direction < 0 ? feedDays[0] : feedDays[feedDays.length - 1];
+    const boundary = hideDaysWithoutNotes && shownEdge ? shownEdge.slice(0, 7) + '-01' : loadedEdge;
+    const month = addMonths(parseISO(boundary), direction);
+
+    if (hideDaysWithoutNotes) {
+      const key = format(month, 'yyyy-MM');
+      pendingMonthRef.current = key;
+      setRequestedMonths((months) => months.includes(key) ? months : [...months, key]);
+    }
+
+    // A hidden month may already be loaded. Reveal it without shrinking the fetch window.
+    if (direction > 0) {
+      const nextEnd = format(endOfMonth(month), 'yyyy-MM-dd');
+      if (nextEnd > rangeEndIso) setRangeEndIso(nextEnd);
+    } else {
+      const nextStart = format(startOfMonth(month), 'yyyy-MM-dd');
+      if (nextStart < start) {
+        if (hideDaysWithoutNotes) setExtraHistoryStartIso(nextStart);
+        else setRangeStartIso(nextStart);
+      }
+    }
+  };
 
   useLayoutEffect(() => {
     const month = pendingMonthRef.current;
