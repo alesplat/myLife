@@ -9143,3 +9143,16 @@ body.is-resizing-pane * {
   color: #ffffff;
   filter: brightness(0.92);
 }
+
+/* Links riconosciuti automaticamente nelle note */
+.ProseMirror a,
+.ProseMirror a.note-link {
+  color: #1a73e8;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+[data-theme='dark'] .ProseMirror a,
+.dark .ProseMirror a {
+  color: #8ab4f8;
+}
