@@ -2023,7 +2023,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       ? {
           icon: <SlidersHorizontal size={17} />,
           title: 'Impostazioni',
-          subtitle: `Aspetto e tipografia · Ambiente «${activeEnvironmentName}»`,
+          subtitle: 'Aspetto, tipografia e preferenze di Giornata',
         }
       : activeTab === 'account'
         ? {
@@ -2109,13 +2109,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               AI
             </button>
           </div>
+          {activeTab === 'preferences' && (
+            <div className="settings-environment-scope">
+              <span className="settings-environment-icon"><Layers size={17} aria-hidden="true" /></span>
+              <div>
+                <span>Ambiente in modifica</span>
+                <strong>{activeEnvironmentName}</strong>
+              </div>
+            </div>
+          )}
         </div>
 
         <div ref={prefSectionRef} className="settings-modal-body">
         {activeTab === 'preferences' ? (
           <>
             <div className="settings-group">
-              <div className="settings-group-label">Giornata · «{activeEnvironmentName}»</div>
+              <div className="settings-group-label">Giornata</div>
               <div className="settings-section-card">
                 <label className="settings-row">
                   <span className="settings-row-lead">
@@ -2133,7 +2142,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
             {/* Theme & UI Font Scale */}
             <div className="settings-group">
-              <div className="settings-group-label">Aspetto · «{activeEnvironmentName}»</div>
+              <div className="settings-group-label">Aspetto</div>
               <div className="settings-section-card">
                 <div className="settings-row">
                   <div className="settings-row-lead">
@@ -2450,7 +2459,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {/* Default Note Typography */}
             <div className="settings-group">
-              <div className="settings-group-label">Tipografia predefinita · «{activeEnvironmentName}»</div>
+              <div className="settings-group-label">Tipografia predefinita</div>
               <div className="settings-section-card">
                 <div className="settings-row">
                   <div className="settings-row-lead">

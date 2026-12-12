@@ -1,14 +1,14 @@
-import { calendarMonthDays } from '../utils/calendarMonthDays';
+import { calendarMonthDays, giornataCalendarRange } from '../utils/calendarMonthDays';
 import { CalendarMonthNavigation } from './CalendarMonthNavigation';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useEditor, EditorContent, type Editor } from '@tiptap/react';
 import {
-  addDays,
+  addMonths,
   eachDayOfInterval,
+  endOfMonth,
   format,
   isSameMonth,
   parseISO,
-  subDays,
 } from 'date-fns';
 import { it } from 'date-fns/locale';
 import {
@@ -948,6 +948,7 @@ interface GiornataFeedViewProps {
   selectedDateIso: string;
   hideDaysWithoutNotes: boolean;
   onSelectDate: (iso: string) => void;
+  onCalendarRangeChange: (range: ReturnType<typeof giornataCalendarRange>) => void;
   notesInSection: Note[];
   allEvents: CalendarEvent[];
   availableGoogleCalendars?: GoogleCalendarInfo[];
@@ -1014,6 +1015,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   selectedDateIso,
   hideDaysWithoutNotes,
   onSelectDate,
+  onCalendarRangeChange,
   notesInSection,
   allEvents,
   availableGoogleCalendars = [],
@@ -1050,13 +1052,17 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   const [rangeStartIso, setRangeStartIso] = useState<string>(
     () =>
       initialSavedScrollRef.current?.rangeStartIso ||
-      format(subDays(parseISO(selectedDateIso), 7), 'yyyy-MM-dd')
+      giornataCalendarRange(selectedDateIso).start
   );
   const [rangeEndIso, setRangeEndIso] = useState<string>(
     () =>
       initialSavedScrollRef.current?.rangeEndIso ||
-      format(addDays(parseISO(selectedDateIso), 14), 'yyyy-MM-dd')
+      giornataCalendarRange(selectedDateIso).end
   );
+
+  useLayoutEffect(() => {
+    onCalendarRangeChange({ start: rangeStartIso, end: rangeEndIso });
+  }, [onCalendarRangeChange, rangeStartIso, rangeEndIso]);
 
   // Calendar popover state (opened by clicking any date in the feed or header)
   const [revealedDateIso, setRevealedDateIso] = useState<string | null>(null);
@@ -1322,9 +1328,9 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     setCalendarMonthDate(parseISO(selectedDateIso));
     if (!dateChanged) return;
     if (selectedDateIso < rangeStartIso || selectedDateIso > rangeEndIso) {
-      const target = parseISO(selectedDateIso);
-      setRangeStartIso(format(subDays(target, 7), 'yyyy-MM-dd'));
-      setRangeEndIso(format(addDays(target, 14), 'yyyy-MM-dd'));
+      const range = giornataCalendarRange(selectedDateIso);
+      setRangeStartIso(range.start);
+      setRangeEndIso(range.end);
       pendingRestoreScrollTopRef.current = null;
       pendingScrollDateRef.current = selectedDateIso;
     }
@@ -1487,9 +1493,9 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
 
     // Ensure the target note's date is inside the visible range first
     if (targetNote.dateIso < rangeStartIso || targetNote.dateIso > rangeEndIso) {
-      const targetDate = parseISO(targetNote.dateIso);
-      setRangeStartIso(format(subDays(targetDate, 7), 'yyyy-MM-dd'));
-      setRangeEndIso(format(addDays(targetDate, 7), 'yyyy-MM-dd'));
+      const range = giornataCalendarRange(targetNote.dateIso);
+      setRangeStartIso(range.start);
+      setRangeEndIso(range.end);
       return;
     }
 
@@ -1575,14 +1581,10 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
         document.activeElement.blur();
       }
       const target = parseISO(iso);
-      const minEndIso = format(addDays(target, 14), 'yyyy-MM-dd');
+      const range = giornataCalendarRange(iso);
       const isOutsideRange = iso < rangeStartIso || iso > rangeEndIso;
-      if (isOutsideRange) {
-        setRangeStartIso(format(subDays(target, 7), 'yyyy-MM-dd'));
-        setRangeEndIso(minEndIso);
-      } else if (rangeEndIso < minEndIso) {
-        setRangeEndIso(minEndIso);
-      }
+      if (isOutsideRange || range.start < rangeStartIso) setRangeStartIso(range.start);
+      if (isOutsideRange || range.end > rangeEndIso) setRangeEndIso(range.end);
       onSelectDate(iso);
       setCalendarMonthDate(target);
       pendingScrollDateRef.current = iso;
@@ -2188,10 +2190,10 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
               type="button"
               className="pill-btn"
               onClick={() =>
-                setRangeStartIso((prev) => format(subDays(parseISO(prev), 7), 'yyyy-MM-dd'))
+                setRangeStartIso((prev) => format(addMonths(parseISO(prev), -1), 'yyyy-MM-dd'))
               }
             >
-              <ChevronUp size={13} /> Carica 7 giorni precedenti
+              <ChevronUp size={13} /> Carica il mese precedente
             </button>
           </div>
 
@@ -2199,7 +2201,8 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
             <p className="giornata-filter-empty">Nessuna data con note in questo intervallo.</p>
           )}
 
-          {visibleDays.map((dayIso) => {
+          {visibleDays.map((dayIso, index) => {
+            const startsMonth = index === 0 || dayIso.slice(0, 7) !== visibleDays[index - 1].slice(0, 7);
             const isToday = dayIso === todayIso;
             const isEditingDay = Boolean(focusedNoteObj && focusedNoteObj.dateIso === dayIso);
             const rawDayEvents = eventsByDate.get(dayIso) || [];
@@ -2243,7 +2246,12 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                 return a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
               });
 
-            return (
+            return [
+              startsMonth ? (
+                <h2 className="giornata-month-divider" key={dayIso.slice(0, 7)}>
+                  <span>{format(parseISO(dayIso), 'MMMM yyyy', { locale: it })}</span>
+                </h2>
+              ) : null,
               <section
                 key={dayIso}
                 data-giornata-date={dayIso}
@@ -2721,8 +2729,8 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                     })}
                   </div>
                 )}
-              </section>
-            );
+              </section>,
+            ];
           })}
 
           <div className="giornata-range-loader">
@@ -2730,10 +2738,10 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
               type="button"
               className="pill-btn"
               onClick={() =>
-                setRangeEndIso((prev) => format(addDays(parseISO(prev), 7), 'yyyy-MM-dd'))
+                setRangeEndIso((prev) => format(endOfMonth(addMonths(parseISO(prev), 1)), 'yyyy-MM-dd'))
               }
             >
-              <ChevronDown size={13} /> Carica 7 giorni successivi
+              <ChevronDown size={13} /> Carica il mese successivo
             </button>
           </div>
         </div>

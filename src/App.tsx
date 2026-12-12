@@ -1,14 +1,11 @@
+import { giornataCalendarRange } from './utils/calendarMonthDays';
 import { AI_PREFERENCES_SAVED_EVENT } from './services/aiPreferences';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   addDays,
-  addMonths,
-  endOfMonth,
   format,
   parseISO,
-  startOfMonth,
   subDays,
-  subMonths,
 } from 'date-fns';
 import { RefreshCw, AlertTriangle, Cloud, LogOut } from 'lucide-react';
 import {
@@ -1662,21 +1659,21 @@ export const App: React.FC = () => {
     [scheduleDriveSync, showToast]
   );
 
-  // Fetch calendar events for previous, current, and next month
-  const currentMonthKey = selectedDateIso.slice(0, 7);
+  const [giornataRange, setGiornataRange] = useState<ReturnType<typeof giornataCalendarRange> | null>(null);
+  const { start: calendarStartIso, end: calendarEndIso } =
+    giornataRange && selectedDateIso >= giornataRange.start && selectedDateIso <= giornataRange.end
+      ? giornataRange
+      : giornataCalendarRange(selectedDateIso);
   useEffect(() => {
     if (cloudBootStage !== 'ready') return;
     let cancelled = false;
-    const d = parseISO(`${currentMonthKey}-01`);
-    const startIso = format(startOfMonth(subMonths(d, 1)), 'yyyy-MM-dd');
-    const endIso = format(endOfMonth(addMonths(d, 1)), 'yyyy-MM-dd');
     const targetEnvId = activeEnvironment.id;
     backend
-      .fetchCalendarEventsWithMeta(startIso, endIso, targetEnvId)
+      .fetchCalendarEventsWithMeta(calendarStartIso, calendarEndIso, targetEnvId)
       .then((res) => {
         if (cancelled) return;
         setEvents(res.events);
-        void reconcileCancelledCalendarEvents(res, startIso, endIso, targetEnvId);
+        void reconcileCancelledCalendarEvents(res, calendarStartIso, calendarEndIso, targetEnvId);
       })
       .catch(() => {});
     return () => {
@@ -1684,7 +1681,8 @@ export const App: React.FC = () => {
     };
   }, [
     cloudBootStage,
-    currentMonthKey,
+    calendarStartIso,
+    calendarEndIso,
     auth.google.connected,
     auth.microsoft.connected,
     googleCalendars,
@@ -4172,6 +4170,7 @@ export const App: React.FC = () => {
             allNotes={notes}
             selectedDateIso={selectedDateIso}
             onSelectDate={setSelectedDateIso}
+            onCalendarRangeChange={setGiornataRange}
             notesInSection={notesInActiveSection}
             allEvents={visibleEvents}
             availableGoogleCalendars={availableGoogleCalendars}
