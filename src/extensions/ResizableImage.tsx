@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Node, mergeAttributes, type Editor } from '@tiptap/core';
 import { ReactNodeViewRenderer, NodeViewWrapper, type NodeViewProps } from '@tiptap/react';
-import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { NodeSelection, Plugin, PluginKey } from '@tiptap/pm/state';
+import { multiSelectionPluginKey } from './MultiSelection';
 import {
   AlignCenter,
   AlignLeft,
@@ -297,7 +298,10 @@ const ResizableImageNodeView: React.FC<NodeViewProps> = ({
     if (typeof getPos === 'function') {
       const pos = getPos();
       if (typeof pos === 'number') {
-        editor.commands.setNodeSelection(pos);
+        const { state, view } = editor;
+        view.dispatch(state.tr.setSelection(NodeSelection.create(state.doc, pos))
+          .setMeta(multiSelectionPluginKey, { clear: true }));
+        view.focus();
       }
     }
   }, [editor, getPos]);

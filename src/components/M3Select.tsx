@@ -4,14 +4,15 @@ import { Check, ChevronDown } from 'lucide-react';
 interface M3SelectProps<Value extends string | number> {
   label: string;
   value: Value;
-  options: readonly { label: string; value: Value }[];
+  options: readonly { label: string; value: Value; triggerLabel?: string }[];
   onChange: (value: Value) => void;
   disabled?: boolean;
   inline?: boolean;
+  triggerClassName?: string;
 }
 
 export function M3Select<Value extends string | number>({
-  label, value, options, onChange, disabled, inline,
+  label, value, options, onChange, disabled, inline, triggerClassName,
 }: M3SelectProps<Value>) {
   const listId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -19,7 +20,8 @@ export function M3Select<Value extends string | number>({
   const listRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const selectedIndex = options.findIndex((option) => option.value === value);
-  const selectedLabel = options[selectedIndex]?.label;
+  const selectedOption = options[selectedIndex];
+  const selectedLabel = selectedOption?.label;
 
   function focusOption(index: number) {
     const option = listRef.current?.children[index];
@@ -82,7 +84,7 @@ export function M3Select<Value extends string | number>({
       <button
         ref={triggerRef}
         type="button"
-        className={`m3-dropdown-trigger${open ? ' open' : ''}`}
+        className={`m3-dropdown-trigger${triggerClassName ? ' ' + triggerClassName : ''}${open ? ' open' : ''}`}
         aria-label={selectedLabel ? `${label}: ${selectedLabel}` : label}
         aria-haspopup="listbox"
         aria-expanded={open}
@@ -95,7 +97,7 @@ export function M3Select<Value extends string | number>({
           setOpen(true);
         }}
       >
-        <span>{selectedLabel ?? label}</span>
+        <span>{selectedOption?.triggerLabel ?? selectedLabel ?? label}</span>
         <ChevronDown size={14} className={`m3-dropdown-chevron${open ? ' open' : ''}`} />
       </button>
       {open && (

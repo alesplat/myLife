@@ -1,3 +1,4 @@
+import { unwrapPastedDateBlocks } from '../extensions/DateSectionBlock';
 import { calendarMonthDays, giornataCalendarRange } from '../utils/calendarMonthDays';
 import { CalendarMonthNavigation } from './CalendarMonthNavigation';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -6,6 +7,7 @@ import {
   addMonths,
   eachDayOfInterval,
   endOfMonth,
+  startOfMonth,
   subYears,
   format,
   isSameMonth,
@@ -163,6 +165,7 @@ const FeedNoteBody: React.FC<FeedNoteBodyProps> = ({
 
   const editor = useEditor({
     extensions: EDITOR_EXTENSIONS,
+    editorProps: { transformPasted: unwrapPastedDateBlocks },
     content: initialContentRef.current,
     autofocus: autoFocus ? 'end' : false,
     onFocus: ({ editor: ed }) => {
@@ -280,7 +283,7 @@ const FeedNoteBody: React.FC<FeedNoteBodyProps> = ({
         </div>
       </div>
       {collapsible && hasOverflow && (
-        <button type="button" className="pill-btn tonal giornata-note-expand" aria-expanded={expanded}
+        <button type="button" className="m3-dropdown-trigger tonal giornata-note-expand" aria-expanded={expanded}
           onClick={(event) => {
             event.stopPropagation();
             scrollAfterCollapse.current = expanded;
@@ -1372,6 +1375,22 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
 
   const daysWithEvents = useMemo(() => new Set(allEvents.map((event) => event.dateIso)), [allEvents]);
 
+  const [requestedMonths, setRequestedMonths] = useState<string[]>([]);
+  const pendingMonthRef = useRef<string | null>(null);
+  const loadAdjacentMonth = (direction: -1 | 1) => {
+    const start = hideDaysWithoutNotes && historyStartIso < rangeStartIso ? historyStartIso : rangeStartIso;
+    const boundary = parseISO(direction < 0 ? start : rangeEndIso);
+    const month = addMonths(boundary, direction);
+    if (hideDaysWithoutNotes) {
+      const key = format(month, 'yyyy-MM');
+      pendingMonthRef.current = key;
+      setRequestedMonths((months) => months.includes(key) ? months : [...months, key]);
+    }
+    if (direction > 0) setRangeEndIso(format(endOfMonth(month), 'yyyy-MM-dd'));
+    else if (hideDaysWithoutNotes) setExtraHistoryStartIso(format(startOfMonth(month), 'yyyy-MM-dd'));
+    else setRangeStartIso(format(startOfMonth(month), 'yyyy-MM-dd'));
+  };
+
   const visibleDays = useMemo(() => {
     if (hideDaysWithoutNotes) {
       const dates = new Set([todayIso, ...daysWithNotes]);
@@ -1395,6 +1414,24 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     rangeStartIso, rangeEndIso, selectedDateIso, hideDaysWithoutNotes,
     daysWithNotes, daysWithEvents, includeCalendarEvents, revealedDateIso, editingDateIso, historyStartIso, todayIso,
   ]);
+
+  const feedDays = useMemo(() => {
+    if (!hideDaysWithoutNotes || requestedMonths.length === 0) return visibleDays;
+    const populatedMonths = new Set(visibleDays.map((day) => day.slice(0, 7)));
+    const from = (historyStartIso < rangeStartIso ? historyStartIso : rangeStartIso).slice(0, 7);
+    const to = (todayIso > rangeEndIso ? todayIso : rangeEndIso).slice(0, 7);
+    const emptyMonths = requestedMonths.filter((month) =>
+      month >= from && month <= to && !populatedMonths.has(month)
+    );
+    return [...visibleDays, ...emptyMonths].sort();
+  }, [visibleDays, requestedMonths, hideDaysWithoutNotes, historyStartIso, rangeStartIso, rangeEndIso, todayIso]);
+
+  useLayoutEffect(() => {
+    const month = pendingMonthRef.current;
+    if (!month) return;
+    pendingMonthRef.current = null;
+    feedScrollRef.current?.querySelector(`[data-giornata-month="${month}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [feedDays]);
 
   useEffect(() => {
     if (!hideDaysWithoutNotes || !revealedDateIso) return;
@@ -2229,21 +2266,21 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
             <button
               type="button"
               className="pill-btn"
-              onClick={() => {
-                if (hideDaysWithoutNotes) {
-                  const firstVisibleIso = rangeStartIso < historyStartIso ? rangeStartIso : historyStartIso;
-                  setExtraHistoryStartIso(format(addMonths(parseISO(firstVisibleIso), -1), 'yyyy-MM-dd'));
-                  return;
-                }
-                setRangeStartIso((prev) => format(addMonths(parseISO(prev), -1), 'yyyy-MM-dd'));
-              }}
+              onClick={() => loadAdjacentMonth(-1)}
             >
               <ChevronUp size={13} /> Carica il mese precedente
             </button>
           </div>
 
-          {visibleDays.map((dayIso, index) => {
-            const startsMonth = index === 0 || dayIso.slice(0, 7) !== visibleDays[index - 1].slice(0, 7);
+          {feedDays.map((dayIso, index) => {
+            const month = dayIso.slice(0, 7);
+            const startsMonth = index === 0 || month !== feedDays[index - 1].slice(0, 7);
+            const divider = startsMonth ? (
+              <h2 className="giornata-month-divider" data-giornata-month={month} key={month}>
+                <span>{format(parseISO(month + '-01'), 'MMMM yyyy', { locale: it })}</span>
+              </h2>
+            ) : null;
+            if (dayIso === month) return divider;
             const isToday = dayIso === todayIso;
             const isEditingDay = Boolean(focusedNoteObj && focusedNoteObj.dateIso === dayIso);
             const showAllEntries = !hideDaysWithoutNotes || isToday || dayIso === revealedDateIso;
@@ -2296,11 +2333,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
               });
 
             return [
-              startsMonth ? (
-                <h2 className="giornata-month-divider" key={dayIso.slice(0, 7)}>
-                  <span>{format(parseISO(dayIso), 'MMMM yyyy', { locale: it })}</span>
-                </h2>
-              ) : null,
+              divider,
               <section
                 key={dayIso}
                 data-giornata-date={dayIso}
@@ -2766,9 +2799,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
             <button
               type="button"
               className="pill-btn"
-              onClick={() =>
-                setRangeEndIso((prev) => format(endOfMonth(addMonths(parseISO(prev), 1)), 'yyyy-MM-dd'))
-              }
+              onClick={() => loadAdjacentMonth(1)}
             >
               <ChevronDown size={13} /> Carica il mese successivo
             </button>

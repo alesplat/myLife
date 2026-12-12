@@ -1,3 +1,5 @@
+import { multiSelectionPluginKey } from './MultiSelection';
+import type { EditorView } from '@tiptap/pm/view';
 import { calendarMonthDays } from '../utils/calendarMonthDays';
 import { CalendarMonthNavigation } from '../components/CalendarMonthNavigation';
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
@@ -8,8 +10,8 @@ import {
   ReactNodeViewRenderer,
   type NodeViewProps,
 } from '@tiptap/react';
-import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
-import { DOMSerializer } from '@tiptap/pm/model';
+import { Plugin, PluginKey, Selection, TextSelection } from '@tiptap/pm/state';
+import { DOMSerializer, Fragment, Slice, type ResolvedPos } from '@tiptap/pm/model';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import {
   format,
@@ -1157,36 +1159,21 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
                         </button>
                       )}
                       <div className="m3-dropdown-scroll">
-                        {sections.map((sec) => {
-                          const secPal = SECTION_PALETTES[sec.color] || SECTION_PALETTES.slate;
-                          const isPinned = sec.isDefault || sec.id === 'giornata';
-                          const canDrillIn = !isPinned;
+                        {sections.filter((sec) => !sec.isDefault && sec.id !== 'giornata').map((sec) => {
+                          const secPal = SECTION_PALETTES[sec.color] || SECTION_PALETTES.sage;
                           return (
                             <button
                               key={sec.id}
                               type="button"
                               role="menuitem"
                               className="m3-dropdown-item"
-                              onClick={() => {
-                                if (canDrillIn) {
-                                  setMoveSectionId(sec.id);
-                                } else {
-                                  dispatchAction('move-to-section', { targetSectionId: sec.id });
-                                }
-                              }}
+                              onClick={() => setMoveSectionId(sec.id)}
                             >
                               <span className="m3-dropdown-item-main">
-                                {isPinned ? (
-                                  <CalendarDays size={12} style={{ flexShrink: 0 }} />
-                                ) : (
-                                  <span
-                                    className="section-dot"
-                                    style={{ background: secPal.dot, width: 8, height: 8 }}
-                                  />
-                                )}
+                                <span className="section-dot" style={{ background: secPal.dot, width: 8, height: 8 }} />
                                 <span>{sec.name}</span>
                               </span>
-                              {canDrillIn && <ChevronRight size={12} style={{ opacity: 0.55 }} />}
+                              <ChevronRight size={12} style={{ opacity: 0.55 }} />
                             </button>
                           );
                         })}
@@ -1288,36 +1275,21 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
                       </button>
                       <div className="sync-copies-divider" />
                       <div className="m3-dropdown-scroll">
-                        {sections.map((sec) => {
-                          const secPal = SECTION_PALETTES[sec.color] || SECTION_PALETTES.slate;
-                          const isPinned = sec.isDefault || sec.id === 'giornata';
-                          const canDrillIn = !isPinned;
+                        {sections.filter((sec) => !sec.isDefault && sec.id !== 'giornata').map((sec) => {
+                          const secPal = SECTION_PALETTES[sec.color] || SECTION_PALETTES.sage;
                           return (
                             <button
                               key={sec.id}
                               type="button"
                               role="menuitem"
                               className="m3-dropdown-item"
-                              onClick={() => {
-                                if (canDrillIn) {
-                                  setCopySectionId(sec.id);
-                                } else {
-                                  dispatchAction('copy-to-section', { targetSectionId: sec.id });
-                                }
-                              }}
+                              onClick={() => setCopySectionId(sec.id)}
                             >
                               <span className="m3-dropdown-item-main">
-                                {isPinned ? (
-                                  <CalendarDays size={12} style={{ flexShrink: 0 }} />
-                                ) : (
-                                  <span
-                                    className="section-dot"
-                                    style={{ background: secPal.dot, width: 8, height: 8 }}
-                                  />
-                                )}
+                                <span className="section-dot" style={{ background: secPal.dot, width: 8, height: 8 }} />
                                 <span>{sec.name}</span>
                               </span>
-                              {canDrillIn && <ChevronRight size={12} style={{ opacity: 0.55 }} />}
+                              <ChevronRight size={12} style={{ opacity: 0.55 }} />
                             </button>
                           );
                         })}
@@ -1565,6 +1537,53 @@ declare module '@tiptap/core' {
   }
 }
 
+function dateBlockDepth(position: ResolvedPos): number {
+  for (let depth = position.depth; depth > 0; depth--) {
+    if (position.node(depth).type.name === 'dateSectionBlock') return depth;
+  }
+  return 0;
+}
+
+function copyDateBlockText(view: EditorView, event: ClipboardEvent, cut: boolean): boolean {
+  const { doc, selection } = view.state;
+  if (!(selection instanceof TextSelection) || selection.empty || !event.clipboardData ||
+      multiSelectionPluginKey.getState(view.state)?.ranges.length) return false;
+  const { $from, $to, from, to } = selection;
+  const depth = dateBlockDepth($from);
+  if (!depth || dateBlockDepth($to) !== depth || $from.start(depth) !== $to.start(depth)) return false;
+
+  // Slice from the common ancestor so ProseMirror does not put the box in clipboard context.
+  const { dom, text } = view.serializeForClipboard(doc.slice(from, to));
+  event.preventDefault();
+  event.clipboardData.clearData();
+  event.clipboardData.setData('text/plain', text);
+  event.clipboardData.setData('text/html', dom.innerHTML);
+  if (cut) view.dispatch(view.state.tr.delete(from, to).setMeta('uiEvent', 'cut').scrollIntoView());
+  return true;
+}
+
+export function unwrapPastedDateBlocks(slice: Slice): Slice {
+  const unwrap = (fragment: Fragment): Fragment => {
+    let result = Fragment.empty;
+    fragment.forEach((node) => {
+      const content = node.content.size > 0 ? unwrap(node.content) : node.content;
+      result = result.append(node.type.name === 'dateSectionBlock'
+        ? content
+        : Fragment.from(node.copy(content)));
+    });
+    return result;
+  };
+
+  let hasDateBlock = false;
+  slice.content.descendants((node) => {
+    if (node.type.name === 'dateSectionBlock') hasDateBlock = true;
+  });
+  if (!hasDateBlock) return slice;
+  const content = unwrap(slice.content);
+  const { openStart, openEnd } = Slice.maxOpen(content, false);
+  return new Slice(content, Math.min(slice.openStart, openStart), Math.min(slice.openEnd, openEnd));
+}
+
 export const DateSectionBlock = Node.create({
   name: 'dateSectionBlock',
 
@@ -1687,6 +1706,32 @@ export const DateSectionBlock = Node.create({
 
   addProseMirrorPlugins() {
     return [
+      new Plugin({
+        props: {
+          handleDOMEvents: {
+            keydown(view, event) {
+              if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey ||
+                  event.key.toLowerCase() !== 'a') return false;
+              const { doc, selection } = view.state;
+              const depth = dateBlockDepth(selection.$from);
+              if (!depth || dateBlockDepth(selection.$to) !== depth ||
+                  selection.$from.start(depth) !== selection.$to.start(depth)) return false;
+              const start = selection.$from.start(depth);
+              const end = selection.$from.end(depth);
+              const first = Selection.findFrom(doc.resolve(start), 1, true);
+              const last = Selection.findFrom(doc.resolve(end), -1, true);
+              event.preventDefault();
+              if (first && last && first.from <= last.to && first.from >= start && last.to <= end) {
+                view.dispatch(view.state.tr.setSelection(TextSelection.create(doc, first.from, last.to))
+                  .setMeta(multiSelectionPluginKey, { clear: true }));
+              }
+              return true;
+            },
+            copy: (view, event) => copyDateBlockText(view, event, false),
+            cut: (view, event) => copyDateBlockText(view, event, true),
+          },
+        },
+      }),
       new Plugin({
         key: new PluginKey('dateSectionSpacingParagraphs'),
         // Always ensure an editable paragraph exists:

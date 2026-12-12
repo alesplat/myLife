@@ -2701,6 +2701,9 @@ export const App: React.FC = () => {
       }
       const current = allNotesRef.current.find((note) => note.id === source.id && !note.deleted) ??
         (source.kind === 'note' ? source.draft : undefined);
+      if (source.kind === 'block' && isPinnedSection(section)) {
+        throw new Error('Scegli una sezione diversa da Giornata per il box data.');
+      }
       if (!current) throw new Error('La nota di origine non è più disponibile.');
       const now = nextUpdatedAt(current.updatedAt);
       if (source.kind === 'note') {
@@ -2743,7 +2746,7 @@ export const App: React.FC = () => {
         const existing = target.noteId
           ? allNotesRef.current.find((note) => note.id === target.noteId && note.sectionId === section.id && !note.deleted)
           : undefined;
-        if (target.noteId && (!existing || isPinnedSection(section))) {
+        if (target.noteId && !existing) {
           throw new Error('La nota di destinazione non è più disponibile.');
         }
 
@@ -2754,26 +2757,13 @@ export const App: React.FC = () => {
             updatedAt: nextUpdatedAt(existing.updatedAt),
           };
         } else {
-          const inGiornata = isPinnedSection(section);
           openedNote = {
             id: createId('note'),
             sectionId: section.id,
             environmentId: destination.id,
             dateIso: block.dateIso || current.dateIso,
             title: block.title.trim() || 'Box data',
-            contentHtml: inGiornata
-              ? transferableBlock.innerHtml
-              : appendDateBlockToHtml('', transferableBlock),
-            linkedEvent: inGiornata && block.startTime ? {
-              id: createId('local'),
-              provider: 'google',
-              title: block.title.trim() || 'Box data',
-              dateIso: block.dateIso || current.dateIso,
-              startTime: block.startTime,
-              endTime: block.endTime || '',
-              attendees: [],
-            } : null,
-            syncGroupId: inGiornata ? transferableBlock.syncGroupId : null,
+            contentHtml: appendDateBlockToHtml('', transferableBlock),
             ...keepTypography(current),
             createdAt: now,
             updatedAt: now,
@@ -2933,7 +2923,7 @@ export const App: React.FC = () => {
         const targetSec = allSectionsRef.current.find(
           (s) => s.id === detail.targetSectionId && !s.deleted
         );
-        if (!targetSec) return;
+        if (!targetSec || isPinnedSection(targetSec)) return;
         const now = nextUpdatedAt();
         const movedNote: Note = {
           id: createId('note'),
@@ -2963,7 +2953,8 @@ export const App: React.FC = () => {
         const targetNote = allNotesRef.current.find(
           (n) => n.id === detail.targetNoteId && !n.deleted
         );
-        if (!targetNote) return;
+        if (!targetNote || targetNote.sectionId === 'giornata' ||
+            allSectionsRef.current.some((section) => section.id === targetNote.sectionId && isPinnedSection(section))) return;
         const now = nextUpdatedAt(targetNote.updatedAt);
         const nextHtml = appendDateBlockToHtml(targetNote.contentHtml, {
           dateIso: detail.dateIso,
@@ -2998,7 +2989,7 @@ export const App: React.FC = () => {
         const targetSec = allSectionsRef.current.find(
           (s) => s.id === detail.targetSectionId && !s.deleted
         );
-        if (!targetSec) return;
+        if (!targetSec || isPinnedSection(targetSec)) return;
         const now = nextUpdatedAt();
         const contentHtml = appendDateBlockToHtml('', {
           dateIso: detail.dateIso,
@@ -3043,7 +3034,7 @@ export const App: React.FC = () => {
         const targetSec = allSectionsRef.current.find(
           (s) => s.id === detail.targetSectionId && !s.deleted
         );
-        if (!targetSec) return;
+        if (!targetSec || isPinnedSection(targetSec)) return;
         const now = nextUpdatedAt();
         const groupId = detail.syncGroupId || createId('syncgrp');
         if (!detail.syncGroupId) {
@@ -3079,7 +3070,8 @@ export const App: React.FC = () => {
         const targetNote = allNotesRef.current.find(
           (n) => n.id === detail.targetNoteId && !n.deleted
         );
-        if (!targetNote) return;
+        if (!targetNote || targetNote.sectionId === 'giornata' ||
+            allSectionsRef.current.some((section) => section.id === targetNote.sectionId && isPinnedSection(section))) return;
         const now = nextUpdatedAt(targetNote.updatedAt);
         const groupId = detail.syncGroupId || createId('syncgrp');
         if (!detail.syncGroupId) {
@@ -3117,7 +3109,7 @@ export const App: React.FC = () => {
         const targetSec = allSectionsRef.current.find(
           (s) => s.id === detail.targetSectionId && !s.deleted
         );
-        if (!targetSec) return;
+        if (!targetSec || isPinnedSection(targetSec)) return;
         const now = nextUpdatedAt();
         const groupId = detail.syncGroupId || createId('syncgrp');
         if (!detail.syncGroupId) {

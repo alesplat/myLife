@@ -905,15 +905,15 @@ body.is-resizing-pane * {
   display: grid;
   grid-template-columns: 24px minmax(0, 1fr) 24px;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   flex: 1;
   min-width: 0;
-  margin-inline-end: 6px;
+  margin-inline-end: 4px;
 }
 
 .calendar-month-selectors {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 4.65rem;
+  grid-template-columns: minmax(0, 1fr) 4.1rem;
   align-items: center;
   gap: 4px;
 }
@@ -923,7 +923,8 @@ body.is-resizing-pane * {
 }
 
 .calendar-month-selectors .m3-option-picker .m3-dropdown-trigger {
-  padding-inline: 8px;
+  padding-inline: 7px;
+  font-size: 0.75rem;
 }
 
 .calendar-month-selectors .m3-option-picker .m3-dropdown-menu {
@@ -2309,7 +2310,7 @@ body.is-resizing-pane * {
   top: calc(100% + 8px);
   left: 0;
   z-index: 50;
-  width: 268px;
+  width: min(336px, calc(100vw - 24px));
   background: var(--surface-sheet);
   border: 1px solid var(--outline);
   border-radius: 20px;
@@ -2734,9 +2735,15 @@ body.is-resizing-pane * {
   overflow: clip;
 }
 
-.giornata-note-expand {
+.giornata-note-expand.m3-dropdown-trigger {
   align-self: flex-start;
   margin-top: 6px;
+  height: 28px;
+  min-height: 28px;
+  padding-inline: 9px;
+  font-size: 0.75rem;
+  gap: 5px;
+  justify-content: center;
 }
 
 .giornata-note-body .tiptap {
@@ -3542,7 +3549,7 @@ body.is-resizing-pane * {
 
 /* ==================== INLINE DATE SECTION BLOCKS IN CUSTOM NOTES ==================== */
 .date-block-cal-popover {
-  width: 274px;
+  width: 336px;
   max-width: calc(100vw - 24px);
   padding: 12px 12px 10px;
   border-radius: 18px;
@@ -4197,7 +4204,7 @@ body.is-resizing-pane * {
   .giornata-cal-popover {
     left: 0;
     right: auto;
-    width: min(290px, calc(100vw - 24px));
+    width: min(336px, calc(100vw - 24px));
     max-width: calc(100vw - 24px);
   }
 
@@ -5627,12 +5634,15 @@ body.is-resizing-pane * {
   padding: 12px 0;
 }
 
-.settings-row-date-visibility {
-  align-items: flex-start;
+.settings-row-date-visibility > .m3-option-picker {
+  width: 152px;
+  max-width: 100%;
+  margin-inline-start: auto;
 }
 
-.settings-row-date-visibility > .m3-option-picker {
-  flex: 1 1 235px;
+.settings-row-date-visibility .m3-dropdown-menu {
+  inset-inline: auto 0;
+  width: min(230px, calc(100vw - 54px));
 }
 
 .settings-section-card > .settings-row + .settings-row {

@@ -29,11 +29,17 @@ export function EnvironmentTransferModal({
 }: Props) {
   const [mode, setMode] = useState<'move' | 'copy'>('move');
   const [environmentId, setEnvironmentId] = useState(environments[0]?.id || '');
-  const [sectionId, setSectionId] = useState('giornata');
+  const otherSections = sections.filter((section) => section.id !== 'giornata' && !section.isDefault);
+  const [sectionId, setSectionId] = useState(() => source.kind === 'block'
+    ? otherSections.find((section) => section.environmentId === environmentId)?.id || ''
+    : 'giornata');
   const [noteId, setNoteId] = useState('');
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
-  const targets = sections.filter((section) => section.id === 'giornata' || section.environmentId === environmentId);
+  const targets = source.kind === 'block'
+    ? otherSections.filter((section) => section.environmentId === environmentId)
+    : sections.filter((section) => section.id === 'giornata' || section.environmentId === environmentId);
+  const canTransfer = Boolean(environmentId && (source.kind === 'section' || targets.some((section) => section.id === sectionId)));
   const targetNotes = sectionId === 'giornata' ? [] : notes.filter((note) => note.sectionId === sectionId);
 
   return (
@@ -48,7 +54,7 @@ export function EnvironmentTransferModal({
         }}
         onSubmit={async (event) => {
           event.preventDefault();
-          if (working || !environmentId) return;
+          if (working || !canTransfer) return;
           setWorking(true);
           setError('');
           try {
@@ -76,7 +82,9 @@ export function EnvironmentTransferModal({
             options={environments.map((env) => ({ value: env.id, label: env.name }))}
             onChange={(value) => {
               setEnvironmentId(value);
-              setSectionId('giornata');
+              setSectionId(source.kind === 'block'
+                ? otherSections.find((section) => section.environmentId === value)?.id || ''
+                : 'giornata');
               setNoteId('');
             }} />
         </div>
@@ -91,7 +99,8 @@ export function EnvironmentTransferModal({
               }} />
           </div>
         )}
-        {source.kind === 'block' && sectionId !== 'giornata' && (
+        {source.kind === 'block' && targets.length === 0 && <p>Nessuna sezione disponibile in questo ambiente.</p>}
+        {source.kind === 'block' && sectionId && (
           <div className="field-group">
             <span className="field-label">Nota di destinazione</span>
             <M3Select label="Nota di destinazione" value={noteId} disabled={working} inline onChange={setNoteId}
@@ -107,7 +116,7 @@ export function EnvironmentTransferModal({
         {error && <p role="alert">{error}</p>}
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
           <button type="button" className="pill-btn" disabled={working} onClick={onClose}>Annulla</button>
-          <button type="submit" className="pill-btn primary" disabled={working || !environmentId}>
+          <button type="submit" className="pill-btn primary" disabled={working || !canTransfer}>
             {mode === 'move' ? 'Sposta' : 'Copia'}
           </button>
         </div>

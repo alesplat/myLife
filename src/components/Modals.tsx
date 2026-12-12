@@ -2137,14 +2137,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
                   <M3Select
-                    inline
+                    triggerClassName="settings-m3-trigger"
                     label="Date visibili"
                     value={giornataDateVisibility}
                     onChange={onChangeGiornataDateVisibility}
                     options={[
                       { value: 'all', label: 'Tutte le date' },
-                      { value: 'notes', label: 'Solo date con note' },
-                      { value: 'notes-and-events', label: 'Date con note o appuntamenti' },
+                      { value: 'notes', label: 'Solo date con note', triggerLabel: 'Solo note' },
+                      { value: 'notes-and-events', label: 'Date con note o appuntamenti', triggerLabel: 'Note o eventi' },
                     ]}
                   />
                 </div>
