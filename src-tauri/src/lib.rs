@@ -174,8 +174,8 @@ fn list_purged_note_ids(state: State<'_, AppState>) -> Result<Vec<String>, Strin
 async fn check_calendar_cancellations(
     state: State<'_, AppState>,
     lookups: Vec<CalendarEventLookup>,
-) -> Vec<String> {
-    sync::check_calendar_cancellations(&state.db, lookups).await
+) -> Result<Vec<String>, String> {
+    Ok(sync::check_calendar_cancellations(&state.db, lookups).await)
 }
 
 #[tauri::command]
