@@ -125,11 +125,16 @@ export type UiFontScale = 'small' | 'default' | 'large';
 export type SurfaceTintMode = 'dynamic' | 'static';
 export type StaticSurfaceColor = 'neutral' | SectionColorKey;
 
+export type GiornataDateVisibility = 'all' | 'notes' | 'notes-and-events';
+
 export type EnvironmentPreferences = Pick<UiSettings,
   'theme' | 'surfaceTintMode' | 'staticSurfaceColor' | 'uiFontScale' |
   'defaultNoteFontSize' | 'defaultNoteFontFamily' | 'defaultNoteLineHeight' | 'sectionSortMode' |
   'hideGiornataDaysWithoutNotes'
-> & { giornataColor?: SectionColorKey };
+> & {
+  giornataColor?: SectionColorKey;
+  includeGiornataCalendarOnlyDays?: boolean;
+};
 
 export interface WorkspaceEnvironment {
   id: string;

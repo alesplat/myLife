@@ -318,6 +318,9 @@ function normalizeEnvironmentPreferences(raw: Partial<EnvironmentPreferences>): 
   if (typeof raw.hideGiornataDaysWithoutNotes === 'boolean') {
     values.hideGiornataDaysWithoutNotes = raw.hideGiornataDaysWithoutNotes;
   }
+  if (typeof raw.includeGiornataCalendarOnlyDays === 'boolean') {
+    values.includeGiornataCalendarOnlyDays = raw.includeGiornataCalendarOnlyDays;
+  }
   if (raw.theme === 'light' || raw.theme === 'dark') values.theme = raw.theme;
   if (raw.surfaceTintMode === 'static' || raw.surfaceTintMode === 'dynamic') values.surfaceTintMode = raw.surfaceTintMode;
   if (raw.staticSurfaceColor === 'neutral' || (raw.staticSurfaceColor &&

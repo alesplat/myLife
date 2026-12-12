@@ -75,6 +75,7 @@ import type {
   CalendarEvent,
   EventTimeOverride,
   EnvironmentPreferences,
+  GiornataDateVisibility,
   GoogleCalendarInfo,
   Note,
   NoteSortMode,
@@ -688,6 +689,12 @@ export const App: React.FC = () => {
     defaultNoteFontSize, defaultNoteFontFamily, defaultNoteLineHeight, sectionSortMode,
     hideGiornataDaysWithoutNotes,
   } = { ...legacyPreferences, ...activeEnvironment.preferences };
+
+  const giornataDateVisibility: GiornataDateVisibility = !hideGiornataDaysWithoutNotes
+    ? 'all'
+    : activeEnvironment.preferences?.includeGiornataCalendarOnlyDays
+      ? 'notes-and-events'
+      : 'notes';
 
   const activeEnvGoogleCalendars = useMemo(
     () =>
@@ -4057,7 +4064,7 @@ export const App: React.FC = () => {
           />
         ) : isGiornataActive ? (
           <GiornataFeedView
-            hideDaysWithoutNotes={hideGiornataDaysWithoutNotes}
+            dateVisibility={giornataDateVisibility}
             section={activeSection}
             sections={sections}
             allNotes={notes}
@@ -4235,9 +4242,12 @@ export const App: React.FC = () => {
 
       {showSettings && (
         <SettingsModal
-          hideGiornataDaysWithoutNotes={hideGiornataDaysWithoutNotes}
-          onChangeHideGiornataDaysWithoutNotes={(hide) => {
-            updateEnvironmentPreferences({ hideGiornataDaysWithoutNotes: hide });
+          giornataDateVisibility={giornataDateVisibility}
+          onChangeGiornataDateVisibility={(visibility) => {
+            updateEnvironmentPreferences({
+              hideGiornataDaysWithoutNotes: visibility !== 'all',
+              includeGiornataCalendarOnlyDays: visibility === 'notes-and-events',
+            });
           }}
           initialTab={settingsInitialTab}
           theme={theme}

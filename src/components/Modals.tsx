@@ -1,3 +1,4 @@
+import { M3Select } from './M3Select';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   addMonths,
@@ -69,6 +70,7 @@ import {
   type DesktopReleaseInfo,
 } from '../version';
 import type {
+  GiornataDateVisibility,
   AuthStatus,
   CalendarEvent,
   GoogleCalendarInfo,
@@ -1806,8 +1808,8 @@ export const NewSectionModal: React.FC<NewSectionModalProps> = ({ onClose, onCre
 export type SettingsModalTab = 'preferences' | 'account' | 'ai';
 
 interface SettingsModalProps {
-  hideGiornataDaysWithoutNotes: boolean;
-  onChangeHideGiornataDaysWithoutNotes: (hide: boolean) => void;
+  giornataDateVisibility: GiornataDateVisibility;
+  onChangeGiornataDateVisibility: (visibility: GiornataDateVisibility) => void;
   initialTab?: SettingsModalTab;
   theme: ThemeMode;
   surfaceTintMode: SurfaceTintMode;
@@ -1863,8 +1865,8 @@ const NOTE_GAP_PREVIEW: Record<string, string> = {
 
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
-  hideGiornataDaysWithoutNotes,
-  onChangeHideGiornataDaysWithoutNotes,
+  giornataDateVisibility,
+  onChangeGiornataDateVisibility,
   initialTab = 'preferences',
   theme,
   surfaceTintMode,
@@ -2126,18 +2128,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="settings-group">
               <div className="settings-group-label">Giornata</div>
               <div className="settings-section-card">
-                <label className="settings-row">
-                  <span className="settings-row-lead">
+                <div className="settings-row settings-row-date-visibility">
+                  <div className="settings-row-lead">
                     <span className="settings-row-icon"><Calendar size={15} /></span>
-                    <span className="settings-row-info">
-                      <span className="settings-row-title">Nascondi le date senza note</span>
-                      <span className="settings-row-desc">Puoi aprire qualsiasi data dal calendario.</span>
-                    </span>
-                  </span>
-                  <input type="checkbox" aria-label="Nascondi le date senza note"
-                    checked={hideGiornataDaysWithoutNotes}
-                    onChange={(event) => onChangeHideGiornataDaysWithoutNotes(event.target.checked)} />
-                </label>
+                    <div className="settings-row-info">
+                      <div className="settings-row-title">Date visibili</div>
+                      <div className="settings-row-desc">Oggi resta sempre visibile.</div>
+                    </div>
+                  </div>
+                  <M3Select
+                    inline
+                    label="Date visibili"
+                    value={giornataDateVisibility}
+                    onChange={onChangeGiornataDateVisibility}
+                    options={[
+                      { value: 'all', label: 'Tutte le date' },
+                      { value: 'notes', label: 'Solo date con note' },
+                      { value: 'notes-and-events', label: 'Date con note o appuntamenti' },
+                    ]}
+                  />
+                </div>
               </div>
             </div>
             {/* Theme & UI Font Scale */}

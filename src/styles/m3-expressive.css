@@ -5627,6 +5627,14 @@ body.is-resizing-pane * {
   padding: 12px 0;
 }
 
+.settings-row-date-visibility {
+  align-items: flex-start;
+}
+
+.settings-row-date-visibility > .m3-option-picker {
+  flex: 1 1 235px;
+}
+
 .settings-section-card > .settings-row + .settings-row {
   border-top: 1px solid var(--outline-subtle);
 }

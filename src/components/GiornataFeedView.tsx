@@ -81,7 +81,7 @@ import { createId } from '../utils/createId';
 import { isNoteContentEmpty } from '../utils/noteContent';
 import { resolveCalendarBadge } from '../utils/calendarBadge';
 import type { NotePatch } from './NoteEditor';
-import type { CalendarEvent, GoogleCalendarInfo, Note, Section } from '../types';
+import type { CalendarEvent, GiornataDateVisibility, GoogleCalendarInfo, Note, Section } from '../types';
 
 const WEEKDAYS_IT = ['L', 'M', 'M', 'G', 'V', 'S', 'D'];
 
@@ -962,7 +962,7 @@ interface GiornataFeedViewProps {
   sections: Section[];
   allNotes: Note[];
   selectedDateIso: string;
-  hideDaysWithoutNotes: boolean;
+  dateVisibility: GiornataDateVisibility;
   onSelectDate: (iso: string) => void;
   onCalendarRangeChange: (range: ReturnType<typeof giornataCalendarRange>) => void;
   notesInSection: Note[];
@@ -1029,7 +1029,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   sections,
   allNotes,
   selectedDateIso,
-  hideDaysWithoutNotes,
+  dateVisibility,
   onSelectDate,
   onCalendarRangeChange,
   notesInSection,
@@ -1060,6 +1060,8 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   defaultNoteLineHeight = DEFAULT_LINE_HEIGHT,
 }) => {
   const todayIso = format(new Date(), 'yyyy-MM-dd');
+  const hideDaysWithoutNotes = dateVisibility !== 'all';
+  const includeCalendarEvents = dateVisibility === 'notes-and-events';
   const initialSavedScrollRef = useRef<SavedGiornataScroll | null>(
     searchJumpTarget ? null : readSavedGiornataScroll()
   );
@@ -1075,10 +1077,6 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
       initialSavedScrollRef.current?.rangeEndIso ||
       giornataCalendarRange(selectedDateIso).end
   );
-
-  useLayoutEffect(() => {
-    onCalendarRangeChange({ start: rangeStartIso, end: rangeEndIso });
-  }, [onCalendarRangeChange, rangeStartIso, rangeEndIso]);
 
   // Calendar popover state (opened by clicking any date in the feed or header)
   const [revealedDateIso, setRevealedDateIso] = useState<string | null>(null);
@@ -1363,9 +1361,23 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     ? extraHistoryStartIso
     : yearAgoIso;
 
+  const extendCalendarHistory = includeCalendarEvents &&
+    rangeStartIso <= todayIso && rangeEndIso >= historyStartIso;
+  const calendarStartIso = extendCalendarHistory && historyStartIso < rangeStartIso ? historyStartIso : rangeStartIso;
+  const calendarEndIso = extendCalendarHistory && todayIso > rangeEndIso ? todayIso : rangeEndIso;
+
+  useLayoutEffect(() => {
+    onCalendarRangeChange({ start: calendarStartIso, end: calendarEndIso });
+  }, [onCalendarRangeChange, calendarStartIso, calendarEndIso]);
+
+  const daysWithEvents = useMemo(() => new Set(allEvents.map((event) => event.dateIso)), [allEvents]);
+
   const visibleDays = useMemo(() => {
     if (hideDaysWithoutNotes) {
       const dates = new Set([todayIso, ...daysWithNotes]);
+      if (includeCalendarEvents) {
+        for (const day of daysWithEvents) dates.add(day);
+      }
       if (revealedDateIso) dates.add(revealedDateIso);
       if (editingDateIso) dates.add(editingDateIso);
       return [...dates].filter((day) =>
@@ -1381,7 +1393,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
       : eachDayOfInterval({ start, end }).map((date) => format(date, 'yyyy-MM-dd'));
   }, [
     rangeStartIso, rangeEndIso, selectedDateIso, hideDaysWithoutNotes,
-    daysWithNotes, revealedDateIso, editingDateIso, historyStartIso, todayIso,
+    daysWithNotes, daysWithEvents, includeCalendarEvents, revealedDateIso, editingDateIso, historyStartIso, todayIso,
   ]);
 
   useEffect(() => {
@@ -1577,16 +1589,17 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   }, [allEvents]);
 
   const datesWithContent = useMemo(() => {
-    if (hideDaysWithoutNotes) return daysWithNotes;
-    const set = new Set<string>();
-    for (const n of notesInSection) {
-      if (!n.deleted) set.add(n.dateIso);
-    }
-    for (const ev of allEvents) {
-      set.add(ev.dateIso);
+    if (dateVisibility === 'notes') return daysWithNotes;
+    const set = new Set(daysWithEvents);
+    if (includeCalendarEvents) {
+      for (const day of daysWithNotes) set.add(day);
+    } else {
+      for (const note of notesInSection) {
+        if (!note.deleted) set.add(note.dateIso);
+      }
     }
     return set;
-  }, [notesInSection, allEvents, daysWithNotes, hideDaysWithoutNotes]);
+  }, [notesInSection, daysWithEvents, daysWithNotes, dateVisibility, includeCalendarEvents]);
 
   const monthDays = useMemo(() => calendarMonthDays(calendarMonthDate), [calendarMonthDate]);
 
@@ -2233,10 +2246,11 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
             const startsMonth = index === 0 || dayIso.slice(0, 7) !== visibleDays[index - 1].slice(0, 7);
             const isToday = dayIso === todayIso;
             const isEditingDay = Boolean(focusedNoteObj && focusedNoteObj.dateIso === dayIso);
-            const showUnannotatedEvents = !hideDaysWithoutNotes || isToday || dayIso === revealedDateIso;
+            const showAllEntries = !hideDaysWithoutNotes || isToday || dayIso === revealedDateIso;
+            const showUnannotatedEvents = showAllEntries || includeCalendarEvents;
             const rawDayEvents = eventsByDate.get(dayIso) || [];
             const savedDayNotes = notesByDate.get(dayIso) || [];
-            const dayNotes = showUnannotatedEvents ? savedDayNotes : savedDayNotes.filter((note) =>
+            const dayNotes = showAllEntries ? savedDayNotes : savedDayNotes.filter((note) =>
               hasGiornataNoteContent(note) || note.id === focusedNoteId || note.id === fullscreenNoteId
             );
 
