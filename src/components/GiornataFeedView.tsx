@@ -6,6 +6,7 @@ import {
   addMonths,
   eachDayOfInterval,
   endOfMonth,
+  subYears,
   format,
   isSameMonth,
   parseISO,
@@ -285,6 +286,22 @@ const FeedNoteBody: React.FC<FeedNoteBodyProps> = ({
     </div>
   );
 };
+
+const NoteTrashButton = ({ onDelete }: { onDelete: () => void }) => (
+  <button
+    type="button"
+    className="icon-btn-sm trash-hover-danger"
+    title="Sposta nel Cestino"
+    aria-label="Sposta nel Cestino"
+    onMouseDown={(event) => event.preventDefault()}
+    onClick={(event) => {
+      event.stopPropagation();
+      onDelete();
+    }}
+  >
+    <Trash2 size={12} />
+  </button>
+);
 
 interface NoteQuickActionsProps {
   note: Note;
@@ -903,21 +920,11 @@ const NoteQuickActions: React.FC<NoteQuickActionsProps> = ({
           />
         )}
 
-        {/* 3. Trash */}
-        <button
-          type="button"
-          className="icon-btn-sm trash-hover-danger"
-          title="Sposta nel Cestino"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={(e) => {
-            e.stopPropagation();
-            setMenu(null);
-            setMobileActionsOpen(false);
-            onRequestDeleteNote(note);
-          }}
-        >
-          <Trash2 size={12} />
-        </button>
+        <NoteTrashButton onDelete={() => {
+          setMenu(null);
+          setMobileActionsOpen(false);
+          onRequestDeleteNote(note);
+        }} />
 
         {/* 4. Fullscreen */}
         {onOpenFullscreen && (
@@ -1344,18 +1351,31 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   ), [notesInSection]);
   const editingDateIso = eventCommentDraft?.dateIso ??
     notesInSection.find((note) => note.id === focusedNoteId)?.dateIso;
+  const yearAgoIso = format(subYears(parseISO(todayIso), 1), 'yyyy-MM-dd');
+  const [extraHistoryStartIso, setExtraHistoryStartIso] = useState<string | null>(null);
+  const historyStartIso = extraHistoryStartIso && extraHistoryStartIso < yearAgoIso
+    ? extraHistoryStartIso
+    : yearAgoIso;
+
   const visibleDays = useMemo(() => {
+    if (hideDaysWithoutNotes) {
+      const dates = new Set(daysWithNotes);
+      if (revealedDateIso) dates.add(revealedDateIso);
+      if (editingDateIso) dates.add(editingDateIso);
+      return [...dates].filter((day) =>
+        (day >= historyStartIso && day <= todayIso) ||
+        (day >= rangeStartIso && day <= rangeEndIso)
+      ).sort();
+    }
+
     const start = parseISO(rangeStartIso);
     const end = parseISO(rangeEndIso);
-    const days = start > end
+    return start > end
       ? [selectedDateIso]
       : eachDayOfInterval({ start, end }).map((date) => format(date, 'yyyy-MM-dd'));
-    return hideDaysWithoutNotes
-      ? days.filter((day) => daysWithNotes.has(day) || day === revealedDateIso || day === editingDateIso)
-      : days;
   }, [
     rangeStartIso, rangeEndIso, selectedDateIso, hideDaysWithoutNotes,
-    daysWithNotes, revealedDateIso, editingDateIso,
+    daysWithNotes, revealedDateIso, editingDateIso, historyStartIso, todayIso,
   ]);
 
   useEffect(() => {
@@ -2189,9 +2209,14 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
             <button
               type="button"
               className="pill-btn"
-              onClick={() =>
-                setRangeStartIso((prev) => format(addMonths(parseISO(prev), -1), 'yyyy-MM-dd'))
-              }
+              onClick={() => {
+                if (hideDaysWithoutNotes) {
+                  const firstVisibleIso = rangeStartIso < historyStartIso ? rangeStartIso : historyStartIso;
+                  setExtraHistoryStartIso(format(addMonths(parseISO(firstVisibleIso), -1), 'yyyy-MM-dd'));
+                  return;
+                }
+                setRangeStartIso((prev) => format(addMonths(parseISO(prev), -1), 'yyyy-MM-dd'));
+              }}
             >
               <ChevronUp size={13} /> Carica il mese precedente
             </button>
@@ -2482,7 +2507,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                               )}
                             </div>
 
-                            {linkedNote && showEventEditor && (
+                            {linkedNote && isFocused ? (
                               <NoteQuickActions
                                 onTransferNote={openNoteTransfer}
                                 note={linkedNote}
@@ -2508,38 +2533,12 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                                 onPatchNote={(_id, patch) => patchEventComment(linkedNote, patch)}
                                 onRequestDeleteNote={deleteEventComment}
                               />
-                            )}
-                            {!showEventEditor && (
+                            ) : (
                               <div className="giornata-card-actions">
-                                {onTransferNote && (
-                                  <button type="button" className="icon-btn-sm"
-                                    title="Trasferisci in un altro ambiente"
-                                    aria-label="Trasferisci in un altro ambiente"
-                                    onMouseDown={(event) => event.preventDefault()}
-                                    onClick={(event) => {
-                                      event.stopPropagation();
-                                      if (savedNote) onTransferNote(savedNote.id);
-                                      else {
-                                        const comment = createEventCommentDraft(dayIso, effectiveEvent);
-                                        onTransferNote(comment.id, comment);
-                                      }
-                                    }}>
-                                    <FolderInput size={12} />
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  className="icon-btn-sm trash-hover-danger"
-                                  title="Sposta nel Cestino"
-                                  onMouseDown={(e) => e.preventDefault()}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    if (savedNote) onRequestDeleteNote(savedNote);
-                                    else onRequestDeleteNote(createEventCommentDraft(dayIso, effectiveEvent));
-                                  }}
-                                >
-                                  <Trash2 size={12} />
-                                </button>
+                                <NoteTrashButton onDelete={() => {
+                                  if (savedNote) onRequestDeleteNote(savedNote);
+                                  else onRequestDeleteNote(createEventCommentDraft(dayIso, effectiveEvent));
+                                }} />
                               </div>
                             )}
                           </div>
@@ -2684,27 +2683,33 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                               <span className="giornata-saved-time">
                                 {format(parseISO(note.updatedAt), 'HH:mm')}
                               </span>
-                              <NoteQuickActions
-                                onTransferNote={openNoteTransfer}
-                                note={note}
-                                section={section}
-                                sections={sections}
-                                allNotes={allNotes}
-                                onOpenFullscreen={(n) => {
-                                  setFullscreenNoteId(n.id);
-                                  setFocusedNoteId(n.id);
-                                  onSelectNote(n.id);
-                                }}
-                                onMoveNoteToSection={onMoveNoteToSection}
-                                onMoveNoteIntoNote={onMoveNoteIntoNote}
-                                onMoveNoteIntoNewNoteInSection={onMoveNoteIntoNewNoteInSection}
-                                onCopyNoteToSection={onCopyNoteToSection}
-                                onCopyNoteIntoNote={onCopyNoteIntoNote}
-                                onCopyNoteIntoNewNoteInSection={onCopyNoteIntoNewNoteInSection}
-                                onOpenLinkSync={onOpenLinkSync}
-                                onPatchNote={onPatchNote}
-                                onRequestDeleteNote={onRequestDeleteNote}
-                              />
+                              {isFocused ? (
+                                <NoteQuickActions
+                                  onTransferNote={openNoteTransfer}
+                                  note={note}
+                                  section={section}
+                                  sections={sections}
+                                  allNotes={allNotes}
+                                  onOpenFullscreen={(n) => {
+                                    setFullscreenNoteId(n.id);
+                                    setFocusedNoteId(n.id);
+                                    onSelectNote(n.id);
+                                  }}
+                                  onMoveNoteToSection={onMoveNoteToSection}
+                                  onMoveNoteIntoNote={onMoveNoteIntoNote}
+                                  onMoveNoteIntoNewNoteInSection={onMoveNoteIntoNewNoteInSection}
+                                  onCopyNoteToSection={onCopyNoteToSection}
+                                  onCopyNoteIntoNote={onCopyNoteIntoNote}
+                                  onCopyNoteIntoNewNoteInSection={onCopyNoteIntoNewNoteInSection}
+                                  onOpenLinkSync={onOpenLinkSync}
+                                  onPatchNote={onPatchNote}
+                                  onRequestDeleteNote={onRequestDeleteNote}
+                                />
+                              ) : (
+                                <div className="giornata-card-actions">
+                                  <NoteTrashButton onDelete={() => onRequestDeleteNote(note)} />
+                                </div>
+                              )}
                             </div>
                           </div>
 
