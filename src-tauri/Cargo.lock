@@ -1187,7 +1187,7 @@ dependencies = [
 
 [[package]]
 name = "mylife"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
