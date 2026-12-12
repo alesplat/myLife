@@ -457,7 +457,16 @@ function renderNoteDocument(note: Note, section: Section, format: 'word' | 'pdf'
   const pdfPolicy = `<meta http-equiv="Content-Security-Policy"
     content="default-src 'none'; img-src data: blob: https: http:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">`;
   const pdfStyles = `
-  @page { size: A4; }
+  @page {
+    size: A4;
+    @top-center { content: ""; }
+    @bottom-center {
+      content: counter(page) " / " counter(pages);
+      font-family: Calibri, 'Segoe UI', Arial, sans-serif;
+      font-size: 9pt;
+      color: #5f6670;
+    }
+  }
   body { overflow-wrap: anywhere; print-color-adjust: exact; }
   h1, h2, h3, header { break-after: avoid; }
   p { orphans: 3; widows: 3; }
