@@ -1,7 +1,7 @@
 import { Extension, type Editor } from '@tiptap/core';
 import type { ResolvedPos } from '@tiptap/pm/model';
 import { liftListItem } from '@tiptap/pm/schema-list';
-import { EditorState, Selection } from '@tiptap/pm/state';
+import { EditorState, Selection, TextSelection } from '@tiptap/pm/state';
 import { canSplit } from '@tiptap/pm/transform';
 
 export type BulletStyleKey =
@@ -65,6 +65,28 @@ function isBulletParagraph(position: ResolvedPos): boolean {
     position.node(-2).type.name === 'bulletList';
 }
 
+function joinPreviousBulletLine(editor: Editor, from: ResolvedPos): boolean {
+  const parent = from.node(-1);
+  let previous = parent.maybeChild(from.index(-1) - 1);
+  if (previous?.type.name !== 'bulletList') return false;
+
+  // Find the last line inside the preceding list, including any nested list.
+  let end = from.before();
+  while (previous && ['bulletList', 'orderedList', 'listItem'].includes(previous.type.name)) {
+    previous = previous.lastChild;
+    end--;
+  }
+  if (!previous?.isTextblock || !previous.type.validContent(previous.content.append(from.parent.content))) return false;
+
+  const start = from.before();
+  const joinAt = end - 1;
+  const tr = editor.state.tr
+    .delete(start, from.after())
+    .insert(joinAt, from.parent.content);
+  editor.view.dispatch(tr.setSelection(TextSelection.create(tr.doc, joinAt)).scrollIntoView());
+  return true;
+}
+
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
     bulletListStyle: {
@@ -98,6 +120,19 @@ export const BulletListStyle = Extension.create({
               if (style === 'disc') return {};
               return { 'data-bullet-style': style };
             },
+          },
+        },
+      },
+      {
+        types: ['listItem'],
+        attributes: {
+          bulletHidden: {
+            default: false,
+            parseHTML: (element) => element.hasAttribute('data-bullet-hidden'),
+            renderHTML: (attrs) => attrs.bulletHidden
+              ? { 'data-bullet-hidden': '', style: 'list-style-type: none;' }
+              : {},
+            keepOnSplit: false,
           },
         },
       },
@@ -193,9 +228,18 @@ export const BulletListStyle = Extension.create({
           isBulletParagraph(selection.$from) && this.editor.commands.exitBulletList();
       },
       Backspace: () => {
-        const { selection } = this.editor.state;
-        return selection.empty && selection.$from.parentOffset === 0 &&
-          isBulletParagraph(selection.$from) && this.editor.commands.exitBulletList();
+        const { state, view, commands } = this.editor;
+        const { empty, $from } = state.selection;
+        if (!empty || $from.parentOffset !== 0 || $from.parent.type.name !== 'paragraph') return false;
+        if (!isBulletParagraph($from)) return joinPreviousBulletLine(this.editor, $from);
+
+        const item = $from.node(-1);
+        // Keep the list item's geometry on the first press by hiding only its marker.
+        if ($from.index(-1) !== 0 || item.attrs.bulletHidden) return commands.exitBulletList();
+
+        const tr = state.tr.setNodeMarkup($from.before(-1), undefined, { ...item.attrs, bulletHidden: true });
+        view.dispatch(tr);
+        return true;
       },
       'Shift-Tab': () =>
         getCurrentBulletStyle(this.editor) !== null && this.editor.commands.exitBulletList(),
