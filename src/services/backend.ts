@@ -1,3 +1,4 @@
+import type { CalendarEventLookup } from '../utils/calendarCancellation';
 import { SECTION_PALETTES } from '../theme';
 import { invoke } from '@tauri-apps/api/core';
 import { format } from 'date-fns';
@@ -30,6 +31,7 @@ import {
   preloadGoogleIdentityServices,
   webCheckRemoteDriveModifiedTime,
   webFetchCalendarEventsWithMeta,
+  webCheckCalendarCancellations,
   webListGoogleCalendars,
   webLoginGoogle,
   webLoginMicrosoft,
@@ -1340,6 +1342,9 @@ export const backend = {
       return {
         ...n,
         sectionId: targetSectionId,
+        linkedEvent: n.calendarCancelledAt && n.linkedEvent
+          ? { ...n.linkedEvent, id: `local_${n.id}`, calendarId: undefined, calendarName: undefined, calendarColor: undefined }
+          : n.linkedEvent,
         deleted: false,
         deletedAt: null,
         updatedAt: nextUpdatedAt(n.updatedAt, now),
@@ -1764,6 +1769,82 @@ export const backend = {
     }
     const cfg = await this.getOAuthConfig();
     return webListGoogleCalendars(cfg.googleClientId, cfg.oauthWorkerUrl || '');
+  },
+
+  async checkCalendarCancellations(lookups: CalendarEventLookup[]): Promise<string[]> {
+    if (lookups.length === 0) return [];
+    if (isTauriRuntime()) return invoke<string[]>('check_calendar_cancellations', { lookups });
+    const cfg = await this.getOAuthConfig();
+    return webCheckCalendarCancellations(
+      lookups, cfg.googleClientId, cfg.microsoftClientId, cfg.oauthWorkerUrl || ''
+    );
+  },
+
+  async applyCalendarCancellations(environmentId: string, events: CalendarEvent[]): Promise<Note[]> {
+    if (events.length === 0) return [];
+
+    const collectChanges = (notes: Note[], purgedIds: Set<string>) => {
+      const remaining = new Map(events.map((event) => [event.id, event]));
+      const cancelledIds = new Set(remaining.keys());
+      const now = nextUpdatedAt();
+      const changes: Note[] = [];
+      for (const note of notes) {
+        const linkedId = note.linkedEvent?.id;
+        if (!linkedId || !cancelledIds.has(linkedId) || note.sectionId !== 'giornata' ||
+            (note.environmentId || DEFAULT_ENVIRONMENT_ID) !== environmentId) continue;
+        remaining.delete(linkedId);
+        if (!note.calendarCancelledAt) {
+          changes.push({
+            ...note,
+            deleted: true,
+            deletedAt: note.deletedAt || now,
+            calendarCancelledAt: now,
+            updatedAt: nextUpdatedAt(note.updatedAt, now),
+          });
+        }
+      }
+      for (const event of remaining.values()) {
+        const id = `calendar-trash:${encodeURIComponent(environmentId)}:${encodeURIComponent(event.id)}`;
+        if (purgedIds.has(id)) continue;
+        changes.push({
+          id,
+          sectionId: 'giornata',
+          environmentId,
+          dateIso: event.dateIso,
+          title: event.title,
+          contentHtml: '',
+          linkedEvent: event,
+          deleted: true,
+          deletedAt: now,
+          calendarCancelledAt: now,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      return changes;
+    };
+
+    if (isTauriRuntime()) {
+      return enqueueTauriWrite(async () => {
+        const [notes, purgedIds] = await Promise.all([
+          this.listAllNotes(),
+          invoke<string[]>('list_purged_note_ids'),
+        ]);
+        const changes = collectChanges(notes, new Set(purgedIds));
+        if (changes.length > 0) await invoke('save_transferred_content', { section: null, notes: changes });
+        return changes;
+      });
+    }
+
+    hydrateWebStoreIfNeeded();
+    const changes = collectChanges(memNotes, new Set(memPurged.notes));
+    if (changes.length === 0) return [];
+    const updatedIds = new Set(changes.map((note) => note.id));
+    const nextNotes = sortNotesStable([...memNotes.filter((note) => !updatedIds.has(note.id)), ...changes]);
+    localStorage.setItem(LS_NOTES, JSON.stringify(nextNotes));
+    memNotes = nextNotes;
+    markNotesDirty([...updatedIds]);
+    return changes;
   },
 
   async fetchCalendarEventsWithMeta(

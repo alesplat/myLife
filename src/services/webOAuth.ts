@@ -7,6 +7,7 @@ import type {
   SyncResult,
   UiSettings,
 } from '../types';
+import { compareCalendarCancellation, type CalendarEventLookup } from '../utils/calendarCancellation';
 import { reconcileSyncedNotes } from '../utils/dateBlockSync';
 
 const LS_GOOGLE_TOKEN = 'giorno_web_google_token_v1';
@@ -887,20 +888,18 @@ function hasRichContent(item: unknown): number {
 
 export function mergeByUpdatedAt<T extends { id: string; updatedAt: string }>(
   base: T[],
-  incoming: T[]
+  incoming: T[],
+  compare?: (current: T, incoming: T) => number
 ): T[] {
   const map = new Map<string, T>();
   for (const item of base) map.set(item.id, item);
   for (const item of incoming) {
     const cur = map.get(item.id);
-    if (!cur) {
-      map.set(item.id, item);
-    } else if (item.updatedAt > cur.updatedAt) {
-      map.set(item.id, item);
-    } else if (
-      item.updatedAt === cur.updatedAt &&
-      hasRichContent(item) > hasRichContent(cur)
-    ) {
+    const priority = cur ? compare?.(cur, item) ?? 0 : 0;
+    if (!cur || priority > 0 || (priority === 0 && (
+      item.updatedAt > cur.updatedAt ||
+      (item.updatedAt === cur.updatedAt && hasRichContent(item) > hasRichContent(cur))
+    ))) {
       map.set(item.id, item);
     }
   }
@@ -1038,7 +1037,7 @@ export async function webSyncGoogleDrive(
         remoteSections = mergeByUpdatedAt(remoteSections, remote.sections);
       }
       if (Array.isArray(remote.notes)) {
-        remoteNotes = mergeByUpdatedAt(remoteNotes, remote.notes);
+        remoteNotes = mergeByUpdatedAt(remoteNotes, remote.notes, compareCalendarCancellation);
       }
       if (Array.isArray(remote.purgedSectionIds)) {
         for (const id of remote.purgedSectionIds) {
@@ -1145,9 +1144,9 @@ export async function webSyncGoogleDrive(
     const dirtyLocalSections = freshBeforeUpload.sections.filter(
       (s) => dirtySecSet.has(s.id) && !purgedSecSetBefore.has(s.id)
     );
-    const dirtyLocalNotes = freshBeforeUpload.notes.filter(
+    const localNotesToMerge = freshBeforeUpload.notes.filter(
       (n) =>
-        dirtyNoteSet.has(n.id) &&
+        (dirtyNoteSet.has(n.id) || n.calendarCancelledAt) &&
         !purgedNoteSetBefore.has(n.id) &&
         !purgedSecSetBefore.has(n.sectionId)
     );
@@ -1178,13 +1177,14 @@ export async function webSyncGoogleDrive(
         noteById.set(rn.id, rn);
       }
     }
-    for (const ln of dirtyLocalNotes) {
+    let calendarStateChanged = false;
+    for (const ln of localNotesToMerge) {
       const existingRemote = noteById.get(ln.id);
-      if (
-        !existingRemote ||
-        ln.updatedAt >= existingRemote.updatedAt ||
-        freshBeforeUpload.hasSyncedBefore
-      ) {
+      const priority = existingRemote ? compareCalendarCancellation(existingRemote, ln) : 0;
+      if (ln.calendarCancelledAt && (!existingRemote || priority > 0)) calendarStateChanged = true;
+      if (!existingRemote || priority > 0 || (priority === 0 && dirtyNoteSet.has(ln.id) && (
+        ln.updatedAt >= existingRemote.updatedAt || freshBeforeUpload.hasSyncedBefore
+      ))) {
         noteById.set(ln.id, ln);
       }
     }
@@ -1210,6 +1210,7 @@ export async function webSyncGoogleDrive(
       duplicateFileIds.length > 0 ||
       dirtySecSet.size > 0 ||
       dirtyNoteSet.size > 0 ||
+      calendarStateChanged ||
       reconciledBeforeUpload.changedIds.length > 0 ||
       freshBeforeUpload.dirtyPurgedSectionIds.length > 0 ||
       freshBeforeUpload.dirtyPurgedNoteIds.length > 0 ||
@@ -1303,7 +1304,8 @@ export async function webSyncGoogleDrive(
           newDirtyNoteSet.has(n.id) &&
           !finalPurgedNoteSet.has(n.id) &&
           !finalPurgedSecSet.has(n.sectionId)
-      )
+      ),
+      compareCalendarCancellation
     );
     if (freshAfterUpload.uiSettingsDirty) {
       const afterUi = freshAfterUpload.uiSettings;
@@ -1485,6 +1487,48 @@ function dedupePeople(list: string[]): string[] {
     }
   }
   return out;
+}
+
+export async function webCheckCalendarCancellations(
+  lookups: CalendarEventLookup[], googleClientId: string, microsoftClientId: string, workerUrl: string
+): Promise<string[]> {
+  const [google, teams] = await Promise.all([
+    lookups.some((lookup) => lookup.provider === 'google')
+      ? ensureFreshGoogleToken(googleClientId, false, workerUrl) : null,
+    lookups.some((lookup) => lookup.provider === 'teams')
+      ? ensureFreshMicrosoftToken(microsoftClientId, false) : null,
+  ]);
+
+  const confirmed: string[] = [];
+  for (let offset = 0; offset < lookups.length; offset += 6) {
+    await Promise.all(lookups.slice(offset, offset + 6).map(async (lookup) => {
+      const isGoogle = lookup.provider === 'google';
+      const token = isGoogle ? google : teams;
+      if (!token) return;
+      const eventId = encodeURIComponent(lookup.eventId);
+      const url = isGoogle
+        ? `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(lookup.calendarId || 'primary')}/events/${eventId}`
+        : `https://graph.microsoft.com/v1.0/me/events/${eventId}?$select=isCancelled`;
+      try {
+        const response = await fetch(url, {
+          headers: { Authorization: `Bearer ${token.accessToken}` },
+          cache: 'no-store',
+          signal: AbortSignal.timeout(10000),
+        });
+        if (response.status === 404 || response.status === 410) {
+          confirmed.push(lookup.id);
+        } else if (response.ok) {
+          const event = await response.json();
+          if (isGoogle ? event.status === 'cancelled' : event.isCancelled === true) {
+            confirmed.push(lookup.id);
+          }
+        }
+      } catch {
+        // The next calendar refresh can check an uncertain result again.
+      }
+    }));
+  }
+  return confirmed;
 }
 
 export interface CalendarFetchResult {

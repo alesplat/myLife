@@ -1,3 +1,4 @@
+import type { CalendarEventLookup } from './utils/calendarCancellation';
 import { giornataCalendarRange } from './utils/calendarMonthDays';
 import { AI_PREFERENCES_SAVED_EVENT } from './services/aiPreferences';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -101,10 +102,8 @@ function sortNotesDeterministic(list: Note[]): Note[] {
 }
 
 const LS_SEEN_CAL_EVENTS = 'giorno_seen_cal_events_v1';
-const LS_AUTO_TRASHED_CAL_EVENTS = 'giorno_auto_trashed_cal_events_v1';
 
 type SeenCalEventsStore = Record<string, Record<string, CalendarEvent>>;
-type AutoTrashedCalStore = Record<string, string[]>;
 
 function readSeenCalEventsStore(): SeenCalEventsStore {
   try {
@@ -120,25 +119,6 @@ function readSeenCalEventsStore(): SeenCalEventsStore {
 function writeSeenCalEventsStore(store: SeenCalEventsStore): void {
   try {
     localStorage.setItem(LS_SEEN_CAL_EVENTS, JSON.stringify(store));
-  } catch {
-    // ignore quota errors
-  }
-}
-
-function readAutoTrashedCalStore(): AutoTrashedCalStore {
-  try {
-    const raw = localStorage.getItem(LS_AUTO_TRASHED_CAL_EVENTS);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as AutoTrashedCalStore) : {};
-  } catch {
-    return {};
-  }
-}
-
-function writeAutoTrashedCalStore(store: AutoTrashedCalStore): void {
-  try {
-    localStorage.setItem(LS_AUTO_TRASHED_CAL_EVENTS, JSON.stringify(store));
   } catch {
     // ignore quota errors
   }
@@ -1481,180 +1461,80 @@ export const App: React.FC = () => {
   googleCalendarsRef.current = googleCalendars;
 
   const reconcileCancelledCalendarEvents = useCallback(
-    async (
-      res: CalendarFetchResult,
-      startIso: string,
-      endIso: string,
-      targetEnvId: string
-    ) => {
+    async (res: CalendarFetchResult, startIso: string, endIso: string, targetEnvId: string, isCurrent: () => boolean) => {
       const env = activeEnvironmentRef.current;
-      if (env.id !== targetEnvId) return;
-      if (res.succeededGoogleCalendarIds.length === 0 && !res.succeededTeams) return;
+      if (env.id !== targetEnvId || !isCurrent()) return;
 
+      // Trim collection boundaries to leave room for provider and local timezone differences.
       const safeStartIso = format(addDays(parseISO(startIso), 1), 'yyyy-MM-dd');
       const safeEndIso = format(subDays(parseISO(endIso), 1), 'yyyy-MM-dd');
-      const liveIds = new Set(res.events.map((e) => e.id));
-      const succeededGcalSet = new Set(res.succeededGoogleCalendarIds);
-      const availGcal = availableGoogleCalendarsRef.current;
-      const hiddenSet = new Set(activeEnvHiddenEventIdsRef.current);
-      const currentNotes = allNotesRef.current;
-
-      const wasCalendarFetched = (ev: CalendarEvent): boolean => {
-        if (ev.id.startsWith('teams_')) {
-          return res.succeededTeams;
-        }
-        if (ev.calendarId && succeededGcalSet.has(ev.calendarId)) {
-          return true;
-        }
-        return res.succeededGoogleCalendarIds.some((calId) =>
-          eventIdBelongsToCalendar(ev.id, calId, availGcal, currentNotes)
-        );
-      };
-
-      const seenStore = readSeenCalEventsStore();
-      const envSeen: Record<string, CalendarEvent> = { ...(seenStore[targetEnvId] || {}) };
-      const autoTrashedStore = readAutoTrashedCalStore();
-      const autoTrashedSet = new Set<string>(autoTrashedStore[targetEnvId] || []);
-
-      // 1. Update live seen snapshot and un-mark any event that reappeared live
-      for (const ev of res.events) {
-        autoTrashedSet.delete(ev.id);
-        envSeen[ev.id] = ev;
-      }
-
-      // Prune very old seen snapshots (> 120 days from fetched window)
+      const liveIds = new Set(res.events.map((event) => event.id));
+      const available = availableGoogleCalendarsRef.current;
+      const hidden = new Set(activeEnvHiddenEventIdsRef.current);
+      const notes = allNotesRef.current;
+      const seen = { ...readSeenCalEventsStore()[targetEnvId] };
       const pruneBeforeIso = format(subDays(parseISO(startIso), 120), 'yyyy-MM-dd');
-      for (const [evId, ev] of Object.entries(envSeen)) {
-        if (ev.dateIso < pruneBeforeIso) {
-          delete envSeen[evId];
-        }
+      for (const [id, event] of Object.entries(seen)) {
+        if (event.dateIso < pruneBeforeIso || hidden.has(id)) delete seen[id];
+      }
+      for (const event of res.events) seen[event.id] = event;
+      writeSeenCalEventsStore({ ...readSeenCalEventsStore(), [targetEnvId]: seen });
+
+      const candidates = new Map(Object.entries(seen));
+      const alreadyMarked = new Set<string>();
+      for (const note of notes) {
+        if (note.sectionId !== 'giornata' || (note.environmentId || DEFAULT_ENVIRONMENT_ID) !== targetEnvId) continue;
+        const event = note.linkedEvent;
+        if (!event) continue;
+        if (note.calendarCancelledAt && note.deleted) alreadyMarked.add(event.id);
+        else if (!candidates.has(event.id)) candidates.set(event.id, event);
       }
 
-      const now = new Date().toISOString();
-      const notesToTrash: Note[] = [];
-      const newTrashedStubs: Note[] = [];
-      const handledEventIds = new Set<string>();
-
-      // 2. Active Giornata notes whose calendar event disappeared from a successfully fetched calendar
-      for (const n of currentNotes) {
-        if (n.deleted) continue;
-        if (n.sectionId !== 'giornata') continue;
-        if ((n.environmentId || DEFAULT_ENVIRONMENT_ID) !== targetEnvId) continue;
-        if (!n.linkedEvent) continue;
-        const ev = n.linkedEvent;
-        if (ev.dateIso < safeStartIso || ev.dateIso > safeEndIso) continue;
-        if (liveIds.has(ev.id)) continue;
-        if (hiddenSet.has(ev.id)) continue;
-        if (autoTrashedSet.has(ev.id)) continue;
-        if (
-          !isCalendarEventEnabledInEnvironment(
-            ev,
-            env,
-            DEFAULT_ENVIRONMENT_ID,
-            googleCalendarsRef.current,
-            availGcal
-          )
-        ) {
+      const lookups: CalendarEventLookup[] = [];
+      const confirmedEvents = new Map<string, CalendarEvent>();
+      for (const [id, event] of candidates) {
+        if (liveIds.has(id) || hidden.has(id) || id.startsWith('local_')) continue;
+        if (alreadyMarked.has(id)) {
+          confirmedEvents.set(id, event);
           continue;
         }
-        if (!wasCalendarFetched(ev)) continue;
+        if (event.dateIso < safeStartIso || event.dateIso > safeEndIso ||
+            !isCalendarEventEnabledInEnvironment(event, env, DEFAULT_ENVIRONMENT_ID, googleCalendarsRef.current, available)) continue;
 
-        notesToTrash.push(n);
-        handledEventIds.add(ev.id);
-        autoTrashedSet.add(ev.id);
-        delete envSeen[ev.id];
-      }
-
-      // 3. Previously seen live calendar events (without notes yet) that disappeared
-      const existingLinkedIdsInEnv = new Set(
-        currentNotes
-          .filter(
-            (n) =>
-              n.sectionId === 'giornata' &&
-              (n.environmentId || DEFAULT_ENVIRONMENT_ID) === targetEnvId &&
-              n.linkedEvent?.id
-          )
-          .map((n) => n.linkedEvent!.id)
-      );
-
-      for (const [evId, ev] of Object.entries(envSeen)) {
-        if (liveIds.has(evId)) continue;
-        if (handledEventIds.has(evId)) continue;
-        if (ev.dateIso < safeStartIso || ev.dateIso > safeEndIso) continue;
-        if (hiddenSet.has(evId)) {
-          delete envSeen[evId];
-          continue;
+        // A missing event in a date window could have been rescheduled. Check its provider ID directly.
+        if (id.startsWith('teams_') && res.succeededTeams) {
+          lookups.push({ id, provider: 'teams', eventId: id.slice('teams_'.length) });
+        } else if (id.startsWith('gcal_')) {
+          const calendarId = event.calendarId
+            ? res.succeededGoogleCalendarIds.find((candidate) => candidate === event.calendarId)
+            : res.succeededGoogleCalendarIds.find((candidate) => eventIdBelongsToCalendar(id, candidate, available, notes));
+          if (!calendarId) continue;
+          const prefix = calendarId === 'primary' ? 'gcal_' : `gcal_${calendarId.slice(0, 10)}_`;
+          if (id.startsWith(prefix) && id.length > prefix.length) {
+            lookups.push({ id, provider: 'google', calendarId, eventId: id.slice(prefix.length) });
+          }
         }
-        if (autoTrashedSet.has(evId)) {
-          delete envSeen[evId];
-          continue;
+      }
+
+      const confirmedIds = await backend.checkCalendarCancellations(lookups);
+      if (!isCurrent() || activeEnvironmentRef.current.id !== targetEnvId) return;
+      for (const id of confirmedIds) {
+        const event = candidates.get(id);
+        if (event) confirmedEvents.set(id, event);
+      }
+      if (confirmedEvents.size > 0) {
+        const changes = await backend.applyCalendarCancellations(targetEnvId, [...confirmedEvents.values()]);
+        if (changes.length > 0) {
+          const updatedIds = new Set(changes.map((note) => note.id));
+          setAllNotes((prev) => sortNotesDeterministic([...prev.filter((note) => !updatedIds.has(note.id)), ...changes]));
+          scheduleDriveSync();
         }
-        if (
-          !isCalendarEventEnabledInEnvironment(
-            ev,
-            env,
-            DEFAULT_ENVIRONMENT_ID,
-            googleCalendarsRef.current,
-            availGcal
-          )
-        ) {
-          continue;
-        }
-        if (!wasCalendarFetched(ev)) continue;
-
-        delete envSeen[evId];
-        autoTrashedSet.add(evId);
-
-        if (existingLinkedIdsInEnv.has(evId)) continue;
-
-        newTrashedStubs.push({
-          id: createId('note'),
-          sectionId: 'giornata',
-          environmentId: targetEnvId,
-          dateIso: ev.dateIso,
-          title: ev.title,
-          contentHtml: '',
-          linkedEvent: ev,
-          deleted: true,
-          deletedAt: now,
-          createdAt: now,
-          updatedAt: now,
-        });
+        for (const id of confirmedEvents.keys()) delete seen[id];
+        if (confirmedIds.length === 1) showToast('Evento cancellato dal calendario spostato nel Cestino');
+        else if (confirmedIds.length > 1) showToast(`${confirmedIds.length} eventi cancellati dal calendario spostati nel Cestino`);
       }
 
-      seenStore[targetEnvId] = envSeen;
-      writeSeenCalEventsStore(seenStore);
-      autoTrashedStore[targetEnvId] = Array.from(autoTrashedSet).slice(-500);
-      writeAutoTrashedCalStore(autoTrashedStore);
-
-      const totalMoved = notesToTrash.length + newTrashedStubs.length;
-      if (totalMoved === 0) return;
-
-      const trashedIdSet = new Set(notesToTrash.map((n) => n.id));
-      setAllNotes((prev) =>
-        sortNotesDeterministic([
-          ...newTrashedStubs,
-          ...prev.map((n) =>
-            trashedIdSet.has(n.id)
-              ? { ...n, deleted: true, deletedAt: now, updatedAt: nextUpdatedAt(n.updatedAt, now) }
-              : n
-          ),
-        ])
-      );
-
-      for (const n of notesToTrash) {
-        await backend.deleteNote(n.id).catch(() => {});
-      }
-      for (const stub of newTrashedStubs) {
-        await backend.upsertNote(stub).catch(() => {});
-      }
-
-      scheduleDriveSync();
-      showToast(
-        totalMoved === 1
-          ? '1 evento cancellato dal calendario spostato nel Cestino'
-          : `${totalMoved} eventi cancellati dal calendario spostati nel Cestino`
-      );
+      if (isCurrent()) writeSeenCalEventsStore({ ...readSeenCalEventsStore(), [targetEnvId]: seen });
     },
     [scheduleDriveSync, showToast]
   );
@@ -1667,17 +1547,21 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (cloudBootStage !== 'ready') return;
     let cancelled = false;
+    let retryTimer: number | undefined;
     const targetEnvId = activeEnvironment.id;
     backend
       .fetchCalendarEventsWithMeta(calendarStartIso, calendarEndIso, targetEnvId)
       .then((res) => {
         if (cancelled) return;
         setEvents(res.events);
-        void reconcileCancelledCalendarEvents(res, calendarStartIso, calendarEndIso, targetEnvId);
+        return reconcileCancelledCalendarEvents(res, calendarStartIso, calendarEndIso, targetEnvId, () => !cancelled);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) retryTimer = window.setTimeout(() => setCalendarRefreshTick((tick) => tick + 1), 15000);
+      });
     return () => {
       cancelled = true;
+      window.clearTimeout(retryTimer);
     };
   }, [
     cloudBootStage,
@@ -1693,25 +1577,43 @@ export const App: React.FC = () => {
     reconcileCancelledCalendarEvents,
   ]);
 
+  useEffect(() => {
+    if (cloudBootStage !== 'ready' || (!auth.google.connected && !auth.microsoft.connected)) return;
+
+    let lastRefresh = Date.now();
+    const refresh = () => {
+      lastRefresh = Date.now();
+      setCalendarRefreshTick((tick) => tick + 1);
+    };
+    const refreshOnReturn = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastRefresh >= 10000) refresh();
+    };
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && Date.now() - lastRefresh >= 4 * 60 * 1000) refresh();
+    }, 5 * 60 * 1000);
+
+    window.addEventListener('focus', refreshOnReturn);
+    window.addEventListener('pageshow', refreshOnReturn);
+    window.addEventListener('online', refresh);
+    document.addEventListener('visibilitychange', refreshOnReturn);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', refreshOnReturn);
+      window.removeEventListener('pageshow', refreshOnReturn);
+      window.removeEventListener('online', refresh);
+      document.removeEventListener('visibilitychange', refreshOnReturn);
+    };
+  }, [cloudBootStage, auth.google.connected, auth.microsoft.connected]);
+
   // Continuous live cloud sync: focus, visibility, online, 15s remote watcher, hidden/unload flush, and user-gesture token keepalive
   useEffect(() => {
     if (cloudBootStage !== 'ready' || !auth.google.connected) return;
-
-    let lastCalendarRefreshMs = Date.now();
-    const refreshCalendarIfStale = (minIntervalMs = 10000) => {
-      const now = Date.now();
-      if (now - lastCalendarRefreshMs >= minIntervalMs) {
-        lastCalendarRefreshMs = now;
-        setCalendarRefreshTick((t) => t + 1);
-      }
-    };
 
     const syncImmediatelyOnReturn = () => {
       if (document.visibilityState === 'visible') {
         if (Date.now() - lastSyncCompletedMsRef.current >= 1500) {
           runGoogleDriveSync().catch(() => {});
         }
-        refreshCalendarIfStale(10000);
       }
     };
 
@@ -1749,8 +1651,6 @@ export const App: React.FC = () => {
 
     const onOnline = () => {
       runGoogleDriveSync().catch(() => {});
-      lastCalendarRefreshMs = Date.now();
-      setCalendarRefreshTick((t) => t + 1);
     };
 
     const onUserGestureKeepAlive = () => {
@@ -1782,12 +1682,6 @@ export const App: React.FC = () => {
       }
     }, 15000);
 
-    // Periodic calendar refresh every 5 minutes while app stays open in foreground
-    const calendarPollInterval = window.setInterval(() => {
-      if (document.visibilityState !== 'visible' || driveSyncIssueRef.current) return;
-      refreshCalendarIfStale(4 * 60 * 1000);
-    }, 5 * 60 * 1000);
-
     // Background token renewal every 25 minutes
     const tokenInterval = window.setInterval(() => {
       if (!driveSyncIssueRef.current) backend.refreshGoogleSessionIfNeeded().catch(() => {});
@@ -1806,7 +1700,6 @@ export const App: React.FC = () => {
     return () => {
       stopped = true;
       window.clearInterval(pollInterval);
-      window.clearInterval(calendarPollInterval);
       window.clearInterval(tokenInterval);
       window.removeEventListener('focus', syncImmediatelyOnReturn);
       window.removeEventListener('pageshow', syncImmediatelyOnReturn);

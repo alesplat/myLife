@@ -1,6 +1,6 @@
 use crate::db::Database;
 use crate::models::{
-    CalendarEvent, GoogleCalendarInfo, SelectedGoogleCalendar, SyncResult, SyncSnapshot,
+    CalendarEvent, CalendarEventLookup, GoogleCalendarInfo, SelectedGoogleCalendar, SyncResult, SyncSnapshot,
 };
 use crate::oauth::{drive_temporary_error, ensure_valid_access_token, refresh_google_access_token};
 use chrono::{DateTime, Local};
@@ -677,4 +677,46 @@ pub async fn fetch_microsoft_teams_events(
     }
 
     Ok((events, next_url.is_none()))
+}
+
+pub async fn check_calendar_cancellations(db: &Database, lookups: Vec<CalendarEventLookup>) -> Vec<String> {
+    let mut confirmed = Vec::new();
+    let Ok(client) = Client::builder().timeout(std::time::Duration::from_secs(10)).build() else {
+        return confirmed;
+    };
+
+    let google = if lookups.iter().any(|lookup| lookup.provider == "google") {
+        ensure_valid_access_token(db, "google").await.ok()
+    } else { None };
+    let teams = if lookups.iter().any(|lookup| lookup.provider == "teams") {
+        ensure_valid_access_token(db, "microsoft").await.ok()
+    } else { None };
+
+    for lookup in lookups {
+        let event_id: String = url::form_urlencoded::byte_serialize(lookup.event_id.as_bytes()).collect();
+        let (endpoint, token) = match lookup.provider.as_str() {
+            "google" => {
+                let Some(token) = google.as_ref() else { continue };
+                let calendar = lookup.calendar_id.as_deref().unwrap_or("primary");
+                let calendar: String = url::form_urlencoded::byte_serialize(calendar.as_bytes()).collect();
+                (format!("https://www.googleapis.com/calendar/v3/calendars/{calendar}/events/{event_id}"), token)
+            }
+            "teams" => {
+                let Some(token) = teams.as_ref() else { continue };
+                (format!("https://graph.microsoft.com/v1.0/me/events/{event_id}?$select=isCancelled"), token)
+            }
+            _ => continue,
+        };
+        let Ok(response) = client.get(endpoint).bearer_auth(token).send().await else { continue };
+        if matches!(response.status().as_u16(), 404 | 410) {
+            confirmed.push(lookup.id);
+        } else if response.status().is_success() {
+            if let Ok(event) = response.json::<serde_json::Value>().await {
+                if event["status"].as_str() == Some("cancelled") || event["isCancelled"].as_bool() == Some(true) {
+                    confirmed.push(lookup.id);
+                }
+            }
+        }
+    }
+    confirmed
 }

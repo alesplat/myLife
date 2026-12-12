@@ -73,6 +73,8 @@ export interface Note {
   updatedAt: string;
   deleted?: boolean;
   deletedAt?: string | null;
+  /** Retained after explicit restore so older copies cannot undo the calendar cancellation. */
+  calendarCancelledAt?: string | null;
 }
 
 export interface OAuthConfig {

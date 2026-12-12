@@ -2,12 +2,36 @@ use crate::models::{
     AuthStatus, CalendarEvent, Note, OAuthConfig, ProviderAccount, Section, StoredToken,
     SyncSnapshot,
 };
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
+
+fn keep_local_note(local: &Note, incoming: &Note) -> bool {
+    match (local.calendar_cancelled_at.is_some(), incoming.calendar_cancelled_at.is_some()) {
+        (true, false) => return true,
+        (false, true) => return false,
+        (true, true) => {
+            if let (Ok(local_time), Ok(incoming_time)) = (
+                DateTime::parse_from_rfc3339(&local.updated_at),
+                DateTime::parse_from_rfc3339(&incoming.updated_at),
+            ) {
+                if local_time != incoming_time {
+                    return local_time > incoming_time;
+                }
+            }
+            if local.deleted != incoming.deleted {
+                return local.deleted;
+            }
+        }
+        (false, false) => {}
+    }
+    local.updated_at > incoming.updated_at
+        || (local.updated_at == incoming.updated_at &&
+            local.content_html.trim().len() >= incoming.content_html.trim().len())
+}
 
 pub struct Database {
     conn: Mutex<Connection>,
@@ -97,6 +121,8 @@ impl Database {
         let _ = conn.execute("ALTER TABLE notes ADD COLUMN default_font_size INTEGER", []);
         let _ = conn.execute("ALTER TABLE notes ADD COLUMN default_font_family TEXT", []);
         let _ = conn.execute("ALTER TABLE notes ADD COLUMN default_line_height TEXT", []);
+
+        let _ = conn.execute("ALTER TABLE notes ADD COLUMN calendar_cancelled_at TEXT", []);
 
         Ok(())
     }
@@ -298,10 +324,10 @@ impl Database {
     pub fn list_notes(&self, include_deleted: bool) -> Result<Vec<Note>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let sql = if include_deleted {
-            "SELECT id, section_id, date_iso, title, content_html, linked_event_json, sort_order, sync_group_id, created_at, updated_at, deleted, deleted_at, pinned, environment_id, default_font_size, default_font_family, default_line_height
+            "SELECT id, section_id, date_iso, title, content_html, linked_event_json, sort_order, sync_group_id, created_at, updated_at, deleted, deleted_at, pinned, environment_id, default_font_size, default_font_family, default_line_height, calendar_cancelled_at
              FROM notes ORDER BY created_at DESC, id ASC"
         } else {
-            "SELECT id, section_id, date_iso, title, content_html, linked_event_json, sort_order, sync_group_id, created_at, updated_at, deleted, deleted_at, pinned, environment_id, default_font_size, default_font_family, default_line_height
+            "SELECT id, section_id, date_iso, title, content_html, linked_event_json, sort_order, sync_group_id, created_at, updated_at, deleted, deleted_at, pinned, environment_id, default_font_size, default_font_family, default_line_height, calendar_cancelled_at
              FROM notes WHERE deleted = 0 ORDER BY created_at DESC, id ASC"
         };
         let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
@@ -329,6 +355,7 @@ impl Database {
                     default_font_size: row.get(14).ok().flatten(),
                     default_font_family: row.get(15).ok().flatten(),
                     default_line_height: row.get(16).ok().flatten(),
+                    calendar_cancelled_at: row.get(17)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -351,8 +378,8 @@ impl Database {
             .as_ref()
             .and_then(|ev| serde_json::to_string(ev).ok());
         conn.execute(
-            "INSERT INTO notes (id, section_id, date_iso, title, content_html, linked_event_json, sort_order, sync_group_id, created_at, updated_at, deleted, deleted_at, pinned, environment_id, default_font_size, default_font_family, default_line_height)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+            "INSERT INTO notes (id, section_id, date_iso, title, content_html, linked_event_json, sort_order, sync_group_id, created_at, updated_at, deleted, deleted_at, pinned, environment_id, default_font_size, default_font_family, default_line_height, calendar_cancelled_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
              ON CONFLICT(id) DO UPDATE SET
                section_id = excluded.section_id,
                date_iso = excluded.date_iso,
@@ -368,7 +395,8 @@ impl Database {
                environment_id = excluded.environment_id,
                default_font_size = excluded.default_font_size,
                default_font_family = excluded.default_font_family,
-               default_line_height = excluded.default_line_height",
+               default_line_height = excluded.default_line_height,
+               calendar_cancelled_at = excluded.calendar_cancelled_at",
             params![
                 note.id,
                 note.section_id,
@@ -386,7 +414,8 @@ impl Database {
                 note.environment_id,
                 note.default_font_size,
                 note.default_font_family,
-                note.default_line_height
+                note.default_line_height,
+                note.calendar_cancelled_at
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -418,16 +447,16 @@ impl Database {
 
     pub fn restore_note(&self, note_id: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let section_id: Option<String> = conn
+        let existing: Option<(String, String)> = conn
             .query_row(
-                "SELECT section_id FROM notes WHERE id = ?1",
+                "SELECT section_id, updated_at FROM notes WHERE id = ?1",
                 params![note_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .map_err(|e| e.to_string())?;
 
-        let Some(sec_id) = section_id else {
+        let Some((sec_id, updated_at)) = existing else {
             return Ok(());
         };
 
@@ -444,9 +473,21 @@ impl Database {
         } else {
             "giornata".to_string()
         };
-        let now = Utc::now().to_rfc3339();
+        let current_time = Utc::now();
+        let now = DateTime::parse_from_rfc3339(&updated_at)
+            .ok()
+            .and_then(|previous| previous.checked_add_signed(chrono::Duration::milliseconds(1)))
+            .map(|previous| current_time.max(previous.with_timezone(&Utc)))
+            .unwrap_or(current_time)
+            .to_rfc3339();
         conn.execute(
-            "UPDATE notes SET section_id = ?1, deleted = 0, deleted_at = NULL, updated_at = ?2 WHERE id = ?3",
+            "UPDATE notes SET section_id = ?1, deleted = 0, deleted_at = NULL, updated_at = ?2,
+              linked_event_json = CASE
+                WHEN calendar_cancelled_at IS NOT NULL AND json_valid(linked_event_json)
+                THEN json_remove(json_set(linked_event_json, '$.id', 'local_' || id),
+                     '$.calendarId', '$.calendarName', '$.calendarColor')
+                ELSE linked_event_json END
+              WHERE id = ?3",
             params![target_sec, now, note_id],
         )
         .map_err(|e| e.to_string())?;
@@ -824,16 +865,11 @@ impl Database {
             if purged_note_set.contains(&r_note.id) || purged_sec_set.contains(&r_note.section_id) {
                 continue;
             }
-            match note_map.get(&r_note.id) {
-                Some(l_note)
-                    if l_note.updated_at > r_note.updated_at
-                        || (l_note.updated_at == r_note.updated_at
-                            && l_note.content_html.trim().len() >= r_note.content_html.trim().len()) => {}
-                _ => {
-                    self.upsert_note(r_note)?;
-                    note_map.insert(r_note.id.clone(), r_note.clone());
-                }
+            if note_map.get(&r_note.id).is_some_and(|local| keep_local_note(local, r_note)) {
+                continue;
             }
+            self.upsert_note(r_note)?;
+            note_map.insert(r_note.id.clone(), r_note.clone());
         }
 
         if let Some(ref remote_ui) = remote.ui_settings {

@@ -85,6 +85,8 @@ pub struct Note {
     pub deleted: bool,
     #[serde(default)]
     pub deleted_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar_cancelled_at: Option<String>,
     #[serde(default)]
     pub environment_id: Option<String>,
     #[serde(default)]
@@ -146,6 +148,15 @@ pub struct SyncSnapshot {
     pub purged_note_ids: Vec<String>,
     #[serde(default)]
     pub ui_settings: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarEventLookup {
+    pub id: String,
+    pub provider: String,
+    pub event_id: String,
+    pub calendar_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

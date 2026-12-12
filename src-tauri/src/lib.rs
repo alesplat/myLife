@@ -5,7 +5,7 @@ mod sync;
 
 use db::Database;
 use models::{
-    AuthStatus, CalendarFetchResult, GoogleCalendarInfo, Note, OAuthConfig, Section,
+    AuthStatus, CalendarEventLookup, CalendarFetchResult, GoogleCalendarInfo, Note, OAuthConfig, Section,
     SelectedGoogleCalendar, SyncResult,
 };
 use std::sync::Arc;
@@ -166,6 +166,19 @@ async fn list_google_calendars(
 }
 
 #[tauri::command]
+fn list_purged_note_ids(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    state.db.list_purged_ids().map(|(_, notes)| notes)
+}
+
+#[tauri::command]
+async fn check_calendar_cancellations(
+    state: State<'_, AppState>,
+    lookups: Vec<CalendarEventLookup>,
+) -> Vec<String> {
+    sync::check_calendar_cancellations(&state.db, lookups).await
+}
+
+#[tauri::command]
 async fn fetch_calendar_events(
     state: State<'_, AppState>,
     start_iso: String,
@@ -241,6 +254,8 @@ pub fn run() {
             has_pending_drive_changes,
             list_google_calendars,
             fetch_calendar_events,
+            check_calendar_cancellations,
+            list_purged_note_ids,
             open_external_url
         ])
         .run(tauri::generate_context!())
