@@ -4,8 +4,6 @@ interface ScrollJumpButtonProps {
   scrollRef: React.RefObject<HTMLDivElement | null>;
   /** Changes when the note changes, to reset state. */
   resetKey?: string;
-  /** Section theme color. */
-  color?: string;
 }
 
 type Direction = 'down' | 'up' | null;
@@ -14,7 +12,7 @@ type Direction = 'down' | 'up' | null;
  * Floating button shown on long notes: while scrolling down it offers a jump
  * to the bottom, while scrolling up it offers a jump to the top.
  */
-export const ScrollJumpButton: React.FC<ScrollJumpButtonProps> = ({ scrollRef, resetKey, color }) => {
+export const ScrollJumpButton: React.FC<ScrollJumpButtonProps> = ({ scrollRef, resetKey }) => {
   const [direction, setDirection] = useState<Direction>(null);
   const [pos, setPos] = useState<{ right: number; bottom: number }>({ right: 24, bottom: 24 });
   const lastTop = useRef(0);
@@ -87,9 +85,9 @@ export const ScrollJumpButton: React.FC<ScrollJumpButtonProps> = ({ scrollRef, r
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        background: color || 'var(--md-sys-color-primary, #3E6A58)',
-        color: '#fff',
-        boxShadow: '0 4px 12px rgba(0,0,0,0.25)',
+        background: 'var(--accent-container)',
+        color: 'var(--accent-on-container)',
+        boxShadow: '0 3px 10px rgba(0,0,0,0.18)',
       }}
     >
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"

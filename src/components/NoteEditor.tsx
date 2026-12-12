@@ -1203,7 +1203,7 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
           contextLabel={`Nota: ${note.title.trim() || 'Senza titolo'}`}
         />
       </div>
-      <ScrollJumpButton scrollRef={bodyScrollRef} resetKey={note.id} color={palette.dot} />
+      <ScrollJumpButton scrollRef={bodyScrollRef} resetKey={note.id} />
       </main>
     </>
   );
