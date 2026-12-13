@@ -16,9 +16,9 @@ import {
   Underline as UnderlineIcon,
   Strikethrough,
   CheckSquare,
+  History,
   Link2,
   Trash2,
-  Check,
   X,
   Plus,
   Video,
@@ -105,6 +105,8 @@ interface NoteEditorProps {
   onClearSearchHighlight?: () => void;
   onMobileBack?: () => void;
   onPatchNote: (noteId: string, patch: NotePatch) => void;
+  saveLabel?: string;
+  onShowHistory?: () => void;
   onTransferNote?: (noteId: string) => void;
   onMoveNoteToSection: (noteId: string, targetSectionId: string) => void;
   onCopyNoteToSection: (noteId: string, targetSectionId: string) => void;
@@ -135,6 +137,8 @@ interface ActiveNoteEditorProps {
   onClearSearchHighlight?: () => void;
   onMobileBack?: () => void;
   onPatchNote: (noteId: string, patch: NotePatch) => void;
+  saveLabel?: string;
+  onShowHistory?: () => void;
   onTransferNote?: (noteId: string) => void;
   onMoveNoteToSection: (noteId: string, targetSectionId: string) => void;
   onCopyNoteToSection: (noteId: string, targetSectionId: string) => void;
@@ -159,6 +163,8 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
   onClearSearchHighlight,
   onMobileBack,
   onPatchNote,
+  saveLabel,
+  onShowHistory,
   onTransferNote,
   onMoveNoteToSection,
   onCopyNoteToSection,
@@ -714,6 +720,20 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
                 </button>
               )}
 
+            {onShowHistory && (
+              <button
+                type="button"
+                className="pill-btn"
+                style={{ height: 26, fontSize: 11.5, padding: '0 10px' }}
+                onClick={() => {
+                  setHeaderMenu(null);
+                  setMobileHeaderActionsOpen(false);
+                  onShowHistory();
+                }}
+              >
+                <History size={12} /> Cronologia
+              </button>
+            )}
             {/* Export Note */}
             <div className="m3-dropdown-anchor">
               <button
@@ -938,7 +958,7 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
               </span>
             )}
           <span className="meta-chip">
-            <Check size={11} /> Salvato · {format(parseISO(note.updatedAt), 'HH:mm')}
+            {saveLabel ?? `Salvata sul dispositivo · ${format(parseISO(note.updatedAt), 'HH:mm')}`}
           </span>
         </div>
       </div>
@@ -1262,6 +1282,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   onClearSearchHighlight,
   onMobileBack,
   onPatchNote,
+  saveLabel,
+  onShowHistory,
   onTransferNote,
   onMoveNoteToSection,
   onCopyNoteToSection,
@@ -1335,6 +1357,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       onClearSearchHighlight={onClearSearchHighlight}
       onMobileBack={onMobileBack}
       onPatchNote={onPatchNote}
+      saveLabel={saveLabel}
+      onShowHistory={onShowHistory}
       onTransferNote={onTransferNote}
       onMoveNoteToSection={onMoveNoteToSection}
       onCopyNoteToSection={onCopyNoteToSection}

@@ -27,6 +27,7 @@ import {
   Download,
   FolderInput,
   Italic,
+  History,
   Link2,
   Maximize2,
   Minimize2,
@@ -328,6 +329,7 @@ interface NoteQuickActionsProps {
   onCopyNoteIntoNote?: (sourceNoteId: string, targetNoteId: string) => void;
   onCopyNoteIntoNewNoteInSection?: (sourceNoteId: string, targetSectionId: string) => void;
   onOpenLinkSync?: (note: Note) => void;
+  onShowNoteHistory?: (noteId: string) => void;
   onPatchNote?: (noteId: string, patch: NotePatch) => void;
   onRequestDeleteNote: (note: Note) => void;
 }
@@ -347,6 +349,7 @@ const NoteQuickActions: React.FC<NoteQuickActionsProps> = ({
   onCopyNoteIntoNote,
   onCopyNoteIntoNewNoteInSection,
   onOpenLinkSync,
+  onShowNoteHistory,
   onPatchNote,
   onRequestDeleteNote,
 }) => {
@@ -508,6 +511,25 @@ const NoteQuickActions: React.FC<NoteQuickActionsProps> = ({
                   <span className="m3-dropdown-item-main">
                     <Link2 size={13} style={{ flexShrink: 0 }} />
                     <span>Collega</span>
+                  </span>
+                </button>
+              )}
+
+              {onShowNoteHistory && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="m3-dropdown-item"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setMenu(null);
+                    setMobileActionsOpen(false);
+                    onShowNoteHistory(note.id);
+                  }}
+                >
+                  <span className="m3-dropdown-item-main">
+                    <History size={13} aria-hidden="true" />
+                    <span>Cronologia</span>
                   </span>
                 </button>
               )}
@@ -974,6 +996,8 @@ interface GiornataFeedViewProps {
   onTransferNote?: (id: string, draft?: Note, saveDraft?: () => Promise<void> | undefined) => void;
   onSelectNote: (noteId: string) => void;
   onPatchNote: (noteId: string, patch: NotePatch) => void;
+  getNoteSaveLabel: (noteId: string) => string;
+  onShowNoteHistory?: (noteId: string) => void;
   onCreateNoteForDate: (
     dateIso: string,
     linkedEvent?: CalendarEvent,
@@ -1041,6 +1065,8 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   onTransferNote,
   onSelectNote,
   onPatchNote,
+  getNoteSaveLabel,
+  onShowNoteHistory,
   onCreateNoteForDate,
   onMoveNoteToSection,
   onMoveNoteIntoNote,
@@ -1116,15 +1142,10 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     if (isNoteContentEmpty(draft.contentHtml)) {
       updateEventCommentDraft(null);
     } else {
-      void saveEventCommentDraft(draft);
+      void saveEventCommentDraft(draft)?.catch(() => {});
     }
   }, [saveEventCommentDraft, updateEventCommentDraft]);
 
-  useEffect(() => {
-    const onPageHide = () => finishEventCommentDraft();
-    window.addEventListener('pagehide', onPageHide);
-    return () => window.removeEventListener('pagehide', onPageHide);
-  }, [finishEventCommentDraft]);
   const [fullscreenNoteId, setFullscreenNoteId] = useState<string | null>(null);
   const fullscreenSavedNote = fullscreenNoteId
     ? notesInSection.find((note) => note.id === fullscreenNoteId && !note.deleted)
@@ -1876,7 +1897,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
       mobileKbdBridgeRef.current?.focus({ preventScroll: true });
     }
     onSelectDate(dateIso);
-    void onCreateNoteForDate(dateIso);
+    void onCreateNoteForDate(dateIso).catch(() => {});
   };
 
   const createEventCommentDraft = (dateIso: string, event: CalendarEvent): Note => {
@@ -1944,8 +1965,10 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   const patchEventComment = (note: Note, patch: NotePatch) => {
     const draft = eventCommentDraftRef.current;
     if (draft?.id === note.id) {
-      if (patch.contentHtml !== undefined) {
-        updateEventCommentDraft({ ...draft, contentHtml: patch.contentHtml });
+      if (patch.contentHtml !== undefined && !isNoteContentEmpty(patch.contentHtml)) {
+        const firstEdit = { ...draft, contentHtml: patch.contentHtml };
+        updateEventCommentDraft(firstEdit);
+        void saveEventCommentDraft(firstEdit)?.catch(() => {});
       }
     } else if (hasUnwrittenEventComment(note) && patch.contentHtml !== undefined) {
       if (isNoteContentEmpty(patch.contentHtml)) return;
@@ -2439,7 +2462,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                                   if ((e.target as HTMLElement | null)?.closest('.note-image-node, .ProseMirror')) {
                                     return;
                                   }
-                                  if (!savedNote) void saveEventCommentDraft(linkedNote);
+                                  if (!savedNote) void saveEventCommentDraft(linkedNote)?.catch(() => {});
                                   e.dataTransfer.effectAllowed = 'copyMove';
                                   e.dataTransfer.setData(NOTE_DRAG_MIME, linkedNote.id);
                                   e.dataTransfer.setData('text/plain', linkedNote.id);
@@ -2581,6 +2604,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                               <NoteQuickActions
                                 onTransferNote={openNoteTransfer}
                                 note={linkedNote}
+                                onShowNoteHistory={savedNote ? onShowNoteHistory : undefined}
                                 onStoredAction={savedNote ? undefined : (action) =>
                                   runEventDraftAction(linkedNote, action)
                                 }
@@ -2613,6 +2637,9 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                             )}
                           </div>
 
+                          {showEventEditor && savedNote && (
+                            <span className="giornata-saved-time">{getNoteSaveLabel(savedNote.id)}</span>
+                          )}
                           {showEventEditor && linkedNote ? (
                             <FeedNoteBody
                               key={linkedNote.id}
@@ -2750,9 +2777,6 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                               onChange={(e) => onPatchNote(note.id, { title: e.target.value })}
                             />
                             <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                              <span className="giornata-saved-time">
-                                {format(parseISO(note.updatedAt), 'HH:mm')}
-                              </span>
                               {isFocused ? (
                                 <NoteQuickActions
                                   onTransferNote={openNoteTransfer}
@@ -2772,6 +2796,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                                   onCopyNoteIntoNote={onCopyNoteIntoNote}
                                   onCopyNoteIntoNewNoteInSection={onCopyNoteIntoNewNoteInSection}
                                   onOpenLinkSync={onOpenLinkSync}
+                                  onShowNoteHistory={onShowNoteHistory}
                                   onPatchNote={onPatchNote}
                                   onRequestDeleteNote={onRequestDeleteNote}
                                 />
@@ -2783,6 +2808,9 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                             </div>
                           </div>
 
+                          {isFocused && (
+                            <span className="giornata-saved-time">{getNoteSaveLabel(note.id)}</span>
+                          )}
                           <FeedNoteBody
                             key={note.id}
                             note={note}
@@ -2866,12 +2894,16 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                     }}
                     onUnlinkCopy={onUnlinkSyncedCopy}
                   />
+                  {fullscreenSavedNote && (
+                    <span className="giornata-saved-time">{getNoteSaveLabel(fsNote.id)}</span>
+                  )}
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <NoteQuickActions
                     onTransferNote={openNoteTransfer}
                     note={fsNote}
+                    onShowNoteHistory={fullscreenSavedNote ? onShowNoteHistory : undefined}
                     onStoredAction={fullscreenSavedNote ? undefined : (action) =>
                       runEventDraftAction(fsNote, action)
                     }

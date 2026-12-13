@@ -1,10 +1,20 @@
 const CACHE_PREFIX = `mylife-pwa:${self.registration.scope}:`;
-const CACHE_NAME = `${CACHE_PREFIX}3`;
+const CACHE_NAME = `${CACHE_PREFIX}4`;
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(['./', './index.html', './manifest.webmanifest']))
+    (async () => {
+      const cache = await caches.open(CACHE_NAME);
+      const shellUrl = new URL('./index.html', self.registration.scope);
+      const shell = await fetch(shellUrl, { cache: 'reload' });
+      if (!shell.ok) throw new Error('Impossibile scaricare l’app per l’uso offline.');
+      const html = await shell.clone().text();
+      const assets = Array.from(html.matchAll(/(?:src|href)="(\.\/assets\/[^"]+)"/g), (match) => match[1]);
+      await cache.addAll(['./manifest.webmanifest', ...assets]);
+      await cache.put(shellUrl, shell.clone());
+      await cache.put(new URL('./', self.registration.scope), shell);
+    })()
   );
 });
 
@@ -38,6 +48,8 @@ self.addEventListener('fetch', (event) => {
         }
         return res;
       })
-      .catch(() => caches.match(event.request))
+      .catch(async () => (await caches.match(event.request)) ||
+        (isHtmlNav ? await caches.match(new URL('./index.html', self.registration.scope)) : undefined) ||
+        Response.error())
   );
 });

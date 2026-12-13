@@ -601,3 +601,8 @@ export function exportSectionTxt(section: Section, notes: Note[]): void {
   const fname = `${sanitizeFilename(section.name)}_${format(new Date(), 'yyyy-MM-dd')}.txt`;
   triggerDownload(fname, chunks.join('\n'), 'text/plain;charset=utf-8');
 }
+
+export function exportRecoveryNote(note: Note): void {
+  // JSON retains the exact editor document, including embedded images.
+  triggerDownload(`${sanitizeFilename(note.title)}_recupero.json`, JSON.stringify(note, null, 2), 'application/json');
+}
