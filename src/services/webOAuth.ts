@@ -11,7 +11,7 @@ import { compareCalendarCancellation, type CalendarEventLookup } from '../utils/
 import { reconcileSyncedNotes } from '../utils/dateBlockSync';
 
 import {
-  createArchiveFile, createDriveAttachmentStore, getArchiveDeviceId, listArchiveFiles, REVISION_PREFIX,
+  archivePrefix, createArchiveFile, createDriveAttachmentStore, getArchiveDeviceId, listArchiveFiles,
 } from './driveNoteArchive';
 import { mergeNoteVersions, recordNoteBase, recoverNoteAfterRemotePurge, type NoteSyncBase } from './noteRevisions';
 export type { NoteSyncBase } from './noteRevisions';
@@ -28,6 +28,8 @@ export function isDevWebChannel(): boolean {
 export const DRIVE_SYNC_FILENAME = isDevWebChannel()
   ? 'giorno-sync-dev.json'
   : 'giorno-sync.json';
+const DRIVE_ARCHIVE_PREFIX = archivePrefix(isDevWebChannel());
+const REVISION_PREFIX = `${DRIVE_ARCHIVE_PREFIX}revision-`;
 const DEMO_SEED_IDS = new Set(['progetto-alpha', 'clienti', 'note-welcome-teams']);
 
 export const AUTH_EXPIRED_PREFIX = 'GIORNO_AUTH_EXPIRED:';
@@ -1009,7 +1011,7 @@ export async function webSyncGoogleDrive(
   const request = await createDriveRequester(googleClientId, workerUrl);
 
   const versioned = isDevWebChannel();
-  const attachmentStore = createDriveAttachmentStore(request);
+  const attachmentStore = createDriveAttachmentStore(request, DRIVE_ARCHIVE_PREFIX);
   const archives = versioned
     ? await listArchiveFiles(request, `name contains '${REVISION_PREFIX}'`)
     : [];
@@ -1313,6 +1315,22 @@ export async function webSyncGoogleDrive(
       fileId = file.id;
       latestModifiedTime = file.modifiedTime ?? null;
     } else {
+      // Keep the shared snapshot readable by Windows and older web clients. The
+      // web history is a separate archive with attachments stored once.
+      const previousNotes = new Map(remoteNotes.map((note) => [note.id, note]));
+      const nextVersions = new Map(mergedForUploadNotes.map((note) => [note.id, note.updatedAt]));
+      const revisions = [
+        ...mergedForUploadNotes.filter((note) => previousNotes.get(note.id)?.updatedAt !== note.updatedAt),
+        ...remoteNotes.filter((note) => nextVersions.get(note.id) !== note.updatedAt),
+      ];
+      if (revisions.length) {
+        const content = JSON.stringify({ notes: await attachmentStore.encode(revisions) });
+        await createArchiveFile(
+          request, `${REVISION_PREFIX}production`,
+          new Blob([content], { type: 'application/json' }), 'Salvataggio cronologia myLife'
+        );
+      }
+
       if (!fileId) {
         const createRes = await request('https://www.googleapis.com/drive/v3/files', 'Creazione file su Google Drive', {
           method: 'POST',
@@ -1431,29 +1449,41 @@ export async function webListNoteHistory(noteId: string, clientId: string, worke
   const files = await listArchiveFiles(request, `name contains '${REVISION_PREFIX}' or name = '${DRIVE_SYNC_FILENAME}'`);
   const seen = new Set<string>();
   const history: Array<{ noteId: string; fileId: string; title: string; updatedAt: string; deleted: boolean }> = [];
-  for (const file of files) {
+  // Prefer immutable copies when a version is also present in the shared snapshot.
+  const sorted = [...files.filter((file) => file.name.startsWith(REVISION_PREFIX)),
+    ...files.filter((file) => !file.name.startsWith(REVISION_PREFIX))];
+  for (const file of sorted) {
     const response = await request(`https://www.googleapis.com/drive/v3/files/${file.id}?alt=media`, 'Cronologia nota');
     const text = await response.text();
     if (!text.trim()) continue;
     const snapshot = JSON.parse(text) as { notes?: Note[] };
     for (const note of snapshot.notes ?? []) {
       if (noteId && note.id !== noteId) continue;
-      const key = noteId ? note.updatedAt : note.id;
+      const key = `${note.id}:${note.updatedAt}`;
       if (seen.has(key)) continue;
       seen.add(key);
       history.push({ noteId: note.id, fileId: file.id, title: note.title, updatedAt: note.updatedAt, deleted: Boolean(note.deleted) });
     }
   }
-  return history;
+  history.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  if (noteId) return history;
+  const listed = new Set<string>();
+  return history.filter((entry) => {
+    if (listed.has(entry.noteId)) return false;
+    listed.add(entry.noteId);
+    return true;
+  });
 }
 
-export async function webReadHistoryNote(noteId: string, fileId: string, clientId: string, workerUrl: string) {
+export async function webReadHistoryNote(
+  noteId: string, fileId: string, clientId: string, workerUrl: string, updatedAt?: string
+) {
   const request = await createDriveRequester(clientId, workerUrl);
   const response = await request(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, 'Ripristino revisione nota');
   const snapshot = await response.json() as { notes?: Note[] };
-  const entry = snapshot.notes?.find((note) => note.id === noteId);
-  if (!entry) throw new Error('Versione della nota non disponibile.');
-  return (await createDriveAttachmentStore(request).decode([entry]))[0];
+  const entry = snapshot.notes?.find((note) => note.id === noteId && (!updatedAt || note.updatedAt === updatedAt));
+  if (!entry) throw new Error('Versione della nota non disponibile. Riapri la cronologia per aggiornarla.');
+  return (await createDriveAttachmentStore(request, DRIVE_ARCHIVE_PREFIX).decode([entry]))[0];
 }
 
 const googleCalendarMetaCache = new Map<string, GoogleCalendarInfo>();

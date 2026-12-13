@@ -16,6 +16,7 @@ import {
   Underline as UnderlineIcon,
   Strikethrough,
   CheckSquare,
+  History,
   Link2,
   Trash2,
   X,
@@ -730,7 +731,7 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
                   onShowHistory();
                 }}
               >
-                Cronologia
+                <History size={12} /> Cronologia
               </button>
             )}
             {/* Export Note */}

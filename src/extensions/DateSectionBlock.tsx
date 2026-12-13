@@ -32,6 +32,7 @@ import {
   FolderInput,
   GripVertical,
   Italic,
+  History,
   Link2,
   Maximize2,
   Minimize2,
@@ -1041,7 +1042,10 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
                         onShowNoteHistory(parentNoteId);
                       }}
                     >
-                      <span className="m3-dropdown-item-main">Cronologia della nota</span>
+                      <span className="m3-dropdown-item-main">
+                        <History size={13} aria-hidden="true" />
+                        <span>Cronologia della nota</span>
+                      </span>
                     </button>
                   )}
 

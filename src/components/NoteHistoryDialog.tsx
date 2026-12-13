@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, ChevronRight, History, LoaderCircle, RotateCcw, X } from 'lucide-react';
 import { backend } from '../services/backend';
 import { webListNoteHistory, webReadHistoryNote } from '../services/webOAuth';
 import type { Note } from '../types';
@@ -9,15 +10,21 @@ interface Props {
   onRestore: (note: Note) => Promise<void>;
 }
 
-type History = Awaited<ReturnType<typeof webListNoteHistory>>;
+type HistoryEntry = Awaited<ReturnType<typeof webListNoteHistory>>[number];
+
+const formatRevisionTime = new Intl.DateTimeFormat('it-IT', {
+  dateStyle: 'medium',
+  timeStyle: 'medium',
+});
 
 export function NoteHistoryDialog({ initialNoteId, onClose, onRestore }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [noteId, setNoteId] = useState(initialNoteId ?? '');
-  const [history, setHistory] = useState<History>([]);
+  const [revisionList, setRevisionList] = useState<HistoryEntry[]>([]);
   const [loading, setLoading] = useState(true);
-  const [restoring, setRestoring] = useState(false);
+  const [restoring, setRestoring] = useState<HistoryEntry | null>(null);
   const [error, setError] = useState('');
+  const [reload, setReload] = useState(0);
 
   useEffect(() => { dialog.current?.showModal(); }, []);
 
@@ -25,71 +32,115 @@ export function NoteHistoryDialog({ initialNoteId, onClose, onRestore }: Props) 
     let cancelled = false;
     setLoading(true);
     setError('');
+    setRevisionList([]);
     void backend.getOAuthConfig().then((config) =>
       webListNoteHistory(noteId, config.googleClientId, config.oauthWorkerUrl ?? '')
     ).then((items) => {
-      if (!cancelled) setHistory(items);
+      if (!cancelled) setRevisionList(items);
     }).catch((failure: unknown) => {
-      if (!cancelled) setError(String(failure));
+      if (!cancelled) setError(failure instanceof Error ? failure.message : String(failure));
     }).finally(() => {
       if (!cancelled) setLoading(false);
     });
     return () => { cancelled = true; };
-  }, [noteId]);
+  }, [noteId, reload]);
 
-  async function restore(fileId: string) {
-    setRestoring(true);
+  async function restore(entry: HistoryEntry) {
+    setRestoring(entry);
     setError('');
     try {
       const config = await backend.getOAuthConfig();
-      const note = await webReadHistoryNote(noteId, fileId, config.googleClientId, config.oauthWorkerUrl ?? '');
+      const note = await webReadHistoryNote(
+        entry.noteId, entry.fileId, config.googleClientId, config.oauthWorkerUrl ?? '', entry.updatedAt
+      );
       await onRestore(note);
     } catch (failure) {
-      setError(String(failure));
-      setRestoring(false);
+      setError(failure instanceof Error ? failure.message : String(failure));
+      setRestoring(null);
     }
   }
 
   return (
     <dialog
       ref={dialog}
-      className="modal"
+      className="modal-card note-history-dialog"
       aria-labelledby="note-history-title"
-      style={{ maxHeight: '80vh', overflow: 'auto', margin: 'auto' }}
       onCancel={(event) => {
         event.preventDefault();
+        event.stopPropagation();
         if (!restoring) onClose();
       }}
     >
-      <h2 id="note-history-title">Cronologia delle note su Drive</h2>
-      <p>Il recupero crea una nuova nota e conserva la versione attuale.</p>
-      <button type="button" className="pill-btn" disabled={restoring} onClick={onClose}>Chiudi</button>
-      {noteId && (
-        <button type="button" className="pill-btn" disabled={restoring} onClick={() => setNoteId('')}>
-          Tutte le note
+      <div className="modal-header note-history-header">
+        <span className="note-history-icon" aria-hidden="true"><History size={20} /></span>
+        <div className="note-history-heading">
+          <h2 className="modal-title" id="note-history-title">Cronologia delle note su Drive</h2>
+          <p>Recupera una versione come nuova nota.</p>
+        </div>
+        <button type="button" className="icon-btn-sm note-history-close" aria-label="Chiudi" title="Chiudi"
+          disabled={Boolean(restoring)} onClick={onClose}>
+          <X size={17} />
         </button>
-      )}
-      {error && <p role="alert">{error}</p>}
-      {loading ? <p role="status">Lettura della cronologia…</p> : (
-        history.length ? (
-          <ul>
-            {history.map((item) => (
-              <li key={`${item.noteId}:${item.fileId}`}>
-                <button
-                  type="button"
-                  className="pill-btn"
-                  disabled={restoring}
-                  onClick={() => noteId ? void restore(item.fileId) : setNoteId(item.noteId)}
-                >
-                  {noteId ? 'Recupera · ' : ''}{item.title || 'Nota senza titolo'} ·{' '}
-                  {new Date(item.updatedAt).toLocaleString('it-IT')}
-                  {item.deleted ? ' · Cestino' : ''}
-                </button>
-              </li>
-            ))}
+      </div>
+      <div className="note-history-content" aria-busy={loading}>
+        {noteId && (
+          <button type="button" className="pill-btn note-history-back" disabled={Boolean(restoring)}
+            onClick={() => setNoteId('')}>
+            <ArrowLeft size={14} /> Tutte le note
+          </button>
+        )}
+        {error && (
+          <div className="note-history-error" role="alert">
+            <span>{error}</span>
+            <button type="button" className="pill-btn" onClick={() => setReload((count) => count + 1)}>
+              Riprova
+            </button>
+          </div>
+        )}
+        {loading && (
+          <div className="note-history-placeholder" role="status">
+            <LoaderCircle size={17} className="spin" /> Lettura delle versioni…
+          </div>
+        )}
+        {!loading && revisionList.length === 0 && !error && (
+          <p className="note-history-placeholder">Nessuna versione disponibile.</p>
+        )}
+        {revisionList.length > 0 && (
+          <ul className="note-history-list" aria-label={noteId ? 'Versioni della nota' : 'Note con cronologia'}>
+            {revisionList.map((item) => {
+              const title = item.title.trim() || 'Nota senza titolo';
+              const timestamp = new Date(item.updatedAt);
+              const timestampLabel = Number.isNaN(timestamp.getTime())
+                ? item.updatedAt
+                : formatRevisionTime.format(timestamp);
+              const active = restoring === item;
+              return (
+                <li key={`${item.noteId}:${item.updatedAt}`} className="note-history-row">
+                  <div className="note-history-row-detail">
+                    <span className="note-history-row-title">{title}</span>
+                    <time dateTime={item.updatedAt}>
+                      {timestampLabel}
+                    </time>
+                  </div>
+                  {item.deleted && <span className="meta-chip">Cestino</span>}
+                  <button
+                    type="button"
+                    className={noteId ? 'pill-btn tonal note-history-restore' : 'icon-btn-sm note-history-next'}
+                    aria-label={noteId ? `Recupera ${title}, ${timestampLabel}` : `Vedi versioni di ${title}`}
+                    disabled={Boolean(restoring)}
+                    onClick={() => noteId ? void restore(item) : setNoteId(item.noteId)}
+                  >
+                    {noteId ? (
+                      <>{active ? <LoaderCircle size={14} className="spin" /> : <RotateCcw size={14} />}
+                        {active ? 'Recupero…' : 'Recupera'}</>
+                    ) : <ChevronRight size={17} />}
+                  </button>
+                </li>
+              );
+            })}
           </ul>
-        ) : !error && <p>Nessuna versione disponibile.</p>
-      )}
+        )}
+      </div>
     </dialog>
   );
 }

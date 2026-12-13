@@ -27,6 +27,7 @@ import {
   Download,
   FolderInput,
   Italic,
+  History,
   Link2,
   Maximize2,
   Minimize2,
@@ -526,7 +527,10 @@ const NoteQuickActions: React.FC<NoteQuickActionsProps> = ({
                     onShowNoteHistory(note.id);
                   }}
                 >
-                  <span className="m3-dropdown-item-main">Cronologia</span>
+                  <span className="m3-dropdown-item-main">
+                    <History size={13} aria-hidden="true" />
+                    <span>Cronologia</span>
+                  </span>
                 </button>
               )}
 

@@ -9358,3 +9358,130 @@ body.is-resizing-pane * {
 .dark .ProseMirror a {
   color: #8ab4f8;
 }
+
+.note-history-dialog {
+  inset: 0;
+  box-sizing: border-box;
+  width: min(560px, calc(100vw - 24px));
+  max-width: none;
+  max-height: min(85dvh, 680px);
+  margin: auto;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  color: var(--text-primary);
+}
+
+.note-history-dialog:not([open]) {
+  display: none;
+}
+
+.note-history-dialog::backdrop {
+  background: rgba(15, 22, 18, 0.36);
+  backdrop-filter: blur(4px);
+}
+
+.note-history-header {
+  justify-content: flex-start;
+  gap: 12px;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--outline-subtle);
+}
+
+.note-history-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 38px;
+  height: 38px;
+  border-radius: 12px;
+  color: var(--accent-on-container);
+  background: var(--accent-container);
+}
+
+.note-history-heading {
+  flex: 1;
+  min-width: 0;
+}
+
+.note-history-heading p {
+  margin: 3px 0 0;
+  color: var(--text-secondary);
+  font-size: 0.79rem;
+}
+
+.note-history-close {
+  align-self: flex-start;
+  flex-shrink: 0;
+}
+
+.note-history-content {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 18px 18px;
+}
+
+.note-history-back {
+  margin-bottom: 10px;
+}
+
+.note-history-list {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.note-history-row,
+.note-history-error {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+  padding: 10px 12px;
+  border: 1px solid var(--outline-subtle);
+  border-radius: 14px;
+  background: var(--surface-container-low);
+}
+
+.note-history-row-detail {
+  display: grid;
+  gap: 3px;
+  flex: 1 1 150px;
+  min-width: 0;
+}
+
+.note-history-row-title {
+  color: var(--text-primary);
+  font-size: 0.875rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.note-history-row time {
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+}
+
+.note-history-restore,
+.note-history-next {
+  flex-shrink: 0;
+}
+
+.note-history-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0;
+  padding: 24px 8px;
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+}
+
+.note-history-error {
+  justify-content: space-between;
+  margin-bottom: 10px;
+  color: var(--text-primary);
+  font-size: 0.8125rem;
+}

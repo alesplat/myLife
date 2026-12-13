@@ -3,8 +3,9 @@ import { restoreNoteImages, separateNoteImages } from './noteAttachments';
 
 type DriveRequest = (url: string, operation: string, init?: RequestInit) => Promise<Response>;
 const DRIVE_FILES = 'https://www.googleapis.com/drive/v3/files';
-const ATTACHMENT_PREFIX = 'mylife-dev-image-';
-export const REVISION_PREFIX = 'mylife-dev-revision-';
+export function archivePrefix(preview: boolean): string {
+  return preview ? 'mylife-dev-' : 'mylife-web-';
+}
 
 export interface DriveArchiveFile {
   id: string;
@@ -59,13 +60,14 @@ export async function createArchiveFile(request: DriveRequest, name: string, med
   return response.json() as Promise<{ id: string; modifiedTime?: string }>;
 }
 
-export function createDriveAttachmentStore(request: DriveRequest) {
+export function createDriveAttachmentStore(request: DriveRequest, prefix: string) {
+  const attachmentPrefix = `${prefix}image-`;
   const available = new Map<string, Promise<DriveArchiveFile | undefined>>();
   const media = new Map<string, Promise<Blob>>();
   const find = (id: string) => {
     let pending = available.get(id);
     if (!pending) {
-      pending = listArchiveFiles(request, `name = '${ATTACHMENT_PREFIX}${id}'`).then((entries) => entries[0]);
+      pending = listArchiveFiles(request, `name = '${attachmentPrefix}${id}'`).then((entries) => entries[0]);
       available.set(id, pending);
     }
     return pending;
@@ -79,7 +81,7 @@ export function createDriveAttachmentStore(request: DriveRequest) {
       })));
       for (const [id, blob] of images) {
         if (!await find(id)) {
-          const name = `${ATTACHMENT_PREFIX}${id}`;
+          const name = `${attachmentPrefix}${id}`;
           const result = await createArchiveFile(request, name, blob, 'Caricamento immagine myLife');
           available.set(id, Promise.resolve({ ...result, name }));
         }

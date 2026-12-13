@@ -1,6 +1,6 @@
 [package]
 name = "mylife"
-version = "1.5.3"
+version = "1.7.0"
 description = "myLife — App desktop Windows per gestire la giornata lavorativa e gli appunti"
 authors = ["myLife"]
 edition = "2021"

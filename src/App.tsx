@@ -10,11 +10,10 @@ import {
   parseISO,
   subDays,
 } from 'date-fns';
-import { RefreshCw, AlertTriangle, Cloud, LogOut } from 'lucide-react';
+import { RefreshCw, AlertTriangle, Cloud, History, LogOut } from 'lucide-react';
 import {
   backend,
   isTauriRuntime,
-  isDevWebChannel,
   DriveSyncError,
   DEFAULT_ENVIRONMENT_ID,
   DEFAULT_ENVIRONMENTS,
@@ -214,7 +213,7 @@ export const App: React.FC = () => {
   const uncreatedNotes = useRef(new Set<string>());
   const [localWrites, setLocalWrites] = useState<Record<string, 'saving' | 'error'>>({});
   const [historyTarget, setHistoryTarget] = useState<{ noteId?: string } | null>(null);
-  const historyAvailable = isDevWebChannel() && auth.google.connected;
+  const historyAvailable = !isTauriRuntime() && auth.google.connected;
   const openNoteHistory = useCallback((noteId: string) => setHistoryTarget({ noteId }), []);
 
   useEffect(() => {
@@ -4045,7 +4044,7 @@ export const App: React.FC = () => {
 
       {historyAvailable && isTrashView && (
         <button type="button" className="pill-btn" onClick={() => setHistoryTarget({})}>
-          Cronologia delle note su Drive
+          <History size={14} /> Cronologia delle note su Drive
         </button>
       )}
 
