@@ -7,6 +7,7 @@ export interface DateBlockAppSnapshot {
   activeSectionId: string;
   activeNoteId: string | null;
   canTransferBetweenEnvironments: boolean;
+  onShowNoteHistory?: (noteId: string) => void;
 }
 
 let currentSnapshot: DateBlockAppSnapshot = {

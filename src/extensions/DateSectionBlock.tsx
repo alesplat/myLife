@@ -149,7 +149,7 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
   updateAttributes,
   deleteNode,
 }) => {
-  const { sections, notes: allNotes, activeSectionId, activeNoteId, canTransferBetweenEnvironments } = useDateBlockContext();
+  const { sections, notes: allNotes, activeSectionId, activeNoteId, canTransferBetweenEnvironments, onShowNoteHistory } = useDateBlockContext();
 
   const dateIso =
     typeof node.attrs.dateIso === 'string' && node.attrs.dateIso
@@ -1025,6 +1025,23 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
                         <Link2 size={13} style={{ flexShrink: 0 }} />
                         <span>Collega</span>
                       </span>
+                    </button>
+                  )}
+
+                  {parentNoteId && onShowNoteHistory && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="m3-dropdown-item"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setMenu(null);
+                        setMobileActionsOpen(false);
+                        onShowNoteHistory(parentNoteId);
+                      }}
+                    >
+                      <span className="m3-dropdown-item-main">Cronologia della nota</span>
                     </button>
                   )}
 

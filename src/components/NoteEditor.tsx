@@ -720,7 +720,18 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
               )}
 
             {onShowHistory && (
-              <button type="button" className="pill-btn" onClick={onShowHistory}>Cronologia</button>
+              <button
+                type="button"
+                className="pill-btn"
+                style={{ height: 26, fontSize: 11.5, padding: '0 10px' }}
+                onClick={() => {
+                  setHeaderMenu(null);
+                  setMobileHeaderActionsOpen(false);
+                  onShowHistory();
+                }}
+              >
+                Cronologia
+              </button>
             )}
             {/* Export Note */}
             <div className="m3-dropdown-anchor">

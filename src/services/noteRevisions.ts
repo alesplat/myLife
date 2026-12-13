@@ -1,4 +1,5 @@
 import type { Note } from '../types';
+import { remapDateBlockLinks } from '../utils/dateBlockSync';
 
 export interface NoteSyncBase {
   version: string;
@@ -49,6 +50,7 @@ export function mergeNoteVersions(
     base: joinedBase,
     other: {
       ...other,
+      contentHtml: remapDateBlockLinks(other.contentHtml, () => null),
       id: `conflict:${other.id}:${key}`,
       title: `${other.title} (versione in conflitto)`,
       deleted: false,
@@ -64,6 +66,7 @@ export function mergeNoteVersions(
 export function recoverNoteAfterRemotePurge(note: Note): Note {
   return {
     ...note,
+    contentHtml: remapDateBlockLinks(note.contentHtml, () => null),
     id: `recovered:${note.id}:${note.updatedAt}`,
     title: `${note.title} (versione recuperata)`,
     sectionId: 'giornata',

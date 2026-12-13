@@ -48,7 +48,7 @@ import {
   readLocalAiKeys,
   saveLocalAiKeys,
 } from './aiPreferences';
-import { computeSyncedNotePatches, reconcileSyncedNotes } from '../utils/dateBlockSync';
+import { computeSyncedNotePatches, reconcileSyncedNotes, remapDateBlockLinks } from '../utils/dateBlockSync';
 
 import { createWebNoteStore } from './webNoteStore';
 import { createId } from '../utils/createId';
@@ -1311,6 +1311,7 @@ export const backend = {
         const newId = createId('note');
         const conflict = {
           ...previous, id: newId, title: `${previous.title} (versione in conflitto)`,
+          contentHtml: remapDateBlockLinks(previous.contentHtml, () => null),
           syncGroupId: null, linkedEvent: null, pinned: false, calendarCancelledAt: null,
         };
         memNotes = sortNotesStable([...memNotes, conflict]);

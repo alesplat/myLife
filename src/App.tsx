@@ -206,9 +206,16 @@ export const App: React.FC = () => {
   const [driveSyncIssue, setDriveSyncIssue] = useState<DriveSyncIssue | null>(null);
   const googleSessionExpired = driveSyncIssue?.kind === 'auth';
   const [online, setOnline] = useState(navigator.onLine);
-  const localDrafts = useRef(new Map<string, { note: Note; error: string | null }>());
+  const localDrafts = useRef(new Map<string, {
+    note: Note;
+    error: string | null;
+    retry: () => void;
+  }>());
+  const uncreatedNotes = useRef(new Set<string>());
   const [localWrites, setLocalWrites] = useState<Record<string, 'saving' | 'error'>>({});
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyTarget, setHistoryTarget] = useState<{ noteId?: string } | null>(null);
+  const historyAvailable = isDevWebChannel() && auth.google.connected;
+  const openNoteHistory = useCallback((noteId: string) => setHistoryTarget({ noteId }), []);
 
   useEffect(() => {
     const changed = () => setOnline(navigator.onLine);
@@ -1905,6 +1912,33 @@ export const App: React.FC = () => {
     [scheduleDriveSync]
   );
 
+  const persistNoteDraft = useCallback(async (
+    note: Note,
+    write: () => Promise<Note | null>
+  ): Promise<void> => {
+    const draft = {
+      note,
+      error: null as string | null,
+      retry: () => { void persistNoteDraft(note, write).catch(() => {}); },
+    };
+    localDrafts.current.set(note.id, draft);
+    setLocalWrites((current) => ({ ...current, [note.id]: 'saving' }));
+    try {
+      if (!await write()) throw new Error('La nota non è più disponibile nell’archivio locale.');
+      if (localDrafts.current.get(note.id) === draft) {
+        localDrafts.current.delete(note.id);
+        setLocalWrites(({ [note.id]: _saved, ...current }) => current);
+      }
+      scheduleDriveSync(450);
+    } catch (error) {
+      if (localDrafts.current.get(note.id) === draft) {
+        draft.error = error instanceof Error ? error.message : String(error);
+        setLocalWrites((current) => ({ ...current, [note.id]: 'error' }));
+      }
+      throw error;
+    }
+  }, [scheduleDriveSync]);
+
   // Handlers
   const handleCreateNote = useCallback(
     async (
@@ -1938,22 +1972,21 @@ export const App: React.FC = () => {
         deleted: false,
         deletedAt: null,
       };
-      if (initialComment) {
-        // Subsequent editor updates can arrive before React renders the committed draft.
-        const nextNotes = sortNotesDeterministic([newNote, ...allNotesRef.current]);
-        allNotesRef.current = nextNotes;
-        setAllNotes(nextNotes);
-      } else {
-        setAllNotes((prev) => sortNotesDeterministic([newNote, ...prev]));
-      }
+      const nextNotes = sortNotesDeterministic([newNote, ...allNotesRef.current]);
+      allNotesRef.current = nextNotes;
+      setAllNotes(nextNotes);
       if (!initialComment) {
         setSelectedDateIso(targetDateIso);
         setActiveNoteId(newNote.id);
         setMobileEditorOpen(true);
         if (!linkedEvent) setFocusTitleNoteId(newNote.id);
       }
-      await backend.upsertNote(newNote);
-      scheduleDriveSync();
+      uncreatedNotes.current.add(newNote.id);
+      await persistNoteDraft(newNote, async () => {
+        const saved = await backend.upsertNote(newNote);
+        uncreatedNotes.current.delete(newNote.id);
+        return saved;
+      });
     },
     [
       activeSection,
@@ -1962,7 +1995,7 @@ export const App: React.FC = () => {
       defaultNoteFontSize,
       defaultNoteFontFamily,
       defaultNoteLineHeight,
-      scheduleDriveSync,
+      persistNoteDraft,
     ]
   );
 
@@ -2107,25 +2140,17 @@ export const App: React.FC = () => {
       allNotesRef.current = nextNotes;
       setAllNotes(nextNotes);
       const previousDraft = localDrafts.current.get(noteId);
-      const draft = { note: primaryNote, error: null as string | null };
-      localDrafts.current.set(noteId, draft);
-      setLocalWrites((current) => ({ ...current, [noteId]: 'saving' }));
       const patchToSave = previousDraft ? {
         title: primaryNote.title, contentHtml: primaryNote.contentHtml, ...patch, updatedAt,
       } : { ...patch, updatedAt };
-      void backend.patchNote(noteId, patchToSave, cur).then((saved) => {
-        if (!saved) throw new Error('La nota non è più disponibile nell’archivio locale.');
-        if (localDrafts.current.get(noteId) !== draft) return;
-        localDrafts.current.delete(noteId);
-        setLocalWrites(({ [noteId]: _saved, ...current }) => current);
-        scheduleDriveSync(450);
-      }).catch((error: unknown) => {
-        if (localDrafts.current.get(noteId) !== draft) return;
-        draft.error = error instanceof Error ? error.message : String(error);
-        setLocalWrites((current) => ({ ...current, [noteId]: 'error' }));
-      });
+      void persistNoteDraft(primaryNote, async () => {
+        if (!uncreatedNotes.current.has(noteId)) return backend.patchNote(noteId, patchToSave, cur);
+        const saved = await backend.upsertNote(primaryNote);
+        uncreatedNotes.current.delete(noteId);
+        return saved;
+      }).catch(() => {});
     },
-    [scheduleDriveSync]
+    [persistNoteDraft]
   );
 
   // Move Note to another section seamlessly
@@ -2856,8 +2881,9 @@ export const App: React.FC = () => {
       activeSectionId: activeSection.id,
       activeNoteId: resolvedActiveNoteId,
       canTransferBetweenEnvironments: environments.length > 1,
+      onShowNoteHistory: historyAvailable ? openNoteHistory : undefined,
     });
-  }, [sections, notes, activeSection.id, resolvedActiveNoteId, environments.length]);
+  }, [sections, notes, activeSection.id, resolvedActiveNoteId, environments.length, historyAvailable, openNoteHistory]);
 
   // Handle inline DateSectionBlock actions: confirm -> move to Trash, move/copy to section or note, jump, unlink
   useEffect(() => {
@@ -3855,9 +3881,9 @@ export const App: React.FC = () => {
     ? 'Modifiche in attesa di connessione.'
     : 'Modifiche in attesa di conferma da Google Drive.';
   const failedDraft = [...localDrafts.current.values()].find((draft) => draft.error);
-  const noteSaveLabel = activeNote && localWrites[activeNote.id] === 'error'
+  const getNoteSaveLabel = (noteId: string) => localWrites[noteId] === 'error'
     ? 'Salvataggio locale fallito'
-    : activeNote && localWrites[activeNote.id] === 'saving'
+    : localWrites[noteId] === 'saving'
       ? 'Salvataggio locale in corso…'
       : !auth.google.connected
         ? 'Salvata sul dispositivo'
@@ -4008,38 +4034,37 @@ export const App: React.FC = () => {
             <AlertTriangle size={14} />
             <span>Salvataggio locale fallito per «{failedDraft.note.title}». {failedDraft.error}</span>
           </div>
-          <button type="button" className="pill-btn" onClick={() => {
-            handlePatchNote(failedDraft.note.id, {
-              title: failedDraft.note.title, contentHtml: failedDraft.note.contentHtml,
-            });
-          }}>Riprova il salvataggio</button>
+          <button type="button" className="pill-btn" onClick={failedDraft.retry}>
+            Riprova il salvataggio
+          </button>
           <button type="button" className="pill-btn primary" onClick={() => exportRecoveryNote(failedDraft.note)}>
             Esporta copia
           </button>
         </div>
       )}
 
-      {isDevWebChannel() && auth.google.connected && isTrashView && (
-        <button type="button" className="pill-btn" onClick={() => setHistoryOpen(true)}>
+      {historyAvailable && isTrashView && (
+        <button type="button" className="pill-btn" onClick={() => setHistoryTarget({})}>
           Cronologia delle note su Drive
         </button>
       )}
 
-      {historyOpen && (
+      {historyTarget && (
         <NoteHistoryDialog
-          initialNoteId={activeNote?.id}
-          onClose={() => setHistoryOpen(false)}
+          initialNoteId={historyTarget.noteId}
+          onClose={() => setHistoryTarget(null)}
           onRestore={async (note) => {
             const now = nextUpdatedAt();
             const target = allSectionsRef.current.find((entry) => entry.id === note.sectionId && !entry.deleted);
             const saved = await backend.upsertNote({
               ...note, id: createId('note'), title: `${note.title} (versione recuperata)`,
+              contentHtml: remapDateBlockLinks(note.contentHtml, () => null),
               sectionId: target?.id ?? 'giornata', deleted: false, deletedAt: null, linkedEvent: null,
               calendarCancelledAt: null, syncGroupId: null, createdAt: now, updatedAt: now,
             });
             setAllNotes((current) => sortNotesDeterministic([saved, ...current]));
             scheduleDriveSync();
-            setHistoryOpen(false);
+            setHistoryTarget(null);
             showToast('Versione recuperata come nuova nota');
           }}
         />
@@ -4175,6 +4200,8 @@ export const App: React.FC = () => {
             availableGoogleCalendars={availableGoogleCalendars}
             onSelectNote={setActiveNoteId}
             onPatchNote={handlePatchNote}
+            getNoteSaveLabel={getNoteSaveLabel}
+            onShowNoteHistory={historyAvailable ? openNoteHistory : undefined}
             onCreateNoteForDate={(dateIso, linkedEvent, initialComment) =>
               handleCreateNote(linkedEvent, dateIso, initialComment)
             }
@@ -4218,7 +4245,7 @@ export const App: React.FC = () => {
                 setActiveNoteId(id);
                 setMobileEditorOpen(true);
               }}
-              onCreateFreeNote={() => handleCreateNote()}
+              onCreateFreeNote={() => { void handleCreateNote().catch(() => {}); }}
               onRequestDeleteNote={handleRequestDeleteNote}
               onTogglePinNote={handleTogglePinNote}
             />
@@ -4253,8 +4280,8 @@ export const App: React.FC = () => {
               onClearSearchHighlight={() => setSearchJumpTarget(null)}
               onMobileBack={() => setMobileEditorOpen(false)}
               onPatchNote={handlePatchNote}
-              saveLabel={noteSaveLabel}
-              onShowHistory={isDevWebChannel() && auth.google.connected ? () => setHistoryOpen(true) : undefined}
+              saveLabel={activeNote ? getNoteSaveLabel(activeNote.id) : undefined}
+              onShowHistory={historyAvailable && activeNote ? () => openNoteHistory(activeNote.id) : undefined}
               onMoveNoteToSection={handleMoveNoteToSection}
               onCopyNoteToSection={handleCopyNoteToSection}
               onJumpToNote={handleJumpToNote}
@@ -4262,7 +4289,7 @@ export const App: React.FC = () => {
               onOpenLinkSync={openLinkSyncForNote}
               onTransferNote={environments.length > 1 ? (id) => setTransferSource({ kind: 'note', id }) : undefined}
               onRequestDeleteNote={handleRequestDeleteNote}
-              onCreateNote={() => handleCreateNote()}
+              onCreateNote={() => { void handleCreateNote().catch(() => {}); }}
             />
           </>
         )}
