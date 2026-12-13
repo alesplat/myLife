@@ -88,7 +88,6 @@ interface NoteEditorProps {
   section: Section;
   sections: Section[];
   allNotes: Note[];
-  selectedDateIso: string;
   availableEvents?: CalendarEvent[];
   availableGoogleCalendars?: GoogleCalendarInfo[];
   defaultNoteFontSize?: number;
@@ -1271,7 +1270,6 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   section,
   sections,
   allNotes,
-  selectedDateIso,
   availableGoogleCalendars = [],
   defaultNoteFontSize = DEFAULT_SIZE,
   defaultNoteFontFamily = DEFAULT_FONT_FAMILY,
@@ -1294,9 +1292,6 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   onCreateNote,
 }) => {
   if (!note) {
-    const formattedDate = format(parseISO(selectedDateIso), 'EEEE, d MMMM yyyy', {
-      locale: it,
-    });
     return (
       <main className="editor-sheet">
         <div className="empty-editor">
@@ -1327,9 +1322,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
               Nessuna nota selezionata
             </div>
             <div style={{ fontSize: 13 }}>
-              Seleziona un appuntamento o crea una nuova nota per{' '}
-              <strong style={{ textTransform: 'capitalize' }}>{formattedDate}</strong> in{' '}
-              <strong>{section.name}</strong>.
+              Crea una nuova nota per oggi in <strong>{section.name}</strong>.
             </div>
           </div>
           <button type="button" className="pill-btn primary" onClick={onCreateNote}>

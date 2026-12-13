@@ -1945,7 +1945,7 @@ export const App: React.FC = () => {
       overrideDateIso?: string,
       initialComment?: Pick<Note, 'id' | 'contentHtml'>
     ) => {
-      const targetDateIso = overrideDateIso || linkedEvent?.dateIso || selectedDateIso;
+      const targetDateIso = overrideDateIso || linkedEvent?.dateIso || format(new Date(), 'yyyy-MM-dd');
       const now = nextUpdatedAt();
       const existingInSec = allNotesRef.current.filter(
         (n) => !n.deleted && n.sectionId === activeSection.id
@@ -1990,7 +1990,6 @@ export const App: React.FC = () => {
     [
       activeSection,
       activeEnvironment.id,
-      selectedDateIso,
       defaultNoteFontSize,
       defaultNoteFontFamily,
       defaultNoteLineHeight,
@@ -4268,7 +4267,6 @@ export const App: React.FC = () => {
               section={activeSection}
               sections={sections}
               allNotes={notes}
-              selectedDateIso={selectedDateIso}
               availableGoogleCalendars={availableGoogleCalendars}
               defaultNoteFontSize={defaultNoteFontSize}
               defaultNoteFontFamily={defaultNoteFontFamily}
