@@ -11,13 +11,7 @@ const isPopupCallback = handleOAuthPopupCallbackIfPresent();
 if (!isPopupCallback) {
   // Register PWA Service Worker when running in browser/Edge/Chrome and keep it fresh
   if (!isTauriRuntime() && 'serviceWorker' in navigator) {
-    let reloadedForNewSw = false;
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (reloadedForNewSw) return;
-      reloadedForNewSw = true;
-      window.location.reload();
-    });
-
+    // Apply new app code on the next navigation without reloading an open editor.
     window.addEventListener('load', () => {
       navigator.serviceWorker
         .register('./sw.js', { updateViaCache: 'none' })

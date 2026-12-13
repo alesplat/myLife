@@ -1,3 +1,5 @@
+import { NoteHistoryDialog } from './components/NoteHistoryDialog';
+import { exportRecoveryNote } from './utils/exportNotes';
 import type { CalendarEventLookup } from './utils/calendarCancellation';
 import { giornataCalendarRange } from './utils/calendarMonthDays';
 import { AI_PREFERENCES_SAVED_EVENT } from './services/aiPreferences';
@@ -12,6 +14,7 @@ import { RefreshCw, AlertTriangle, Cloud, LogOut } from 'lucide-react';
 import {
   backend,
   isTauriRuntime,
+  isDevWebChannel,
   DriveSyncError,
   DEFAULT_ENVIRONMENT_ID,
   DEFAULT_ENVIRONMENTS,
@@ -202,6 +205,37 @@ export const App: React.FC = () => {
   const [syncState, setSyncState] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
   const [driveSyncIssue, setDriveSyncIssue] = useState<DriveSyncIssue | null>(null);
   const googleSessionExpired = driveSyncIssue?.kind === 'auth';
+  const [online, setOnline] = useState(navigator.onLine);
+  const localDrafts = useRef(new Map<string, { note: Note; error: string | null }>());
+  const [localWrites, setLocalWrites] = useState<Record<string, 'saving' | 'error'>>({});
+  const [historyOpen, setHistoryOpen] = useState(false);
+
+  useEffect(() => {
+    const changed = () => setOnline(navigator.onLine);
+    window.addEventListener('online', changed);
+    window.addEventListener('offline', changed);
+    return () => {
+      window.removeEventListener('online', changed);
+      window.removeEventListener('offline', changed);
+    };
+  }, []);
+
+  useEffect(() => {
+    const guard = (event: BeforeUnloadEvent) => {
+      if (!localDrafts.current.size) return;
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', guard);
+    return () => window.removeEventListener('beforeunload', guard);
+  }, []);
+
+  const withLocalDrafts = useCallback((notes: Note[]) => {
+    const byId = new Map(notes.map((note) => [note.id, note]));
+    for (const [id, draft] of localDrafts.current) byId.set(id, draft.note);
+    return [...byId.values()];
+  }, []);
+
   const [lastSyncedLabel, setLastSyncedLabel] = useState<string | null>(null);
   const [syncDiagnostics, setSyncDiagnostics] = useState<{
     driveFileId: string;
@@ -837,7 +871,7 @@ export const App: React.FC = () => {
   // Single-flight race-free Google Drive sync (100% online-authoritative)
   const runGoogleDriveSync = useCallback(
     async (opts?: { force?: boolean; mode?: DriveSyncMode }): Promise<boolean> => {
-      if (!auth.google.connected && !opts?.force) return false;
+      if (!navigator.onLine || (!auth.google.connected && !opts?.force)) return false;
       const issue = driveSyncIssueRef.current;
       if (!opts?.force && issue && (issue.retryAt === null || Date.now() < issue.retryAt)) {
         return false;
@@ -872,7 +906,7 @@ export const App: React.FC = () => {
         ]);
 
         setAllSections(secList);
-        setAllNotes(sortNotesDeterministic(noteList));
+        setAllNotes(sortNotesDeterministic(withLocalDrafts(noteList)));
         if (res.uiSettings) {
           applyUiSettingsToState(res.uiSettings);
         }
@@ -900,7 +934,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [auth.google.connected, applyUiSettingsToState, clearDriveSyncIssue, reportDriveSyncIssue]
+    [auth.google.connected, applyUiSettingsToState, clearDriveSyncIssue, reportDriveSyncIssue, withLocalDrafts]
   );
 
   const scheduleDriveSync = useCallback(
@@ -1078,7 +1112,7 @@ export const App: React.FC = () => {
       backend.loadUiSettings(),
     ]);
     setAllSections(secList);
-    setAllNotes(sortNotesDeterministic(noteList));
+    setAllNotes(sortNotesDeterministic(withLocalDrafts(noteList)));
     applyUiSettingsToState(ui);
     setOAuthConfig(cfg);
     setAuth(authSt);
@@ -1089,9 +1123,9 @@ export const App: React.FC = () => {
       }
       return prevId;
     });
-  }, [applyUiSettingsToState]);
+  }, [applyUiSettingsToState, withLocalDrafts]);
 
-  // Cloud-first boot: when connected to Google, NEVER display stale local cache before syncing online!
+  // Load the durable local archive when Drive is unavailable.
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -1107,6 +1141,11 @@ export const App: React.FC = () => {
         if (authSt.google.connected) {
           localStorage.removeItem(LS_OFFLINE_OK);
           setOfflineBypass(false);
+          if (!navigator.onLine) {
+            await reloadLocalData();
+            if (!cancelled) setCloudBootStage('ready');
+            return;
+          }
           setCloudBootStage('syncing');
           try {
             await backend.purgeExpiredTrash();
@@ -1128,7 +1167,7 @@ export const App: React.FC = () => {
             ]);
             if (cancelled) return;
             setAllSections(secList);
-            setAllNotes(sortNotesDeterministic(noteList));
+            setAllNotes(sortNotesDeterministic(withLocalDrafts(noteList)));
             if (res.uiSettings) applyUiSettingsToState(res.uiSettings);
             setActiveSectionId((prevId) => {
               const activeSecs = secList.filter((s) => !s.deleted);
@@ -1140,16 +1179,9 @@ export const App: React.FC = () => {
             setCloudBootStage('ready');
           } catch (err) {
             if (cancelled) return;
-            const issue = reportDriveSyncIssue(err);
-            if (issue.kind === 'auth') {
-              setCloudBootStage('reauth');
-            } else if (issue.kind === 'temporary' || issue.kind === 'permission') {
-              await reloadLocalData();
-              if (!cancelled) setCloudBootStage('ready');
-            } else {
-              setCloudBootError(issue.message);
-              setCloudBootStage('network-error');
-            }
+            reportDriveSyncIssue(err);
+            await reloadLocalData();
+            if (!cancelled) setCloudBootStage('ready');
           }
         } else {
           if (localStorage.getItem(LS_OFFLINE_OK) === '1') {
@@ -1167,7 +1199,7 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [applyUiSettingsToState, clearDriveSyncIssue, reloadLocalData, reportDriveSyncIssue]);
+  }, [applyUiSettingsToState, clearDriveSyncIssue, reloadLocalData, reportDriveSyncIssue, withLocalDrafts]);
 
   // Cross-tab storage synchronization so multiple open windows never diverge
   useEffect(() => {
@@ -1177,10 +1209,10 @@ export const App: React.FC = () => {
         backend.listAllNotes(),
       ]);
       setAllSections(secList);
-      setAllNotes(sortNotesDeterministic(noteList));
+      setAllNotes(sortNotesDeterministic(withLocalDrafts(noteList)));
       applyUiSettingsToState(backend.getUiSettings());
     });
-  }, [applyUiSettingsToState]);
+  }, [applyUiSettingsToState, withLocalDrafts]);
 
   const refreshAvailableGoogleCalendars = useCallback(async () => {
     if (!auth.google.connected) {
@@ -1644,20 +1676,8 @@ export const App: React.FC = () => {
       }
     };
 
-    const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (backend.hasDirtyChanges()) {
-        if (driveSyncTimerRef.current) {
-          window.clearTimeout(driveSyncTimerRef.current);
-          driveSyncTimerRef.current = null;
-        }
-        runGoogleDriveSync().catch(() => {});
-        e.preventDefault();
-        e.returnValue = '';
-      }
-    };
-
     const onOnline = () => {
-      runGoogleDriveSync().catch(() => {});
+      runGoogleDriveSync({ force: true }).catch(() => {});
     };
 
     const onUserGestureKeepAlive = () => {
@@ -1698,7 +1718,6 @@ export const App: React.FC = () => {
     window.addEventListener('pageshow', syncImmediatelyOnReturn);
     window.addEventListener('online', onOnline);
     window.addEventListener('pagehide', onPageHide);
-    window.addEventListener('beforeunload', onBeforeUnload);
     window.addEventListener('pointerdown', onUserGestureKeepAlive, { passive: true });
     window.addEventListener('keydown', onUserGestureKeepAlive, { passive: true });
     document.addEventListener('visibilitychange', syncImmediatelyOnReturn);
@@ -1712,7 +1731,6 @@ export const App: React.FC = () => {
       window.removeEventListener('pageshow', syncImmediatelyOnReturn);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('pagehide', onPageHide);
-      window.removeEventListener('beforeunload', onBeforeUnload);
       window.removeEventListener('pointerdown', onUserGestureKeepAlive);
       window.removeEventListener('keydown', onUserGestureKeepAlive);
       document.removeEventListener('visibilitychange', syncImmediatelyOnReturn);
@@ -2088,8 +2106,24 @@ export const App: React.FC = () => {
 
       allNotesRef.current = nextNotes;
       setAllNotes(nextNotes);
-      backend.patchNote(noteId, { ...patch, updatedAt });
-      scheduleDriveSync(900);
+      const previousDraft = localDrafts.current.get(noteId);
+      const draft = { note: primaryNote, error: null as string | null };
+      localDrafts.current.set(noteId, draft);
+      setLocalWrites((current) => ({ ...current, [noteId]: 'saving' }));
+      const patchToSave = previousDraft ? {
+        title: primaryNote.title, contentHtml: primaryNote.contentHtml, ...patch, updatedAt,
+      } : { ...patch, updatedAt };
+      void backend.patchNote(noteId, patchToSave, cur).then((saved) => {
+        if (!saved) throw new Error('La nota non è più disponibile nell’archivio locale.');
+        if (localDrafts.current.get(noteId) !== draft) return;
+        localDrafts.current.delete(noteId);
+        setLocalWrites(({ [noteId]: _saved, ...current }) => current);
+        scheduleDriveSync(450);
+      }).catch((error: unknown) => {
+        if (localDrafts.current.get(noteId) !== draft) return;
+        draft.error = error instanceof Error ? error.message : String(error);
+        setLocalWrites((current) => ({ ...current, [noteId]: 'error' }));
+      });
     },
     [scheduleDriveSync]
   );
@@ -3505,7 +3539,7 @@ export const App: React.FC = () => {
         backend.listAllNotes(),
       ]);
       setAllSections(secList);
-      setAllNotes(sortNotesDeterministic(noteList));
+      setAllNotes(sortNotesDeterministic(withLocalDrafts(noteList)));
       scheduleDriveSync();
     },
     [scheduleDriveSync]
@@ -3581,7 +3615,7 @@ export const App: React.FC = () => {
         });
       }
       const noteList = await backend.listAllNotes();
-      setAllNotes(sortNotesDeterministic(noteList));
+      setAllNotes(sortNotesDeterministic(withLocalDrafts(noteList)));
       scheduleDriveSync();
     },
     [handleJumpToNote, scheduleDriveSync, showToast, getNoteEnvironmentId, updateEnvHiddenEventIds]
@@ -3767,11 +3801,27 @@ export const App: React.FC = () => {
   }, []);
 
   const handleLogout = useCallback(async (provider: 'google' | 'microsoft') => {
-    const st = await backend.logoutProvider(provider);
-    setAuth(st);
+    if (provider === 'google' && localDrafts.current.size) {
+      showToast('Salva o esporta le modifiche locali prima di disconnetterti.');
+      return;
+    }
+    try {
+      if (provider === 'google' && backend.hasDirtyChanges()) {
+        const synced = await runGoogleDriveSync({ force: true });
+        if (!synced || backend.hasDirtyChanges()) {
+          showToast('Completa la sincronizzazione prima di disconnetterti.');
+          return;
+        }
+      }
+      const st = await backend.logoutProvider(provider);
+      if (provider === 'google' && isTauriRuntime()) await backend.clearLocalAccountData();
+      setAuth(st);
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : String(error));
+      return;
+    }
     if (provider === 'google') {
       // Wipe cached Google Drive notes/sections locally so private cloud notes never remain when signed out
-      backend.clearLocalAccountData();
       setAllSections([]);
       setAllNotes([]);
       setEvents([]);
@@ -3785,7 +3835,7 @@ export const App: React.FC = () => {
       setSyncState('idle');
       setLastSyncedLabel(null);
     }
-  }, [clearDriveSyncIssue]);
+  }, [clearDriveSyncIssue, runGoogleDriveSync, showToast]);
 
   const desktopTitleBar = isTauriRuntime() ? <DesktopWindowTitleBar /> : null;
 
@@ -3801,7 +3851,21 @@ export const App: React.FC = () => {
   }
 
   const hasPendingDriveChanges = auth.google.connected && backend.hasDirtyChanges();
-  const pendingDriveMessage = 'Salvato su questo dispositivo · sincronizzazione in attesa.';
+  const pendingDriveMessage = !online
+    ? 'Modifiche in attesa di connessione.'
+    : 'Modifiche in attesa di conferma da Google Drive.';
+  const failedDraft = [...localDrafts.current.values()].find((draft) => draft.error);
+  const noteSaveLabel = activeNote && localWrites[activeNote.id] === 'error'
+    ? 'Salvataggio locale fallito'
+    : activeNote && localWrites[activeNote.id] === 'saving'
+      ? 'Salvataggio locale in corso…'
+      : !auth.google.connected
+        ? 'Salvata sul dispositivo'
+        : !online
+          ? 'Salvata sul dispositivo · offline'
+          : hasPendingDriveChanges || syncState === 'syncing' || driveSyncIssue || !lastSyncedLabel
+            ? 'Salvata sul dispositivo · in attesa di Drive'
+            : `Sincronizzata · ${lastSyncedLabel}`;
 
   if (cloudBootStage === 'reauth') {
     return (
@@ -3900,7 +3964,7 @@ export const App: React.FC = () => {
           onSaveOAuthConfig={handleSaveOAuthConfig}
           onGoogleLogin={handleLoginGoogle}
           onContinueOffline={async () => {
-            backend.seedOfflineDemoIfEmpty();
+            await backend.seedOfflineDemoIfEmpty();
             localStorage.setItem(LS_OFFLINE_OK, '1');
             setOfflineBypass(true);
             await reloadLocalData();
@@ -3937,6 +4001,49 @@ export const App: React.FC = () => {
         mobileMenuOpen={mobileNavOpen}
         onToggleMobileMenu={() => setMobileNavOpen((v) => !v)}
       />
+
+      {failedDraft && (
+        <div className="sync-reauth-banner" role="alert">
+          <div className="sync-reauth-banner-text">
+            <AlertTriangle size={14} />
+            <span>Salvataggio locale fallito per «{failedDraft.note.title}». {failedDraft.error}</span>
+          </div>
+          <button type="button" className="pill-btn" onClick={() => {
+            handlePatchNote(failedDraft.note.id, {
+              title: failedDraft.note.title, contentHtml: failedDraft.note.contentHtml,
+            });
+          }}>Riprova il salvataggio</button>
+          <button type="button" className="pill-btn primary" onClick={() => exportRecoveryNote(failedDraft.note)}>
+            Esporta copia
+          </button>
+        </div>
+      )}
+
+      {isDevWebChannel() && auth.google.connected && isTrashView && (
+        <button type="button" className="pill-btn" onClick={() => setHistoryOpen(true)}>
+          Cronologia delle note su Drive
+        </button>
+      )}
+
+      {historyOpen && (
+        <NoteHistoryDialog
+          initialNoteId={activeNote?.id}
+          onClose={() => setHistoryOpen(false)}
+          onRestore={async (note) => {
+            const now = nextUpdatedAt();
+            const target = allSectionsRef.current.find((entry) => entry.id === note.sectionId && !entry.deleted);
+            const saved = await backend.upsertNote({
+              ...note, id: createId('note'), title: `${note.title} (versione recuperata)`,
+              sectionId: target?.id ?? 'giornata', deleted: false, deletedAt: null, linkedEvent: null,
+              calendarCancelledAt: null, syncGroupId: null, createdAt: now, updatedAt: now,
+            });
+            setAllNotes((current) => sortNotesDeterministic([saved, ...current]));
+            scheduleDriveSync();
+            setHistoryOpen(false);
+            showToast('Versione recuperata come nuova nota');
+          }}
+        />
+      )}
 
       {auth.google.connected && driveSyncIssue && (
         <div
@@ -4146,6 +4253,8 @@ export const App: React.FC = () => {
               onClearSearchHighlight={() => setSearchJumpTarget(null)}
               onMobileBack={() => setMobileEditorOpen(false)}
               onPatchNote={handlePatchNote}
+              saveLabel={noteSaveLabel}
+              onShowHistory={isDevWebChannel() && auth.google.connected ? () => setHistoryOpen(true) : undefined}
               onMoveNoteToSection={handleMoveNoteToSection}
               onCopyNoteToSection={handleCopyNoteToSection}
               onJumpToNote={handleJumpToNote}

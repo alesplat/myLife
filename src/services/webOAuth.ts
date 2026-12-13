@@ -10,6 +10,12 @@ import type {
 import { compareCalendarCancellation, type CalendarEventLookup } from '../utils/calendarCancellation';
 import { reconcileSyncedNotes } from '../utils/dateBlockSync';
 
+import {
+  createArchiveFile, createDriveAttachmentStore, getArchiveDeviceId, listArchiveFiles, REVISION_PREFIX,
+} from './driveNoteArchive';
+import { mergeNoteVersions, recordNoteBase, recoverNoteAfterRemotePurge, type NoteSyncBase } from './noteRevisions';
+export type { NoteSyncBase } from './noteRevisions';
+
 const LS_GOOGLE_TOKEN = 'giorno_web_google_token_v1';
 const LS_MS_TOKEN = 'giorno_web_ms_token_v1';
 
@@ -909,6 +915,7 @@ export function mergeByUpdatedAt<T extends { id: string; updatedAt: string }>(
 export interface LocalSyncSnapshotInput {
   revision: number;
   hasSyncedBefore: boolean;
+  syncedNotes: Record<string, NoteSyncBase>;
   dirtySectionIds: string[];
   dirtyNoteIds: string[];
   dirtyPurgedSectionIds: string[];
@@ -925,6 +932,7 @@ export interface WebDriveSyncOutcome {
   result: SyncResult;
   remoteModifiedTime: string | null;
   uploadedRevision: number;
+  syncedNoteBases: Array<{ id: string; base: NoteSyncBase }>;
   sections: Section[];
   notes: Note[];
   purgedSectionIds: string[];
@@ -938,14 +946,19 @@ export async function webCheckRemoteDriveModifiedTime(
   workerUrl = ''
 ): Promise<{ fileId: string | null; modifiedTime: string | null }> {
   const request = await createDriveRequester(googleClientId, workerUrl);
-  const q = encodeURIComponent(`name = '${DRIVE_SYNC_FILENAME}' and trashed = false`);
+  const names = isDevWebChannel()
+    ? `(name contains '${REVISION_PREFIX}' or name = '${DRIVE_SYNC_FILENAME}')`
+    : `name = '${DRIVE_SYNC_FILENAME}'`;
+  const q = encodeURIComponent(`${names} and trashed = false`);
   const listUrl = `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&orderBy=modifiedTime%20desc&pageSize=5&fields=files(id,modifiedTime)&q=${q}`;
   const res = await request(listUrl, 'Controllo Google Drive');
   const data = (await res.json()) as { files?: { id: string; modifiedTime?: string }[] };
   const primary = data.files?.[0];
   return {
     fileId: primary?.id || null,
-    modifiedTime: primary?.modifiedTime || null,
+    modifiedTime: primary?.modifiedTime
+      ? isDevWebChannel() ? `${primary.modifiedTime}:${primary.id}` : primary.modifiedTime
+      : null,
   };
 }
 
@@ -995,67 +1008,99 @@ export async function webSyncGoogleDrive(
 ): Promise<WebDriveSyncOutcome> {
   const request = await createDriveRequester(googleClientId, workerUrl);
 
-  // Find snapshots in appDataFolder, newest first.
-  const q = encodeURIComponent(`name = '${DRIVE_SYNC_FILENAME}' and trashed = false`);
-  const listUrl = `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&orderBy=modifiedTime%20desc&fields=files(id,name,modifiedTime)&q=${q}`;
-  const listRes = await request(listUrl, 'Ricerca file su Google Drive');
-  const listData = (await listRes.json()) as { files?: { id: string; modifiedTime?: string }[] };
-  const files = listData.files || [];
+  const versioned = isDevWebChannel();
+  const attachmentStore = createDriveAttachmentStore(request);
+  const archives = versioned
+    ? await listArchiveFiles(request, `name contains '${REVISION_PREFIX}'`)
+    : [];
+  const deviceArchives = new Map<string, typeof archives[number]>();
+  for (const entry of archives) {
+    if (!deviceArchives.has(entry.name)) deviceArchives.set(entry.name, entry);
+  }
+  // Existing dev installations are copied into the new format on their first sync.
+  // The legacy snapshot is left intact so the old dev build can still be recovered.
+  const files = archives.length
+    ? [...deviceArchives.values()]
+    : await listArchiveFiles(request, `name = '${DRIVE_SYNC_FILENAME}'`);
   let fileId = files[0]?.id;
   let latestModifiedTime: string | null = files[0]?.modifiedTime || null;
-  const duplicateFileIds = files.slice(1).map((f) => f.id);
+  const duplicateFileIds = versioned ? [] : files.slice(1).map((f) => f.id);
 
-  // 2. Download remote snapshot(s) first (bypassing browser HTTP cache completely)
   let remoteSections: Section[] = [];
   let remoteNotes: Note[] = [];
+  const remoteBases = new Map<string, NoteSyncBase>();
   let remoteUiSettings: UiSettings | null = null;
   let remoteMaxSyncedAt = '';
+  let resetAt = '';
+  let hasNewConflicts = false;
   const remotePurgedSecSet = new Set<string>();
   const remotePurgedNoteSet = new Set<string>();
 
   for (const fileEntry of files) {
     const dlRes = await request(
-      `https://www.googleapis.com/drive/v3/files/${fileEntry.id}?alt=media`,
-      'Download Google Drive'
+      `https://www.googleapis.com/drive/v3/files/${fileEntry.id}?alt=media`, 'Download Google Drive'
     );
-    const remoteText = await dlRes.text().catch(() => {
-      throw temporaryDriveError();
-    });
-    try {
-      const remote = JSON.parse(remoteText) as {
-        syncedAt?: string;
-        sections?: Section[];
-        notes?: Note[];
-        purgedSectionIds?: string[];
-        purgedNoteIds?: string[];
-        uiSettings?: UiSettings;
-      };
-      if (typeof remote.syncedAt === 'string' && remote.syncedAt > remoteMaxSyncedAt) {
-        remoteMaxSyncedAt = remote.syncedAt;
-      }
-      if (Array.isArray(remote.sections)) {
-        remoteSections = mergeByUpdatedAt(remoteSections, remote.sections);
-      }
-      if (Array.isArray(remote.notes)) {
-        remoteNotes = mergeByUpdatedAt(remoteNotes, remote.notes, compareCalendarCancellation);
-      }
-      if (Array.isArray(remote.purgedSectionIds)) {
-        for (const id of remote.purgedSectionIds) {
-          if (id && id !== 'giornata') remotePurgedSecSet.add(id);
+    const remoteText = await dlRes.text().catch(() => { throw temporaryDriveError(); });
+    // Older builds created empty placeholders before uploading. All other invalid snapshots
+    // are treated as errors to avoid quietly replacing potentially recoverable data.
+    if (!remoteText.trim() && !archives.length) continue;
+    const remote = JSON.parse(remoteText) as {
+      syncedAt?: string;
+      resetAt?: string;
+      sections?: Section[];
+      notes?: Note[];
+      noteBases?: Record<string, NoteSyncBase>;
+      purgedSectionIds?: string[];
+      purgedNoteIds?: string[];
+      uiSettings?: UiSettings;
+    };
+    if (!Array.isArray(remote.sections) || !Array.isArray(remote.notes)) {
+      throw new Error('L’archivio Google Drive non è leggibile. Nessuna nota è stata sostituita.');
+    }
+    if (archives.length && (remote.resetAt ?? '') < resetAt) continue;
+    if (archives.length && (remote.resetAt ?? '') > resetAt) {
+      resetAt = remote.resetAt!;
+      remoteSections = [];
+      remoteNotes = [];
+      remoteBases.clear();
+      remoteUiSettings = null;
+      remotePurgedSecSet.clear();
+      remotePurgedNoteSet.clear();
+      remoteMaxSyncedAt = '';
+      hasNewConflicts = false;
+    }
+    if (typeof remote.syncedAt === 'string' && remote.syncedAt > remoteMaxSyncedAt) {
+      remoteMaxSyncedAt = remote.syncedAt;
+    }
+    remoteSections = mergeByUpdatedAt(remoteSections, remote.sections);
+    if (archives.length) {
+      const byId = new Map(remoteNotes.map((note) => [note.id, note]));
+      for (const note of await attachmentStore.decode(remote.notes)) {
+        const base = remote.noteBases?.[note.id] ?? recordNoteBase(note);
+        const previous = byId.get(note.id);
+        const previousBase = remoteBases.get(note.id);
+        if (!previous || !previousBase) {
+          byId.set(note.id, note);
+          remoteBases.set(note.id, base);
+          continue;
+        }
+        const merged = mergeNoteVersions(previous, note, previousBase, base);
+        byId.set(note.id, merged.note);
+        remoteBases.set(note.id, merged.base);
+        if (merged.other && !byId.has(merged.other.id)) {
+          byId.set(merged.other.id, merged.other);
+          remoteBases.set(merged.other.id, recordNoteBase(merged.other));
+          hasNewConflicts = true;
         }
       }
-      if (Array.isArray(remote.purgedNoteIds)) {
-        for (const id of remote.purgedNoteIds) {
-          if (id) remotePurgedNoteSet.add(id);
-        }
-      }
-      if (remote.uiSettings && typeof remote.uiSettings === 'object') {
-        remoteUiSettings = remoteUiSettings
-          ? mergeDriveUiSettings(remote.uiSettings, remoteUiSettings)
-          : remote.uiSettings;
-      }
-    } catch {
-      // ignore malformed historical duplicate file
+      remoteNotes = [...byId.values()];
+    } else {
+      remoteNotes = mergeByUpdatedAt(remoteNotes, remote.notes, compareCalendarCancellation);
+    }
+    for (const id of remote.purgedSectionIds ?? []) if (id && id !== 'giornata') remotePurgedSecSet.add(id);
+    for (const id of remote.purgedNoteIds ?? []) if (id) remotePurgedNoteSet.add(id);
+    if (remote.uiSettings && typeof remote.uiSettings === 'object') {
+      remoteUiSettings = remoteUiSettings ? mergeDriveUiSettings(remote.uiSettings, remoteUiSettings) : remote.uiSettings;
     }
   }
 
@@ -1069,6 +1114,7 @@ export async function webSyncGoogleDrive(
   let mergedForUploadNotes: Note[];
   let mergedUiSettings: UiSettings;
   let needsUpload: boolean;
+  const uploadedBases = new Map(remoteBases);
 
   if (mode === 'force-push') {
     purgedSecSetBefore = new Set<string>(
@@ -1144,12 +1190,16 @@ export async function webSyncGoogleDrive(
     const dirtyLocalSections = freshBeforeUpload.sections.filter(
       (s) => dirtySecSet.has(s.id) && !purgedSecSetBefore.has(s.id)
     );
-    const localNotesToMerge = freshBeforeUpload.notes.filter(
-      (n) =>
-        (dirtyNoteSet.has(n.id) || n.calendarCancelledAt) &&
-        !purgedNoteSetBefore.has(n.id) &&
-        !purgedSecSetBefore.has(n.sectionId)
-    );
+    const localNotesToMerge = freshBeforeUpload.notes.flatMap((note) => {
+      const dirty = dirtyNoteSet.has(note.id);
+      if (!dirty && !note.calendarCancelledAt) return [];
+      if (purgedNoteSetBefore.has(note.id) || purgedSecSetBefore.has(note.sectionId)) {
+        // Preserve edits from a device that was offline when a different device
+        // permanently removed the note or its section.
+        return dirty && !note.deleted ? [recoverNoteAfterRemotePurge(note)] : [];
+      }
+      return [note];
+    });
 
     const secById = new Map<string, Section>();
     for (const rs of remoteSections) {
@@ -1181,6 +1231,20 @@ export async function webSyncGoogleDrive(
     for (const ln of localNotesToMerge) {
       const existingRemote = noteById.get(ln.id);
       const priority = existingRemote ? compareCalendarCancellation(existingRemote, ln) : 0;
+      if (existingRemote && priority === 0 && dirtyNoteSet.has(ln.id) && existingRemote.updatedAt !== ln.updatedAt) {
+        const prior = freshBeforeUpload.syncedNotes[ln.id];
+        const remoteBase = remoteBases.get(ln.id) ?? recordNoteBase(existingRemote);
+        if (versioned || prior) {
+          const merged = mergeNoteVersions(ln, existingRemote, recordNoteBase(ln, prior), remoteBase);
+          noteById.set(ln.id, merged.note);
+          uploadedBases.set(ln.id, merged.base);
+          if (merged.other && !noteById.has(merged.other.id)) {
+            noteById.set(merged.other.id, merged.other);
+            uploadedBases.set(merged.other.id, recordNoteBase(merged.other));
+          }
+          continue;
+        }
+      }
       if (ln.calendarCancelledAt && (!existingRemote || priority > 0)) calendarStateChanged = true;
       if (!existingRemote || priority > 0 || (priority === 0 && dirtyNoteSet.has(ln.id) && (
         ln.updatedAt >= existingRemote.updatedAt || freshBeforeUpload.hasSyncedBefore
@@ -1207,6 +1271,7 @@ export async function webSyncGoogleDrive(
 
     needsUpload =
       !fileId ||
+      (versioned && (!archives.length || hasNewConflicts)) ||
       duplicateFileIds.length > 0 ||
       dirtySecSet.size > 0 ||
       dirtyNoteSet.size > 0 ||
@@ -1219,54 +1284,72 @@ export async function webSyncGoogleDrive(
 
   const syncedAt = new Date().toISOString();
 
-  // 4. Only write back to Google Drive when there are actual local mutations (or initial creation)
+  // The dev channel appends immutable snapshots. A second device can commit at
+  // the same time without overwriting the first device's copy.
+  for (const note of mergedForUploadNotes) {
+    const previous = uploadedBases.get(note.id) ?? freshBeforeUpload.syncedNotes[note.id];
+    uploadedBases.set(note.id, recordNoteBase(note, previous));
+  }
   if (needsUpload) {
-    const snapshot = JSON.stringify({
-      version: 3,
+    const data = {
+      version: versioned ? 4 : 3,
       syncedAt,
       sections: mergedForUploadSections,
-      notes: mergedForUploadNotes,
+      notes: versioned ? await attachmentStore.encode(mergedForUploadNotes) : mergedForUploadNotes,
       purgedSectionIds: Array.from(purgedSecSetBefore),
       purgedNoteIds: Array.from(purgedNoteSetBefore),
       uiSettings: mergedUiSettings,
-    });
-
-    if (!fileId) {
-      const createRes = await request('https://www.googleapis.com/drive/v3/files', 'Creazione file su Google Drive', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: DRIVE_SYNC_FILENAME,
-          parents: ['appDataFolder'],
-          mimeType: 'application/json',
-        }),
-      });
-      const created = (await createRes.json()) as { id: string; modifiedTime?: string };
-      fileId = created.id;
-    }
-
-    const upRes = await request(
-      `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media&fields=id,modifiedTime`,
-      'Caricamento su Google Drive',
-      {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: snapshot,
+      ...(versioned ? {
+        resetAt: mode === 'force-push' ? syncedAt : resetAt,
+        noteBases: Object.fromEntries(mergedForUploadNotes.map((note) => [note.id, uploadedBases.get(note.id)])),
+      } : {}),
+    };
+    const snapshot = JSON.stringify(data);
+    if (versioned) {
+      const file = await createArchiveFile(
+        request, `${REVISION_PREFIX}${getArchiveDeviceId()}`,
+        new Blob([snapshot], { type: 'application/json' }), 'Caricamento revisione myLife'
+      );
+      fileId = file.id;
+      latestModifiedTime = file.modifiedTime ?? null;
+    } else {
+      if (!fileId) {
+        const createRes = await request('https://www.googleapis.com/drive/v3/files', 'Creazione file su Google Drive', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: DRIVE_SYNC_FILENAME,
+            parents: ['appDataFolder'],
+            mimeType: 'application/json',
+          }),
+        });
+        const created = (await createRes.json()) as { id: string; modifiedTime?: string };
+        fileId = created.id;
       }
-    );
-    try {
-      const upMeta = (await upRes.json()) as { id?: string; modifiedTime?: string };
-      if (upMeta.modifiedTime) latestModifiedTime = upMeta.modifiedTime;
-    } catch {
-      // ignore metadata parse error
-    }
 
-    // Clean up any historical duplicate sync files in appDataFolder
-    if (duplicateFileIds.length > 0) {
-      for (const dupId of duplicateFileIds) {
-        request(`https://www.googleapis.com/drive/v3/files/${dupId}`, 'Pulizia duplicati su Google Drive', {
-          method: 'DELETE',
-        }).catch(() => {});
+      const upRes = await request(
+        `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media&fields=id,modifiedTime`,
+        'Caricamento su Google Drive',
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: snapshot,
+        }
+      );
+      try {
+        const upMeta = (await upRes.json()) as { id?: string; modifiedTime?: string };
+        if (upMeta.modifiedTime) latestModifiedTime = upMeta.modifiedTime;
+      } catch {
+        // ignore metadata parse error
+      }
+
+      // Clean up any historical duplicate sync files in appDataFolder
+      if (duplicateFileIds.length > 0) {
+        for (const dupId of duplicateFileIds) {
+          request(`https://www.googleapis.com/drive/v3/files/${dupId}`, 'Pulizia duplicati su Google Drive', {
+            method: 'DELETE',
+          }).catch(() => {});
+        }
       }
     }
   }
@@ -1329,8 +1412,11 @@ export async function webSyncGoogleDrive(
       notesCount: finalNotes.filter((n) => !n.deleted).length,
       driveFileId: fileId || '',
     },
-    remoteModifiedTime: latestModifiedTime,
+    remoteModifiedTime: versioned && latestModifiedTime && fileId
+      ? `${latestModifiedTime}:${fileId}`
+      : latestModifiedTime,
     uploadedRevision: freshBeforeUpload.revision,
+    syncedNoteBases: mergedForUploadNotes.map((note) => ({ id: note.id, base: uploadedBases.get(note.id)! })),
     sections: finalSections,
     notes: finalNotes,
     purgedSectionIds: Array.from(finalPurgedSecSet),
@@ -1338,6 +1424,36 @@ export async function webSyncGoogleDrive(
     uiSettings: finalUiSettings,
     dirtyDuringUpload,
   };
+}
+
+export async function webListNoteHistory(noteId: string, clientId: string, workerUrl: string) {
+  const request = await createDriveRequester(clientId, workerUrl);
+  const files = await listArchiveFiles(request, `name contains '${REVISION_PREFIX}' or name = '${DRIVE_SYNC_FILENAME}'`);
+  const seen = new Set<string>();
+  const history: Array<{ noteId: string; fileId: string; title: string; updatedAt: string; deleted: boolean }> = [];
+  for (const file of files) {
+    const response = await request(`https://www.googleapis.com/drive/v3/files/${file.id}?alt=media`, 'Cronologia nota');
+    const text = await response.text();
+    if (!text.trim()) continue;
+    const snapshot = JSON.parse(text) as { notes?: Note[] };
+    for (const note of snapshot.notes ?? []) {
+      if (noteId && note.id !== noteId) continue;
+      const key = noteId ? note.updatedAt : note.id;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      history.push({ noteId: note.id, fileId: file.id, title: note.title, updatedAt: note.updatedAt, deleted: Boolean(note.deleted) });
+    }
+  }
+  return history;
+}
+
+export async function webReadHistoryNote(noteId: string, fileId: string, clientId: string, workerUrl: string) {
+  const request = await createDriveRequester(clientId, workerUrl);
+  const response = await request(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, 'Ripristino revisione nota');
+  const snapshot = await response.json() as { notes?: Note[] };
+  const entry = snapshot.notes?.find((note) => note.id === noteId);
+  if (!entry) throw new Error('Versione della nota non disponibile.');
+  return (await createDriveAttachmentStore(request).decode([entry]))[0];
 }
 
 const googleCalendarMetaCache = new Map<string, GoogleCalendarInfo>();
