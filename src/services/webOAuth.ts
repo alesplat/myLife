@@ -303,14 +303,41 @@ function normalizeWorkerUrl(url: string | undefined): string {
   return (url || '').trim().replace(/\/+$/, '');
 }
 
+const WORKER_HEALTH_OK_TTL_MS = 60_000;
+const WORKER_RETRY_INTERVAL_MS = 5 * 60 * 1000;
 const workerHealthCache = new Map<string, { ok: boolean; checkedAt: number }>();
 
-async function isWorkerHealthy(workerUrl: string, timeoutMs = 2000): Promise<boolean> {
+function markWorkerHealth(workerUrl: string, ok: boolean): void {
+  const base = normalizeWorkerUrl(workerUrl);
+  if (!base) return;
+  workerHealthCache.set(base, { ok, checkedAt: Date.now() });
+}
+
+function shouldTryWorker(workerUrl: string): boolean {
   const base = normalizeWorkerUrl(workerUrl);
   if (!base) return false;
   const cached = workerHealthCache.get(base);
-  if (cached && Date.now() - cached.checkedAt < 60_000) {
-    return cached.ok;
+  if (!cached) return true;
+  if (cached.ok) return true;
+  // Retry the worker periodically after a block/failure in case VPN or network changed.
+  return Date.now() - cached.checkedAt >= WORKER_RETRY_INTERVAL_MS;
+}
+
+async function isWorkerHealthy(
+  workerUrl: string,
+  timeoutMs = 2000,
+  force = false
+): Promise<boolean> {
+  const base = normalizeWorkerUrl(workerUrl);
+  if (!base) return false;
+  if (!force) {
+    const cached = workerHealthCache.get(base);
+    if (cached) {
+      const ttl = cached.ok ? WORKER_HEALTH_OK_TTL_MS : WORKER_RETRY_INTERVAL_MS;
+      if (Date.now() - cached.checkedAt < ttl) {
+        return cached.ok;
+      }
+    }
   }
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
@@ -322,38 +349,54 @@ async function isWorkerHealthy(workerUrl: string, timeoutMs = 2000): Promise<boo
       signal: controller.signal,
     });
     if (!res.ok) {
-      workerHealthCache.set(base, { ok: false, checkedAt: Date.now() });
+      markWorkerHealth(base, false);
       return false;
     }
-    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; configured?: boolean };
-    const healthy = Boolean(data.ok && data.configured);
-    workerHealthCache.set(base, { ok: healthy, checkedAt: Date.now() });
+    const data = (await res.json().catch(() => null)) as { ok?: boolean; configured?: boolean } | null;
+    const healthy = Boolean(data?.ok && data?.configured);
+    markWorkerHealth(base, healthy);
     return healthy;
   } catch {
-    workerHealthCache.set(base, { ok: false, checkedAt: Date.now() });
+    markWorkerHealth(base, false);
     return false;
   } finally {
     window.clearTimeout(timer);
   }
 }
 
+/**
+ * Probes the Cloudflare OAuth Worker /health endpoint respecting the retry cooldown
+ * (or immediately when force=true, e.g. on network change).
+ */
+export async function probeOAuthWorker(workerUrl: string, force = false): Promise<boolean> {
+  return isWorkerHealthy(workerUrl, 2000, force);
+}
+
 async function refreshGoogleTokenViaWorker(
   workerUrl: string,
-  session: WebToken
+  session: WebToken,
+  timeoutMs = 4500
 ): Promise<WebToken> {
   const base = normalizeWorkerUrl(workerUrl);
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 5000);
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetchForDrive(`${base}/oauth/refresh`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      cache: 'no-store',
-      signal: controller.signal,
-      body: JSON.stringify({
-        encrypted_session: session.encryptedSession || undefined,
-      }),
-    });
+    let res: Response;
+    try {
+      res = await fetchForDrive(`${base}/oauth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        signal: controller.signal,
+        body: JSON.stringify({
+          encrypted_session: session.encryptedSession || undefined,
+        }),
+      });
+    } catch (err) {
+      // Network error, CORS block, or timeout (e.g. corporate VPN blocking *.workers.dev)
+      markWorkerHealth(base, false);
+      throw err;
+    }
     const data = await res.json().catch(() => null) as {
       access_token?: string;
       expires_in?: number;
@@ -364,8 +407,14 @@ async function refreshGoogleTokenViaWorker(
     if (!res.ok || !data?.access_token) {
       // Older workers return a description with HTTP 401 instead of an OAuth error code.
       const legacyError = data?.error || '';
-      if ([408, 429].includes(res.status) || res.status >= 500 ||
-          /temporarily_unavailable|server_error|rate.limit/i.test(legacyError)) {
+      // Corporate VPNs / proxies often return 403/407/451/5xx or an HTML block page (data === null).
+      const isWorkerBlockedOrDown =
+        !data ||
+        [403, 407, 408, 429, 451].includes(res.status) ||
+        res.status >= 500 ||
+        /temporarily_unavailable|server_error|rate.limit/i.test(legacyError);
+      if (isWorkerBlockedOrDown) {
+        markWorkerHealth(base, false);
         throw temporaryDriveError(res);
       }
       if (['invalid_grant', 'missing_session', 'invalid_session'].includes(data?.code || '') ||
@@ -381,6 +430,7 @@ async function refreshGoogleTokenViaWorker(
       }
       throw new DriveSyncError('request', 'Il servizio di accesso Google Drive ha rifiutato il rinnovo.');
     }
+    markWorkerHealth(base, true);
     const nextToken: WebToken = {
       ...session,
       accessToken: data.access_token,
@@ -394,10 +444,101 @@ async function refreshGoogleTokenViaWorker(
   }
 }
 
+type GisSilentRefreshResult =
+  | { ok: true; token: WebToken }
+  | { ok: false; interactionRequired: boolean };
+
+/**
+ * Standard Google Identity Services silent token renewal (no Cloudflare Worker required).
+ * Preserves any previously stored encryptedSession so worker refresh can resume later.
+ */
+async function refreshGoogleTokenViaGis(
+  clientId: string,
+  session: WebToken,
+  timeoutMs = 9000
+): Promise<GisSilentRefreshResult> {
+  const trimmedClientId = clientId.trim();
+  if (!trimmedClientId) return { ok: false, interactionRequired: false };
+
+  try {
+    await loadGisScript();
+  } catch {
+    return { ok: false, interactionRequired: false };
+  }
+  const oauth2 = window.google?.accounts?.oauth2;
+  if (!oauth2) return { ok: false, interactionRequired: false };
+
+  const refreshed = await new Promise<
+    { accessToken: string; expiresIn: number } | { interactionRequired: boolean }
+  >((resolve) => {
+    let settled = false;
+    const timeoutId = window.setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve({ interactionRequired: false });
+      }
+    }, timeoutMs);
+
+    const finish = (
+      val: { accessToken: string; expiresIn: number } | { interactionRequired: boolean }
+    ) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeoutId);
+      resolve(val);
+    };
+
+    const tokenClient = oauth2.initTokenClient({
+      client_id: trimmedClientId,
+      scope: GOOGLE_SCOPES,
+      hint: session.email || undefined,
+      callback: (resp) => {
+        if (resp && resp.access_token && !resp.error) {
+          finish({
+            accessToken: resp.access_token,
+            expiresIn: Number(resp.expires_in || 3600),
+          });
+        } else {
+          const errCode = (resp?.error || '').toLowerCase();
+          const needsInteraction = /interaction_required|login_required|consent_required|access_denied|account_selection_required/.test(
+            errCode
+          );
+          finish({ interactionRequired: needsInteraction });
+        }
+      },
+      error_callback: (err) => {
+        const errType = (err?.type || '').toLowerCase();
+        const needsInteraction = /popup_closed|popup_failed_to_open/.test(errType);
+        finish({ interactionRequired: needsInteraction });
+      },
+    });
+
+    tokenClient.requestAccessToken({
+      prompt: '',
+      hint: session.email || undefined,
+    });
+  });
+
+  if (!('accessToken' in refreshed)) {
+    return { ok: false, interactionRequired: refreshed.interactionRequired };
+  }
+
+  const nextToken: WebToken = {
+    ...session,
+    accessToken: refreshed.accessToken,
+    expiresAt: Date.now() + Math.max(60, refreshed.expiresIn - 60) * 1000,
+  };
+  localStorage.setItem(LS_GOOGLE_TOKEN, JSON.stringify(nextToken));
+  return { ok: true, token: nextToken };
+}
+
 /**
  * Silently renews the Google OAuth access token:
- * 1. If a Cloudflare OAuth Worker URL is configured, renews via encrypted refresh_token (permanent login).
- * 2. Otherwise falls back to Google Identity Services (prompt: '') using login_hint.
+ * 1. If a Cloudflare OAuth Worker URL is configured, we have an encryptedSession,
+ *    and the worker is not in failure cooldown, renews via the worker (permanent login).
+ * 2. If the worker is blocked/unreachable (e.g. corporate VPN) or fails, automatically
+ *    falls back to standard Google Identity Services (prompt: '') using login_hint.
+ *    The worker is retried automatically once the cooldown elapses.
  */
 async function getGoogleDriveToken(
   clientId: string,
@@ -406,7 +547,7 @@ async function getGoogleDriveToken(
 ): Promise<WebToken> {
   const session = getStoredWebSession('google');
   if (!session) throw createAuthExpiredError('Sessione Google mancante. Riconnetti Google Drive.');
-  if (!forceRefresh && Date.now() < session.expiresAt - 12 * 60 * 1000) return session;
+  if (!forceRefresh && Date.now() < session.expiresAt - 15 * 60 * 1000) return session;
 
   const normalizedWorker = normalizeWorkerUrl(workerUrl);
   if (!clientId.trim() && !normalizedWorker) {
@@ -416,65 +557,32 @@ async function getGoogleDriveToken(
 
   if (!googleRefreshInFlight) {
     googleRefreshInFlight = (async () => {
-      if (normalizedWorker) return refreshGoogleTokenViaWorker(normalizedWorker, session);
+      let workerError: unknown = null;
 
-      await loadGisScript().catch(() => {
-        throw temporaryDriveError();
-      });
-      const oauth2 = window.google?.accounts?.oauth2;
-      if (!oauth2) throw temporaryDriveError();
-
-      const refreshed = await new Promise<{ accessToken: string; expiresIn: number } | null>(
-        (resolve) => {
-          let settled = false;
-          const timeoutId = window.setTimeout(() => {
-            if (!settled) {
-              settled = true;
-              resolve(null);
-            }
-          }, 9000);
-
-          const finish = (val: { accessToken: string; expiresIn: number } | null) => {
-            if (settled) return;
-            settled = true;
-            window.clearTimeout(timeoutId);
-            resolve(val);
-          };
-
-          const tokenClient = oauth2.initTokenClient({
-            client_id: clientId.trim(),
-            scope: GOOGLE_SCOPES,
-            hint: session.email || undefined,
-            callback: (resp) => {
-              if (resp && resp.access_token && !resp.error) {
-                finish({
-                  accessToken: resp.access_token,
-                  expiresIn: Number(resp.expires_in || 3600),
-                });
-              } else {
-                finish(null);
-              }
-            },
-            error_callback: () => {
-              finish(null);
-            },
-          });
-
-          tokenClient.requestAccessToken({
-            prompt: '',
-            hint: session.email || undefined,
-          });
+      if (normalizedWorker && session.encryptedSession && shouldTryWorker(normalizedWorker)) {
+        try {
+          return await refreshGoogleTokenViaWorker(normalizedWorker, session);
+        } catch (err) {
+          workerError = err;
         }
-      );
+      }
 
-      if (!refreshed) throw temporaryDriveError();
-      const nextToken: WebToken = {
-        ...session,
-        accessToken: refreshed.accessToken,
-        expiresAt: Date.now() + Math.max(60, refreshed.expiresIn - 60) * 1000,
-      };
-      localStorage.setItem(LS_GOOGLE_TOKEN, JSON.stringify(nextToken));
-      return nextToken;
+      if (clientId.trim()) {
+        const gisResult = await refreshGoogleTokenViaGis(clientId, session, 9000);
+        if (gisResult.ok) return gisResult.token;
+        if (
+          gisResult.interactionRequired &&
+          (forceRefresh || Date.now() >= session.expiresAt)
+        ) {
+          throw createAuthExpiredError('Sessione Google scaduta. Riconnetti Google Drive.');
+        }
+      }
+
+      if (workerError) throw workerError;
+      if (forceRefresh || Date.now() >= session.expiresAt) {
+        throw createAuthExpiredError('Sessione Google scaduta. Riconnetti Google Drive.');
+      }
+      throw temporaryDriveError();
     })().finally(() => {
       googleRefreshInFlight = null;
     });
@@ -585,7 +693,22 @@ export async function webLoginGoogle(
   const hint = opts?.loginHint ?? existingSession?.email ?? null;
   const forceSelect = opts?.forceAccountSelect ?? true;
   const workerBase = normalizeWorkerUrl(opts?.workerUrl);
-  const useAuthCode = workerBase ? await isWorkerHealthy(workerBase, 1500) : false;
+
+  // Open the popup synchronously on the user click so an async worker health probe
+  // (e.g. timing out on a corporate VPN) never trips the browser's popup blocker.
+  const popup = openCenteredPopup('about:blank', 'Accedi con Google — myLife');
+
+  let useAuthCode = false;
+  try {
+    useAuthCode = workerBase ? await isWorkerHealthy(workerBase, 1500) : false;
+  } catch {
+    useAuthCode = false;
+  }
+
+  if (popup.closed) {
+    throw new Error('Finestra di accesso Google chiusa prima del completamento.');
+  }
+
   const state = useAuthCode ? `g_${randomBase64Url(16)}` : randomBase64Url(16);
   const redirectUri = getWebRedirectUri();
 
@@ -615,10 +738,7 @@ export async function webLoginGoogle(
     params.set('login_hint', hint);
   }
 
-  const popup = openCenteredPopup(
-    `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
-    'Accedi con Google — myLife'
-  );
+  popup.location.href = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
 
   const callbackData = await new Promise<{
     accessToken?: string;
@@ -659,31 +779,67 @@ export async function webLoginGoogle(
   let encryptedSession: string | null = existingSession?.encryptedSession ?? null;
 
   if (useAuthCode && callbackData.code) {
-    const exRes = await fetch(`${workerBase}/oauth/exchange`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      cache: 'no-store',
-      body: JSON.stringify({
-        code: callbackData.code,
-        redirect_uri: redirectUri,
-        code_verifier: codeVerifier,
-      }),
-    });
-    const exData = (await exRes.json().catch(() => ({}))) as {
-      access_token?: string;
-      expires_in?: number;
-      encrypted_session?: string | null;
-      error?: string;
-    };
-    if (!exRes.ok || !exData.access_token) {
-      throw new Error(
-        exData.error || `Scambio OAuth sul Cloudflare Worker fallito (${exRes.status}).`
-      );
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 5000);
+    let exchangeFailed = false;
+    let exchangeErrorMsg = '';
+    try {
+      const exRes = await fetch(`${workerBase}/oauth/exchange`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        signal: controller.signal,
+        body: JSON.stringify({
+          code: callbackData.code,
+          redirect_uri: redirectUri,
+          code_verifier: codeVerifier,
+        }),
+      });
+      const exData = (await exRes.json().catch(() => null)) as {
+        access_token?: string;
+        expires_in?: number;
+        encrypted_session?: string | null;
+        error?: string;
+      } | null;
+      if (!exRes.ok || !exData?.access_token) {
+        exchangeFailed = true;
+        exchangeErrorMsg =
+          exData?.error || `Scambio OAuth sul Cloudflare Worker fallito (${exRes.status}).`;
+        markWorkerHealth(workerBase, false);
+      } else {
+        markWorkerHealth(workerBase, true);
+        accessToken = exData.access_token;
+        expiresIn = Number(exData.expires_in || 3600);
+        if (exData.encrypted_session) {
+          encryptedSession = exData.encrypted_session;
+        }
+      }
+    } catch {
+      exchangeFailed = true;
+      exchangeErrorMsg = 'Cloudflare Worker non raggiungibile durante lo scambio OAuth.';
+      markWorkerHealth(workerBase, false);
+    } finally {
+      window.clearTimeout(timer);
     }
-    accessToken = exData.access_token;
-    expiresIn = Number(exData.expires_in || 3600);
-    if (exData.encrypted_session) {
-      encryptedSession = exData.encrypted_session;
+
+    if (exchangeFailed) {
+      // The user just authenticated with Google in the popup: try silent GIS fallback
+      // so login still succeeds even if the worker was blocked mid-flow.
+      const fallbackSession: WebToken = existingSession || {
+        accessToken: '',
+        encryptedSession,
+        expiresAt: 0,
+        email: hint,
+        name: null,
+        avatarUrl: null,
+      };
+      const gisFallback = await refreshGoogleTokenViaGis(clientId, fallbackSession, 8000);
+      if (gisFallback.ok) {
+        accessToken = gisFallback.token.accessToken;
+        expiresIn = Math.max(60, Math.round((gisFallback.token.expiresAt - Date.now()) / 1000) + 60);
+      } else {
+        throw new Error(exchangeErrorMsg);
+      }
     }
   }
 
@@ -712,8 +868,9 @@ export async function webLoginGoogle(
 
 /**
  * Invoked directly from a user click/tap when a previous Google session expired.
- * Tries the Cloudflare Worker refresh first if configured, then GIS synchronously,
- * falling back cleanly to the OAuth popup with login_hint.
+ * Tries the Cloudflare Worker refresh first if available, then standard Google GIS,
+ * falling back cleanly to the OAuth popup with login_hint (which automatically uses
+ * standard Google OAuth if the worker is blocked).
  */
 export async function webReconnectGoogleInteractive(
   clientId: string,
@@ -722,66 +879,14 @@ export async function webReconnectGoogleInteractive(
   const session = getStoredWebSession('google');
   const workerBase = normalizeWorkerUrl(workerUrl);
 
-  if (workerBase && session) {
-    const renewed = await refreshGoogleTokenViaWorker(workerBase, session).catch(() => null);
+  if (workerBase && session?.encryptedSession && shouldTryWorker(workerBase)) {
+    const renewed = await refreshGoogleTokenViaWorker(workerBase, session, 2500).catch(() => null);
     if (renewed) return renewed;
-    return webLoginGoogle(clientId, {
-      forceAccountSelect: false,
-      loginHint: session.email || null,
-      workerUrl: workerBase,
-    });
   }
 
-  const oauth2 = window.google?.accounts?.oauth2;
-
-  if (oauth2 && clientId.trim() && session?.email) {
-    const gisResult = await new Promise<{ accessToken: string; expiresIn: number } | null>(
-      (resolve) => {
-        let settled = false;
-        const timeoutId = window.setTimeout(() => {
-          if (!settled) {
-            settled = true;
-            resolve(null);
-          }
-        }, 15000);
-        const finish = (val: { accessToken: string; expiresIn: number } | null) => {
-          if (settled) return;
-          settled = true;
-          window.clearTimeout(timeoutId);
-          resolve(val);
-        };
-        const tokenClient = oauth2.initTokenClient({
-          client_id: clientId.trim(),
-          scope: GOOGLE_SCOPES,
-          hint: session.email || undefined,
-          callback: (resp) => {
-            if (resp && resp.access_token && !resp.error) {
-              finish({
-                accessToken: resp.access_token,
-                expiresIn: Number(resp.expires_in || 3600),
-              });
-            } else {
-              finish(null);
-            }
-          },
-          error_callback: () => finish(null),
-        });
-        tokenClient.requestAccessToken({
-          prompt: '',
-          hint: session.email || undefined,
-        });
-      }
-    );
-
-    if (gisResult) {
-      const nextToken: WebToken = {
-        ...session,
-        accessToken: gisResult.accessToken,
-        expiresAt: Date.now() + Math.max(60, gisResult.expiresIn - 60) * 1000,
-      };
-      localStorage.setItem(LS_GOOGLE_TOKEN, JSON.stringify(nextToken));
-      return nextToken;
-    }
+  if (clientId.trim() && session) {
+    const gisResult = await refreshGoogleTokenViaGis(clientId, session, 12000);
+    if (gisResult.ok) return gisResult.token;
   }
 
   return webLoginGoogle(clientId, {
