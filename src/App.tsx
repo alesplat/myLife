@@ -843,9 +843,11 @@ export const App: React.FC = () => {
     }
   }, [uiFontScale]);
 
-  // Preload Google Identity Services script eagerly so user-gesture token renewal is synchronous
+  // Preload Google Identity Services script eagerly and probe OAuth Worker health
+  // so login/renewal never blocks on a VPN-dropped worker request.
   useEffect(() => {
     preloadGoogleIdentityServices();
+    backend.probeOAuthWorker().catch(() => {});
   }, []);
 
   const clearDriveSyncIssue = useCallback(() => {
@@ -1683,6 +1685,7 @@ export const App: React.FC = () => {
     };
 
     const onOnline = () => {
+      backend.probeOAuthWorker(true).catch(() => {});
       runGoogleDriveSync({ force: true }).catch(() => {});
     };
 
@@ -1715,10 +1718,16 @@ export const App: React.FC = () => {
       }
     }, 15000);
 
-    // Background token renewal every 25 minutes
+    // Background token renewal every 15 minutes (keeps standard 60m Google tokens alive when worker is blocked)
     const tokenInterval = window.setInterval(() => {
       if (!driveSyncIssueRef.current) backend.refreshGoogleSessionIfNeeded().catch(() => {});
-    }, 25 * 60 * 1000);
+    }, 15 * 60 * 1000);
+
+    // Periodically re-probe the Cloudflare OAuth Worker every 5 minutes in case VPN/network changed
+    const workerProbeInterval = window.setInterval(() => {
+      if (stopped || document.visibilityState !== 'visible') return;
+      backend.probeOAuthWorker().catch(() => {});
+    }, 5 * 60 * 1000);
 
     window.addEventListener('focus', syncImmediatelyOnReturn);
     window.addEventListener('pageshow', syncImmediatelyOnReturn);
@@ -1733,6 +1742,7 @@ export const App: React.FC = () => {
       stopped = true;
       window.clearInterval(pollInterval);
       window.clearInterval(tokenInterval);
+      window.clearInterval(workerProbeInterval);
       window.removeEventListener('focus', syncImmediatelyOnReturn);
       window.removeEventListener('pageshow', syncImmediatelyOnReturn);
       window.removeEventListener('online', onOnline);

@@ -29,6 +29,7 @@ import {
   isDevWebChannel,
   isGoogleTokenNearExpiry,
   preloadGoogleIdentityServices,
+  probeOAuthWorker,
   webCheckRemoteDriveModifiedTime,
   webFetchCalendarEventsWithMeta,
   webCheckCalendarCancellations,
@@ -1640,6 +1641,13 @@ export const backend = {
     const cfg = await this.getOAuthConfig();
     const tok = await ensureFreshGoogleToken(cfg.googleClientId, false, cfg.oauthWorkerUrl || '');
     return Boolean(tok);
+  },
+
+  async probeOAuthWorker(force = false): Promise<boolean> {
+    if (isTauriRuntime()) return true;
+    const cfg = await this.getOAuthConfig();
+    if (!cfg.oauthWorkerUrl) return false;
+    return probeOAuthWorker(cfg.oauthWorkerUrl, force);
   },
 
   proactiveRefreshOnUserGesture(): void {
