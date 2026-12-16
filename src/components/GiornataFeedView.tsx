@@ -1378,6 +1378,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     notesInSection.filter(hasGiornataNoteContent).map((note) => note.dateIso)
   ), [notesInSection]);
   const editingDateIso = eventCommentDraft?.dateIso ??
+    notesInSection.find((note) => note.id === focusTitleNoteId)?.dateIso ??
     notesInSection.find((note) => note.id === focusedNoteId)?.dateIso;
   const yearAgoIso = format(subYears(parseISO(todayIso), 1), 'yyyy-MM-dd');
   const [extraHistoryStartIso, setExtraHistoryStartIso] = useState<string | null>(null);
@@ -2324,7 +2325,10 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
             const rawDayEvents = eventsByDate.get(dayIso) || [];
             const savedDayNotes = notesByDate.get(dayIso) || [];
             const dayNotes = showAllEntries ? savedDayNotes : savedDayNotes.filter((note) =>
-              hasGiornataNoteContent(note) || note.id === focusedNoteId || note.id === fullscreenNoteId
+              hasGiornataNoteContent(note) ||
+              note.id === focusedNoteId ||
+              note.id === focusTitleNoteId ||
+              note.id === fullscreenNoteId
             );
 
             // Map synced events to at most one primary linked note so extra notes are always shown
