@@ -1,5 +1,5 @@
 import type { Note } from '../types';
-import { remapDateBlockLinks } from '../utils/dateBlockSync';
+import { normalizeHtmlForEditorCompare, remapDateBlockLinks } from '../utils/dateBlockSync';
 
 export interface NoteSyncBase {
   version: string;
@@ -7,7 +7,11 @@ export interface NoteSyncBase {
 }
 
 function equivalentContent(a: Note, b: Note): boolean {
-  return a.title === b.title && a.contentHtml === b.contentHtml && Boolean(a.deleted) === Boolean(b.deleted);
+  return (
+    a.title === b.title &&
+    normalizeHtmlForEditorCompare(a.contentHtml) === normalizeHtmlForEditorCompare(b.contentHtml) &&
+    Boolean(a.deleted) === Boolean(b.deleted)
+  );
 }
 
 export function versionOf(note: Note): string {
