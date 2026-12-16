@@ -1986,10 +1986,9 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
 
   useEffect(() => {
     if (!focusTitleNoteId) return;
-    const input = titleInputRefs.current.get(focusTitleNoteId);
-    if (input) {
+    if (notesInSection.some((note) => note.id === focusTitleNoteId && !note.deleted)) {
       setFocusedNoteId(focusTitleNoteId);
-      input.focus({ preventScroll: true });
+      setAutoFocusNoteId(focusTitleNoteId);
       onConsumeFocusTitle?.();
     }
   }, [focusTitleNoteId, notesInSection, onConsumeFocusTitle]);
@@ -2819,6 +2818,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                             key={note.id}
                             note={note}
                             collapsible
+                            autoFocus={autoFocusNoteId === note.id || focusTitleNoteId === note.id}
                             defaultNoteFontSize={defaultNoteFontSize}
                             defaultNoteFontFamily={defaultNoteFontFamily}
                             defaultNoteLineHeight={defaultNoteLineHeight}
