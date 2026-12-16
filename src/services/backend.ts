@@ -49,7 +49,12 @@ import {
   readLocalAiKeys,
   saveLocalAiKeys,
 } from './aiPreferences';
-import { computeSyncedNotePatches, reconcileSyncedNotes, remapDateBlockLinks } from '../utils/dateBlockSync';
+import {
+  computeSyncedNotePatches,
+  normalizeHtmlForEditorCompare,
+  reconcileSyncedNotes,
+  remapDateBlockLinks,
+} from '../utils/dateBlockSync';
 
 import { createWebNoteStore } from './webNoteStore';
 import { createId } from '../utils/createId';
@@ -1303,9 +1308,12 @@ export const backend = {
       );
       if (!primaryNote) return null;
       const previous = memNotes.find((note) => note.id === noteId)!;
+      const previousHtml = normalizeHtmlForEditorCompare(previous.contentHtml);
       const concurrent = editorBase && (
         (patch.title !== undefined && previous.title !== editorBase.title && previous.title !== patch.title) ||
-        (patch.contentHtml !== undefined && previous.contentHtml !== editorBase.contentHtml && previous.contentHtml !== patch.contentHtml)
+        (patch.contentHtml !== undefined &&
+          previousHtml !== normalizeHtmlForEditorCompare(editorBase.contentHtml) &&
+          previousHtml !== normalizeHtmlForEditorCompare(patch.contentHtml))
       );
       memNotes = nextNotes;
       if (concurrent) {

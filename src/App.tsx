@@ -2477,16 +2477,17 @@ export const App: React.FC = () => {
         deletedAt: null,
       };
 
-      setAllNotes((prev) => {
-        const updatedPrev = needsGroupAttach
-          ? prev.map((n) =>
-              n.id === sourceNote.id
-                ? { ...n, syncGroupId: groupId, updatedAt: nextUpdatedAt(n.updatedAt, now) }
-                : n
-            )
-          : prev;
-        return sortNotesDeterministic([newNote, ...updatedPrev]);
-      });
+      const updatedPrev = needsGroupAttach
+        ? allNotesRef.current.map((n) =>
+            n.id === sourceNote.id
+              ? { ...n, syncGroupId: groupId, updatedAt: nextUpdatedAt(n.updatedAt, now) }
+              : n
+          )
+        : allNotesRef.current;
+      const nextNotes = sortNotesDeterministic([newNote, ...updatedPrev]);
+      allNotesRef.current = nextNotes;
+      setAllNotes(nextNotes);
+      uncreatedNotes.current.add(newNote.id);
 
       setIsTrashView(false);
       setActiveSectionId(targetSectionId);
@@ -2499,7 +2500,14 @@ export const App: React.FC = () => {
       if (needsGroupAttach) {
         await backend.patchNote(sourceNote.id, { syncGroupId: groupId, updatedAt: now });
       }
-      await backend.upsertNote(newNote);
+      if (uncreatedNotes.current.has(newNote.id)) {
+        const latest = allNotesRef.current.find((n) => n.id === newNote.id) ?? newNote;
+        await persistNoteDraft(latest, async () => {
+          const saved = await backend.upsertNote(latest);
+          uncreatedNotes.current.delete(newNote.id);
+          return saved;
+        });
+      }
       showToast(`Nuova nota creata in «${targetSec.name}» con box data sincronizzato`);
       scheduleDriveSync();
     },
@@ -2507,6 +2515,7 @@ export const App: React.FC = () => {
       defaultNoteFontSize,
       defaultNoteFontFamily,
       defaultNoteLineHeight,
+      persistNoteDraft,
       scheduleDriveSync,
       showToast,
     ]
