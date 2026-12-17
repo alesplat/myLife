@@ -52,8 +52,11 @@ export const LineHeight = Extension.create({
       new Plugin({
         props: {
           transformPasted(slice) {
-            // Keep styled paragraphs intact so paste does not merge away their line height.
+            // Keep styled multi-block / full-block paragraphs intact, without breaking inline single-paragraph pastes.
             const { content, openStart, openEnd } = slice;
+            if (content.childCount === 1 && openStart > 0 && openEnd > 0) {
+              return slice;
+            }
             const start = content.firstChild?.type.name === 'paragraph' && content.firstChild.attrs.lineHeight
               ? 0
               : openStart;

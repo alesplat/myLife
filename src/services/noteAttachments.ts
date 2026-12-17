@@ -25,15 +25,36 @@ async function replaceImages(
 
 const attachmentCache = new Map<string, Promise<NoteAttachment>>();
 
+export function clearAttachmentCache(): void {
+  attachmentCache.clear();
+}
+
+function fallbackHexDigest(data: Uint8Array): string {
+  // Deterministic 64-hex-char fallback when SubtleCrypto is unavailable (e.g. non-HTTPS dev host)
+  const h = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+  for (let i = 0; i < data.length; i++) {
+    const lane = i & 7;
+    h[lane] = Math.imul(h[lane] ^ data[i], 0x01000193) >>> 0;
+    h[(lane + 1) & 7] = ((h[(lane + 1) & 7] << 5) | (h[(lane + 1) & 7] >>> 27)) ^ h[lane];
+  }
+  return h.map((v) => (v >>> 0).toString(16).padStart(8, '0')).join('');
+}
+
 async function encodeAttachment(dataUrl: string): Promise<NoteAttachment> {
   let pending = attachmentCache.get(dataUrl);
   if (!pending) {
     pending = (async () => {
       const comma = dataUrl.indexOf(',');
       const type = dataUrl.slice(5, comma - 7);
-      const bytes = Uint8Array.from(atob(dataUrl.slice(comma + 1)), (character) => character.charCodeAt(0));
-      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(dataUrl));
-      const id = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+      const raw = atob(dataUrl.slice(comma + 1));
+      const bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      const encoded = new TextEncoder().encode(dataUrl);
+      const id = typeof crypto !== 'undefined' && crypto.subtle
+        ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', encoded)), (byte) =>
+            byte.toString(16).padStart(2, '0')
+          ).join('')
+        : fallbackHexDigest(encoded);
       return { id, blob: new Blob([bytes], { type }) };
     })();
     attachmentCache.set(dataUrl, pending);
@@ -55,14 +76,27 @@ export function noteImageIds(html: string): string[] {
   return Array.from(html.matchAll(ATTACHMENT), (match) => match[3]);
 }
 
-export async function restoreNoteImages(html: string, getBlob: (id: string) => Promise<Blob>): Promise<string> {
-  return replaceImages(html, ATTACHMENT, async (id) => {
-    const blob = await getBlob(id);
-    return new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result));
-      reader.onerror = () => reject(reader.error);
-      reader.readAsDataURL(blob);
-    });
+export async function restoreNoteImages(
+  html: string,
+  getBlob: (id: string) => Promise<Blob | undefined>,
+  dataUrlCache?: Map<string, Promise<string>>
+): Promise<string> {
+  const cache = dataUrlCache ?? new Map<string, Promise<string>>();
+  return replaceImages(html, ATTACHMENT, (id) => {
+    let pending = cache.get(id);
+    if (!pending) {
+      pending = (async () => {
+        const blob = await getBlob(id);
+        if (!blob) return `mylife-attachment:${id}`;
+        return new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(blob);
+        });
+      })();
+      cache.set(id, pending);
+    }
+    return pending;
   });
 }

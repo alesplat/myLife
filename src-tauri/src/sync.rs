@@ -2,15 +2,58 @@ use crate::db::Database;
 use crate::models::{
     CalendarEvent, CalendarEventLookup, GoogleCalendarInfo, SelectedGoogleCalendar, SyncResult, SyncSnapshot,
 };
-use crate::oauth::{drive_temporary_error, ensure_valid_access_token, refresh_google_access_token};
-use chrono::{DateTime, Local};
+use crate::oauth::{
+    drive_temporary_error, ensure_valid_access_token, refresh_google_access_token,
+    refresh_microsoft_access_token,
+};
+use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, Utc};
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 const DRIVE_SYNC_FILENAME: &str = "giorno-sync.json";
 const OFFICIAL_TEAMS_COLOR: &str = "#6264A7";
+
+fn drive_sync_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+fn drive_client() -> Result<&'static Client, String> {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    if let Some(c) = CLIENT.get() {
+        return Ok(c);
+    }
+    let built = Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let _ = CLIENT.set(built);
+    CLIENT.get().ok_or_else(|| "Impossibile inizializzare il client HTTP Drive.".to_string())
+}
+
+fn calendar_client() -> Result<&'static Client, String> {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    if let Some(c) = CLIENT.get() {
+        return Ok(c);
+    }
+    let built = Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let _ = CLIENT.set(built);
+    CLIENT.get().ok_or_else(|| "Impossibile inizializzare il client HTTP Calendario.".to_string())
+}
+
+fn shift_iso_date(iso: &str, days: i64) -> String {
+    NaiveDate::parse_from_str(iso, "%Y-%m-%d")
+        .ok()
+        .and_then(|d| d.checked_add_signed(Duration::days(days)))
+        .map(|d| d.format("%Y-%m-%d").to_string())
+        .unwrap_or_else(|| iso.to_string())
+}
 
 #[derive(Deserialize)]
 struct DriveFileList {
@@ -24,13 +67,6 @@ struct DriveFileEntry {
     modified_time: Option<String>,
 }
 
-fn drive_client() -> Result<Client, String> {
-    Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
-        .map_err(|e| e.to_string())
-}
-
 async fn send_drive(
     db: &Database,
     access_token: &mut String,
@@ -39,11 +75,16 @@ async fn send_drive(
     let retry = request.try_clone().ok_or("Richiesta Drive non ripetibile")?;
     let mut res = request
         .bearer_auth(access_token.as_str())
-        .send().await.map_err(|_| drive_temporary_error(None))?;
+        .send()
+        .await
+        .map_err(|_| drive_temporary_error(None))?;
     if res.status().as_u16() == 401 {
         *access_token = refresh_google_access_token(db).await?;
-        res = retry.bearer_auth(access_token.as_str())
-            .send().await.map_err(|_| drive_temporary_error(None))?;
+        res = retry
+            .bearer_auth(access_token.as_str())
+            .send()
+            .await
+            .map_err(|_| drive_temporary_error(None))?;
     }
     let status = res.status().as_u16();
     match status {
@@ -77,7 +118,7 @@ fn list_drive_files(client: &Client) -> reqwest::RequestBuilder {
 pub async fn check_remote_drive_modified_time(db: &Database) -> Result<Option<String>, String> {
     let mut token = ensure_valid_access_token(db, "google").await?;
     let client = drive_client()?;
-    let res = send_drive(db, &mut token, list_drive_files(&client)).await?;
+    let res = send_drive(db, &mut token, list_drive_files(client)).await?;
     let list: DriveFileList = res.json().await.map_err(|e| e.to_string())?;
     Ok(list.files.first().and_then(|f| f.modified_time.clone()))
 }
@@ -88,81 +129,147 @@ async fn download_snapshot(
     token: &mut String,
     file_id: &str,
 ) -> Result<Option<SyncSnapshot>, String> {
-    let res = send_drive(db, token, client.get(format!(
-        "https://www.googleapis.com/drive/v3/files/{file_id}?alt=media"
-    ))).await?;
+    let res = send_drive(
+        db,
+        token,
+        client.get(format!(
+            "https://www.googleapis.com/drive/v3/files/{file_id}?alt=media"
+        )),
+    )
+    .await?;
     let bytes = res.bytes().await.map_err(|_| drive_temporary_error(None))?;
     // A previous create may have succeeded before its content upload completed.
     if bytes.is_empty() {
         return Ok(None);
     }
-    serde_json::from_slice(&bytes).map(Some).map_err(|_| "Il file di sincronizzazione Drive non è leggibile.".into())
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|_| "Il file di sincronizzazione Drive non è leggibile.".into())
 }
 
 pub async fn sync_with_google_drive(db: &Database, mode: &str) -> Result<SyncResult, String> {
+    if !matches!(mode, "normal" | "force-pull" | "force-push") {
+        return Err(format!("Modalità di sincronizzazione non valida: {mode}"));
+    }
+    let _guard = drive_sync_lock().lock().await;
+
     let mut token = ensure_valid_access_token(db, "google").await?;
     let client = drive_client()?;
-    let res = send_drive(db, &mut token, list_drive_files(&client)).await?;
+    let res = send_drive(db, &mut token, list_drive_files(client)).await?;
     let list: DriveFileList = res.json().await.map_err(|e| e.to_string())?;
     let primary = list.files.first();
 
     if mode == "force-pull" {
-        let file = primary.ok_or("Nessuna copia Google Drive da scaricare.")?;
-        let remote = download_snapshot(db, &client, &mut token, &file.id).await?
-            .ok_or("La copia Google Drive è vuota.")?;
-        db.replace_with_remote_snapshot(&remote)?;
-        let current = db.build_snapshot()?;
+        if list.files.is_empty() {
+            return Err("Nessuna copia Google Drive da scaricare.".into());
+        }
+        let mut found: Option<(&DriveFileEntry, SyncSnapshot)> = None;
+        for entry in &list.files {
+            if let Some(remote) = download_snapshot(db, client, &mut token, &entry.id).await? {
+                found = Some((entry, remote));
+                break;
+            }
+        }
+        let (file, remote) = found.ok_or("La copia Google Drive è vuota.")?;
+        let current = db.replace_with_remote_snapshot(&remote)?;
         db.remember_drive_snapshot(&current)?;
         return Ok(sync_result(&current, file.id.clone(), file.modified_time.clone()));
     }
 
     let mut primary_fingerprint = None;
+    let mut merged_snapshot: Option<SyncSnapshot> = None;
     if mode != "force-push" {
         // Obtain every remote snapshot before modifying local data or uploading a replacement.
         let mut snapshots = Vec::new();
-        for (index, entry) in list.files.iter().enumerate() {
-            if let Some(remote) = download_snapshot(db, &client, &mut token, &entry.id).await? {
-                if index == 0 {
+        for entry in &list.files {
+            if let Some(remote) = download_snapshot(db, client, &mut token, &entry.id).await? {
+                if primary_fingerprint.is_none() {
                     primary_fingerprint = Some(Database::snapshot_fingerprint(&remote)?);
                 }
                 snapshots.push(remote);
             }
         }
         for remote in snapshots {
-            db.merge_remote_snapshot(&remote)?;
+            merged_snapshot = Some(db.merge_remote_snapshot(&remote)?);
         }
     }
 
-    let snapshot = db.build_snapshot()?;
-    let file_id = match primary {
-        Some(file) => file.id.clone(),
+    let snapshot = match merged_snapshot {
+        Some(s) => s,
+        None => db.build_snapshot()?,
+    };
+    let fingerprint = Database::snapshot_fingerprint(&snapshot)?;
+
+    let (file_id, modified_time) = match primary {
+        Some(file) => {
+            let mut mod_time = file.modified_time.clone();
+            if primary_fingerprint.as_deref() != Some(fingerprint.as_str()) || list.files.len() > 1 {
+                let payload = serde_json::to_vec(&snapshot).map_err(|e| e.to_string())?;
+                let response = send_drive(
+                    db,
+                    &mut token,
+                    client
+                        .patch(format!(
+                            "https://www.googleapis.com/upload/drive/v3/files/{}?uploadType=media&fields=id,modifiedTime",
+                            file.id
+                        ))
+                        .header("Content-Type", "application/json")
+                        .body(payload),
+                )
+                .await?;
+                mod_time = response
+                    .json::<DriveFileEntry>()
+                    .await
+                    .ok()
+                    .and_then(|f| f.modified_time);
+
+                for duplicate in list.files.iter().skip(1) {
+                    let _ = send_drive(
+                        db,
+                        &mut token,
+                        client.delete(format!(
+                            "https://www.googleapis.com/drive/v3/files/{}",
+                            duplicate.id
+                        )),
+                    )
+                    .await;
+                }
+            }
+            (file.id.clone(), mod_time)
+        }
         None => {
-            let res = send_drive(db, &mut token, client.post("https://www.googleapis.com/drive/v3/files")
-                .json(&json!({
-                    "name": DRIVE_SYNC_FILENAME,
-                    "parents": ["appDataFolder"],
-                    "mimeType": "application/json"
-                }))
-            ).await?;
-            res.json::<DriveFileEntry>().await.map_err(|e| e.to_string())?.id
+            // Create file and upload content atomically via multipart/related so no 0-byte placeholder is left behind.
+            let boundary = format!("mylife_boundary_{}", uuid::Uuid::new_v4().simple());
+            let meta_json = json!({
+                "name": DRIVE_SYNC_FILENAME,
+                "parents": ["appDataFolder"],
+                "mimeType": "application/json"
+            })
+            .to_string();
+            let payload = serde_json::to_vec(&snapshot).map_err(|e| e.to_string())?;
+            let mut body: Vec<u8> = Vec::with_capacity(meta_json.len() + payload.len() + 256);
+            body.extend_from_slice(
+                format!(
+                    "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta_json}\r\n--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"
+                )
+                .as_bytes(),
+            );
+            body.extend_from_slice(&payload);
+            body.extend_from_slice(format!("\r\n--{boundary}--").as_bytes());
+
+            let response = send_drive(
+                db,
+                &mut token,
+                client
+                    .post("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,modifiedTime")
+                    .header("Content-Type", format!("multipart/related; boundary={boundary}"))
+                    .body(body),
+            )
+            .await?;
+            let created: DriveFileEntry = response.json().await.map_err(|e| e.to_string())?;
+            (created.id, created.modified_time)
         }
     };
-
-    let mut modified_time = primary.and_then(|file| file.modified_time.clone());
-    let fingerprint = Database::snapshot_fingerprint(&snapshot)?;
-    if primary_fingerprint.as_deref() != Some(fingerprint.as_str()) || list.files.len() > 1 {
-        let payload = serde_json::to_vec(&snapshot).map_err(|e| e.to_string())?;
-        let response = send_drive(db, &mut token, client.patch(format!(
-            "https://www.googleapis.com/upload/drive/v3/files/{file_id}?uploadType=media&fields=id,modifiedTime"
-        )).header("Content-Type", "application/json").body(payload)).await?;
-        modified_time = response.json::<DriveFileEntry>().await.ok().and_then(|file| file.modified_time);
-
-        for duplicate in list.files.iter().skip(1) {
-            let _ = send_drive(db, &mut token, client.delete(format!(
-                "https://www.googleapis.com/drive/v3/files/{}", duplicate.id
-            ))).await;
-        }
-    }
 
     db.remember_drive_snapshot(&snapshot)?;
     Ok(sync_result(&snapshot, file_id, modified_time))
@@ -181,6 +288,8 @@ fn sync_result(snapshot: &SyncSnapshot, file_id: String, remote_modified_time: O
 #[derive(Deserialize)]
 struct GCalListResponse {
     items: Option<Vec<GCalListItem>>,
+    #[serde(rename = "nextPageToken")]
+    next_page_token: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -196,50 +305,82 @@ struct GCalListItem {
 }
 
 pub async fn list_google_calendars(db: &Database) -> Result<Vec<GoogleCalendarInfo>, String> {
-    let access_token = match ensure_valid_access_token(db, "google").await {
+    let mut access_token = match ensure_valid_access_token(db, "google").await {
         Ok(t) => t,
         Err(_) => return Ok(Vec::new()),
     };
 
-    let client = Client::new();
-    let res = client
-        .get("https://www.googleapis.com/calendar/v3/users/me/calendarList?minAccessRole=reader")
-        .bearer_auth(&access_token)
-        .send()
-        .await
-        .map_err(|e| format!("Errore lettura elenco calendari Google: {e}"))?;
-
-    if !res.status().is_success() {
-        return Ok(Vec::new());
-    }
-
-    let parsed: GCalListResponse = res.json().await.map_err(|e| e.to_string())?;
+    let client = calendar_client()?;
     let mut list: Vec<GoogleCalendarInfo> = Vec::new();
-    for item in parsed.items.unwrap_or_default() {
-        if item.deleted.unwrap_or(false) {
-            continue;
+    let mut page_token: Option<String> = None;
+
+    for _ in 0..10 {
+        let mut query_params: Vec<(&str, String)> = vec![("minAccessRole", "reader".to_string())];
+        if let Some(ref pt) = page_token {
+            query_params.push(("pageToken", pt.clone()));
         }
-        let Some(raw_id) = item.id else { continue };
-        if raw_id.trim().is_empty() {
-            continue;
+
+        let mut res = client
+            .get("https://www.googleapis.com/calendar/v3/users/me/calendarList")
+            .bearer_auth(&access_token)
+            .query(&query_params)
+            .send()
+            .await
+            .map_err(|e| format!("Errore lettura elenco calendari Google: {e}"))?;
+
+        if res.status().as_u16() == 401 {
+            if let Ok(fresh) = refresh_google_access_token(db).await {
+                access_token = fresh;
+                res = client
+                    .get("https://www.googleapis.com/calendar/v3/users/me/calendarList")
+                    .bearer_auth(&access_token)
+                    .query(&query_params)
+                    .send()
+                    .await
+                    .map_err(|e| format!("Errore lettura elenco calendari Google: {e}"))?;
+            }
         }
-        let is_primary = item.primary.unwrap_or(false);
-        let id = if is_primary {
-            "primary".to_string()
-        } else {
-            raw_id.clone()
+
+        if !res.status().is_success() {
+            break;
+        }
+
+        let parsed: GCalListResponse = match res.json().await {
+            Ok(p) => p,
+            Err(_) => break,
         };
-        let summary = item
-            .summary_override
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| item.summary.filter(|s| !s.trim().is_empty()))
-            .unwrap_or(raw_id);
-        list.push(GoogleCalendarInfo {
-            id,
-            summary,
-            primary: is_primary,
-            background_color: item.background_color,
-        });
+
+        for item in parsed.items.unwrap_or_default() {
+            if item.deleted.unwrap_or(false) {
+                continue;
+            }
+            let Some(raw_id) = item.id else { continue };
+            if raw_id.trim().is_empty() {
+                continue;
+            }
+            let is_primary = item.primary.unwrap_or(false);
+            let id = if is_primary {
+                "primary".to_string()
+            } else {
+                raw_id.clone()
+            };
+            let summary = item
+                .summary_override
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| item.summary.filter(|s| !s.trim().is_empty()))
+                .unwrap_or(raw_id);
+            list.push(GoogleCalendarInfo {
+                id,
+                summary,
+                primary: is_primary,
+                background_color: item.background_color,
+            });
+        }
+
+        page_token = parsed.next_page_token.filter(|s| !s.is_empty());
+        if page_token.is_none() {
+            break;
+        }
     }
 
     list.sort_by(|a, b| {
@@ -326,7 +467,7 @@ pub async fn fetch_google_calendar_events(
         return Ok((Vec::new(), Vec::new()));
     }
 
-    let access_token = match ensure_valid_access_token(db, "google").await {
+    let mut access_token = match ensure_valid_access_token(db, "google").await {
         Ok(t) => t,
         Err(_) => return Ok((Vec::new(), Vec::new())),
     };
@@ -337,9 +478,12 @@ pub async fn fetch_google_calendar_events(
         .map(|c| (c.id.clone(), c))
         .collect();
 
-    let client = Client::new();
-    let time_min = format!("{start_iso}T00:00:00Z");
-    let time_max = format!("{end_iso}T23:59:59Z");
+    let client = calendar_client()?;
+    // Pad UTC boundaries by ±1 day so non-UTC local timezones never lose events near midnight.
+    let padded_start = shift_iso_date(start_iso, -1);
+    let padded_end = shift_iso_date(end_iso, 1);
+    let time_min = format!("{padded_start}T00:00:00Z");
+    let time_max = format!("{padded_end}T23:59:59Z");
     let mut events = Vec::new();
     let mut succeeded_ids = Vec::new();
 
@@ -372,7 +516,23 @@ pub async fn fetch_google_calendar_events(
                 .query(&query_params)
                 .send()
                 .await;
-            let Ok(res) = res else { break };
+            let Ok(mut res) = res else { break };
+
+            if res.status().as_u16() == 401 {
+                if let Ok(fresh) = refresh_google_access_token(db).await {
+                    access_token = fresh;
+                    match client
+                        .get(&endpoint)
+                        .bearer_auth(&access_token)
+                        .query(&query_params)
+                        .send()
+                        .await
+                    {
+                        Ok(retried) => res = retried,
+                        Err(_) => break,
+                    }
+                }
+            }
 
             if !res.status().is_success() {
                 break;
@@ -403,7 +563,10 @@ pub async fn fetch_google_calendar_events(
                 let (date_iso, start_time, is_all_day) =
                     extract_date_and_time_local(item.start.as_ref());
                 let (_, raw_end_time, _) = extract_date_and_time_local(item.end.as_ref());
-                if date_iso.is_empty() {
+                if date_iso.is_empty()
+                    || date_iso.as_str() < start_iso
+                    || date_iso.as_str() > end_iso
+                {
                     continue;
                 }
                 let end_time = if is_all_day {
@@ -541,6 +704,8 @@ struct MsEventItem {
     subject: Option<String>,
     #[serde(rename = "isCancelled")]
     is_cancelled: Option<bool>,
+    #[serde(rename = "isAllDay", default)]
+    is_all_day: Option<bool>,
     start: Option<MsDateTime>,
     end: Option<MsDateTime>,
     #[serde(rename = "onlineMeeting")]
@@ -575,19 +740,44 @@ struct MsEmailAddress {
     address: Option<String>,
 }
 
+fn parse_ms_utc_to_local(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        let local_dt = dt.with_timezone(&Local);
+        return Some((
+            local_dt.format("%Y-%m-%d").to_string(),
+            local_dt.format("%H:%M").to_string(),
+        ));
+    }
+    let clean = trimmed.trim_end_matches('Z');
+    let naive = NaiveDateTime::parse_from_str(clean, "%Y-%m-%dT%H:%M:%S%.f")
+        .or_else(|_| NaiveDateTime::parse_from_str(clean, "%Y-%m-%dT%H:%M:%S"))
+        .ok()?;
+    let local_dt = DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc).with_timezone(&Local);
+    Some((
+        local_dt.format("%Y-%m-%d").to_string(),
+        local_dt.format("%H:%M").to_string(),
+    ))
+}
+
 pub async fn fetch_microsoft_teams_events(
     db: &Database,
     start_iso: &str,
     end_iso: &str,
 ) -> Result<(Vec<CalendarEvent>, bool), String> {
-    let access_token = match ensure_valid_access_token(db, "microsoft").await {
+    let mut access_token = match ensure_valid_access_token(db, "microsoft").await {
         Ok(t) => t,
         Err(_) => return Ok((Vec::new(), false)),
     };
 
-    let client = Client::new();
-    let start_dt = format!("{start_iso}T00:00:00Z");
-    let end_dt = format!("{end_iso}T23:59:59Z");
+    let client = calendar_client()?;
+    let padded_start = shift_iso_date(start_iso, -1);
+    let padded_end = shift_iso_date(end_iso, 1);
+    let start_dt = format!("{padded_start}T00:00:00Z");
+    let end_dt = format!("{padded_end}T23:59:59Z");
     let initial_url = format!(
         "https://graph.microsoft.com/v1.0/me/calendarView?startDateTime={}&endDateTime={}&$top=250&$orderby=start/dateTime",
         url::form_urlencoded::byte_serialize(start_dt.as_bytes()).collect::<String>(),
@@ -599,13 +789,33 @@ pub async fn fetch_microsoft_teams_events(
     let mut page_count: u8 = 0;
 
     while let Some(url) = next_url.take() {
+        if !url.starts_with("https://graph.microsoft.com/") {
+            return Ok((events, false));
+        }
+
         let res = client
             .get(&url)
             .bearer_auth(&access_token)
-            .header("Prefer", "outlook.timezone=\"Europe/Rome\"")
+            .header("Prefer", "outlook.timezone=\"UTC\"")
             .send()
             .await;
-        let Ok(res) = res else { return Ok((events, false)) };
+        let Ok(mut res) = res else { return Ok((events, false)) };
+
+        if res.status().as_u16() == 401 {
+            if let Ok(fresh) = refresh_microsoft_access_token(db).await {
+                access_token = fresh;
+                match client
+                    .get(&url)
+                    .bearer_auth(&access_token)
+                    .header("Prefer", "outlook.timezone=\"UTC\"")
+                    .send()
+                    .await
+                {
+                    Ok(retried) => res = retried,
+                    Err(_) => return Ok((events, false)),
+                }
+            }
+        }
 
         if !res.status().is_success() {
             return Ok((events, false));
@@ -629,12 +839,35 @@ pub async fn fetch_microsoft_teams_events(
                 .as_ref()
                 .and_then(|e| e.date_time.as_deref())
                 .unwrap_or("");
-            let date_iso = start_str.get(0..10).unwrap_or("").to_string();
-            if date_iso.is_empty() {
+
+            let is_all_day = item.is_all_day == Some(true);
+            let (date_iso, start_time, end_time) = if is_all_day {
+                let d = start_str.get(0..10).unwrap_or("").to_string();
+                (d, "Tutto il giorno".to_string(), String::new())
+            } else {
+                let (d, st) = parse_ms_utc_to_local(start_str).unwrap_or_else(|| {
+                    (
+                        start_str.get(0..10).unwrap_or("").to_string(),
+                        start_str.get(11..16).unwrap_or("09:00").to_string(),
+                    )
+                });
+                let et = parse_ms_utc_to_local(end_str)
+                    .map(|(_, t)| t)
+                    .unwrap_or_else(|| end_str.get(11..16).unwrap_or("10:00").to_string());
+                if st == "00:00" && et == "00:00" {
+                    (d, "Tutto il giorno".to_string(), String::new())
+                } else {
+                    (d, st, et)
+                }
+            };
+
+            if date_iso.is_empty()
+                || date_iso.as_str() < start_iso
+                || date_iso.as_str() > end_iso
+            {
                 continue;
             }
-            let start_time = start_str.get(11..16).unwrap_or("09:00").to_string();
-            let end_time = end_str.get(11..16).unwrap_or("10:00").to_string();
+
             let mut attendees = Vec::new();
             let mut optional_attendees = Vec::new();
             for a in item.attendees.unwrap_or_default() {
@@ -669,7 +902,9 @@ pub async fn fetch_microsoft_teams_events(
             });
         }
 
-        next_url = parsed.next_link.filter(|s| !s.is_empty());
+        next_url = parsed
+            .next_link
+            .filter(|s| !s.is_empty() && s.starts_with("https://graph.microsoft.com/"));
         page_count += 1;
         if page_count >= 20 {
             break;
@@ -681,38 +916,83 @@ pub async fn fetch_microsoft_teams_events(
 
 pub async fn check_calendar_cancellations(db: &Database, lookups: Vec<CalendarEventLookup>) -> Vec<String> {
     let mut confirmed = Vec::new();
-    let Ok(client) = Client::builder().timeout(std::time::Duration::from_secs(10)).build() else {
+    let Ok(client) = calendar_client() else {
         return confirmed;
     };
 
-    let google = if lookups.iter().any(|lookup| lookup.provider == "google") {
+    let mut google = if lookups.iter().any(|lookup| lookup.provider == "google") {
         ensure_valid_access_token(db, "google").await.ok()
-    } else { None };
-    let teams = if lookups.iter().any(|lookup| lookup.provider == "teams") {
+    } else {
+        None
+    };
+    let mut teams = if lookups.iter().any(|lookup| lookup.provider == "teams") {
         ensure_valid_access_token(db, "microsoft").await.ok()
-    } else { None };
+    } else {
+        None
+    };
 
     for lookup in lookups {
         let event_id: String = url::form_urlencoded::byte_serialize(lookup.event_id.as_bytes()).collect();
-        let (endpoint, token) = match lookup.provider.as_str() {
+        let (endpoint, is_google) = match lookup.provider.as_str() {
             "google" => {
-                let Some(token) = google.as_ref() else { continue };
+                if google.is_none() {
+                    continue;
+                }
                 let calendar = lookup.calendar_id.as_deref().unwrap_or("primary");
                 let calendar: String = url::form_urlencoded::byte_serialize(calendar.as_bytes()).collect();
-                (format!("https://www.googleapis.com/calendar/v3/calendars/{calendar}/events/{event_id}"), token)
+                (
+                    format!("https://www.googleapis.com/calendar/v3/calendars/{calendar}/events/{event_id}"),
+                    true,
+                )
             }
             "teams" => {
-                let Some(token) = teams.as_ref() else { continue };
-                (format!("https://graph.microsoft.com/v1.0/me/events/{event_id}?$select=isCancelled"), token)
+                if teams.is_none() {
+                    continue;
+                }
+                (
+                    format!("https://graph.microsoft.com/v1.0/me/events/{event_id}?$select=isCancelled"),
+                    false,
+                )
             }
             _ => continue,
         };
-        let Ok(response) = client.get(endpoint).bearer_auth(token).send().await else { continue };
+
+        let token_str = if is_google {
+            google.as_deref()
+        } else {
+            teams.as_deref()
+        };
+        let Some(token_val) = token_str else { continue };
+
+        let Ok(mut response) = client.get(&endpoint).bearer_auth(token_val).send().await else {
+            continue;
+        };
+
+        if response.status().as_u16() == 401 {
+            let refreshed = if is_google {
+                refresh_google_access_token(db).await.ok()
+            } else {
+                refresh_microsoft_access_token(db).await.ok()
+            };
+            if let Some(fresh) = refreshed {
+                if is_google {
+                    google = Some(fresh.clone());
+                } else {
+                    teams = Some(fresh.clone());
+                }
+                if let Ok(retried) = client.get(&endpoint).bearer_auth(&fresh).send().await {
+                    response = retried;
+                }
+            }
+        }
+
         if matches!(response.status().as_u16(), 404 | 410) {
             confirmed.push(lookup.id);
         } else if response.status().is_success() {
             if let Ok(event) = response.json::<serde_json::Value>().await {
-                if event["status"].as_str() == Some("cancelled") || event["isCancelled"].as_bool() == Some(true) {
+                if event["status"].as_str() == Some("cancelled")
+                    || event["isCancelled"].as_bool() == Some(true)
+                {
                     confirmed.push(lookup.id);
                 }
             }

@@ -42,8 +42,10 @@ export function saveAiConfig(cfg: AiConfig): AiConfig {
   backend.patchUiSettings({
     aiPreferences: { ...preferences, updatedAt: nextUpdatedAt(backend.getUiSettings().aiPreferences?.updatedAt) },
   });
-  window.dispatchEvent(new Event(AI_CONFIG_UPDATED_EVENT));
-  window.dispatchEvent(new Event(AI_PREFERENCES_SAVED_EVENT));
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(AI_CONFIG_UPDATED_EVENT));
+    window.dispatchEvent(new Event(AI_PREFERENCES_SAVED_EVENT));
+  }
   return { ...preferences, ...localKeys };
 }
 
@@ -251,6 +253,7 @@ export interface WorkerAiStatus {
 
 const EMPTY_WORKER_AI_STATUS: WorkerAiStatus = { groq: false, gemini: false };
 let cachedWorkerAiStatus: { url: string; status: WorkerAiStatus; ts: number } | null = null;
+let inFlightWorkerAiStatus: { url: string; promise: Promise<WorkerAiStatus> } | null = null;
 
 export function resolveAiWorkerUrl(): string {
   if (typeof window !== 'undefined') {
@@ -282,26 +285,47 @@ export async function fetchWorkerAiStatus(forceRefresh = false): Promise<WorkerA
   ) {
     return cachedWorkerAiStatus.status;
   }
-  try {
-    const res = await fetch(`${workerUrl}/ai/status`, {
-      method: 'GET',
-      cache: 'no-store',
-    });
-    if (!res.ok) {
-      return EMPTY_WORKER_AI_STATUS;
-    }
-    const data = (await res.json()) as {
-      providers?: { groq?: boolean; gemini?: boolean };
-    };
-    const status: WorkerAiStatus = {
-      groq: Boolean(data?.providers?.groq),
-      gemini: Boolean(data?.providers?.gemini),
-    };
-    cachedWorkerAiStatus = { url: workerUrl, status, ts: Date.now() };
-    return status;
-  } catch {
-    return EMPTY_WORKER_AI_STATUS;
+  if (!forceRefresh && inFlightWorkerAiStatus && inFlightWorkerAiStatus.url === workerUrl) {
+    return inFlightWorkerAiStatus.promise;
   }
+
+  const run = (async (): Promise<WorkerAiStatus> => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller
+      ? setTimeout(() => controller.abort(), 8_000)
+      : null;
+    try {
+      const res = await fetch(`${workerUrl}/ai/status`, {
+        method: 'GET',
+        cache: 'no-store',
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (!res.ok) {
+        return EMPTY_WORKER_AI_STATUS;
+      }
+      const data = (await res.json()) as {
+        providers?: { groq?: boolean; gemini?: boolean };
+      };
+      const status: WorkerAiStatus = {
+        groq: Boolean(data?.providers?.groq),
+        gemini: Boolean(data?.providers?.gemini),
+      };
+      cachedWorkerAiStatus = { url: workerUrl, status, ts: Date.now() };
+      return status;
+    } catch {
+      return EMPTY_WORKER_AI_STATUS;
+    } finally {
+      if (timeoutId !== null) clearTimeout(timeoutId);
+    }
+  })();
+
+  inFlightWorkerAiStatus = { url: workerUrl, promise: run };
+  run.finally(() => {
+    if (inFlightWorkerAiStatus?.promise === run) {
+      inFlightWorkerAiStatus = null;
+    }
+  });
+  return run;
 }
 
 export async function listGeminiModels(apiKey: string): Promise<AiModelOption[]> {
@@ -507,15 +531,16 @@ export function getActiveAudioModelName(
 
 export function htmlToPlainText(html: string): string {
   if (!html) return '';
-  if (typeof document === 'undefined') {
+  if (typeof DOMParser === 'undefined') {
     return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
   }
-  const container = document.createElement('div');
-  container.innerHTML = html;
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const container = doc.body;
+  container.querySelectorAll('script, style').forEach((el) => el.remove());
   container.querySelectorAll('li[data-type="taskItem"]').forEach((li) => {
     const checked = li.getAttribute('data-checked') === 'true';
     const prefix = checked ? '[x] ' : '[ ] ';
-    li.prepend(document.createTextNode(prefix));
+    li.prepend(doc.createTextNode(prefix));
   });
   container.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
   container.querySelectorAll('p, div, li, h1, h2, h3, h4, tr').forEach((el) => {
@@ -536,11 +561,16 @@ function escapeHtml(text: string): string {
 }
 
 function formatInlineMarkdown(raw: string): string {
+  const codeSpans: string[] = [];
   let s = escapeHtml(raw);
-  s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+  s = s.replace(/`([^`]+)`/g, (_match, code: string) => {
+    const idx = codeSpans.push(`<code>${code}</code>`) - 1;
+    return `\uE000CODE${idx}\uE001`;
+  });
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   s = s.replace(/__([^_]+)__/g, '<strong>$1</strong>');
   s = s.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, '$1<em>$2</em>');
+  s = s.replace(/\uE000CODE(\d+)\uE001/g, (_match, idxStr: string) => codeSpans[Number(idxStr)] ?? '');
   return s;
 }
 

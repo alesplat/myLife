@@ -50,25 +50,44 @@ export const SyncedCopiesBadge: React.FC<SyncedCopiesBadgeProps> = ({
 
   useEffect(() => {
     if (!open) return;
-    const handleOutside = (e: MouseEvent) => {
+    const handleOutside = (e: MouseEvent | TouchEvent) => {
       if (anchorRef.current && !anchorRef.current.contains(e.target as Node)) {
         setOpen(false);
       }
     };
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleOutside);
-    document.addEventListener('keydown', handleKey);
+    document.addEventListener('touchstart', handleOutside);
+    document.addEventListener('keydown', handleKey, true);
     return () => {
       document.removeEventListener('mousedown', handleOutside);
-      document.removeEventListener('keydown', handleKey);
+      document.removeEventListener('touchstart', handleOutside);
+      document.removeEventListener('keydown', handleKey, true);
     };
   }, [open]);
 
   if (!note.syncGroupId || otherCopies.length === 0) {
     return null;
   }
+
+  const formatCopyDate = (iso: string): string => {
+    if (!iso) return '';
+    try {
+      const d = parseISO(iso);
+      if (!Number.isNaN(d.getTime())) {
+        return format(d, 'd MMM', { locale: it });
+      }
+    } catch {
+      // ignore
+    }
+    return iso;
+  };
 
   return (
     <div
@@ -145,9 +164,7 @@ export const SyncedCopiesBadge: React.FC<SyncedCopiesBadgeProps> = ({
                     </span>
                   </span>
                   <span className="m3-dropdown-badge" style={{ textTransform: 'capitalize' }}>
-                    {isEmbeddedBlock
-                      ? 'Box data'
-                      : format(parseISO(copy.dateIso), 'd MMM', { locale: it })}
+                    {isEmbeddedBlock ? 'Box data' : formatCopyDate(copy.dateIso)}
                   </span>
                 </button>
               );

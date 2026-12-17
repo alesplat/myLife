@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Search,
   Cloud,
@@ -39,14 +39,21 @@ export const TopBar: React.FC<TopBarProps> = ({
 }) => {
   const isDesktop = isTauriRuntime();
   const dragRegion = isDesktop ? '' : undefined;
-  const initials = auth.google.name
-    ? auth.google.name
-        .split(' ')
-        .map((w) => w[0])
-        .slice(0, 2)
-        .join('')
-        .toUpperCase()
-    : 'G';
+  const [avatarFailed, setAvatarFailed] = useState(false);
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [auth.google.avatarUrl]);
+
+  const initials =
+    auth.google.name
+      ?.trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((w) => w[0])
+      .slice(0, 2)
+      .join('')
+      .toUpperCase() || 'G';
 
   const dotClass = !auth.google.connected
     ? ''
@@ -121,6 +128,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             className={`pill-btn top-sync-btn ${syncState === 'error' ? 'tonal' : ''}`}
             onClick={onSyncNow}
+            disabled={syncState === 'syncing'}
             title={driveTitle}
             type="button"
           >
@@ -152,10 +160,15 @@ export const TopBar: React.FC<TopBarProps> = ({
           className="avatar-btn"
           onClick={() => onOpenSettings('account')}
           title="Account, Google Drive e Calendari OAuth"
+          aria-label="Account, Google Drive e Calendari OAuth"
           type="button"
         >
-          {auth.google.avatarUrl ? (
-            <img src={auth.google.avatarUrl} alt={auth.google.name || 'Account'} />
+          {auth.google.avatarUrl && !avatarFailed ? (
+            <img
+              src={auth.google.avatarUrl}
+              alt={auth.google.name || 'Account'}
+              onError={() => setAvatarFailed(true)}
+            />
           ) : auth.google.connected ? (
             initials
           ) : (
@@ -169,6 +182,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       <button
         type="button"
         className="settings-icon-btn mobile-drive-btn"
+        disabled={auth.google.connected && syncState === 'syncing'}
         onClick={() => (auth.google.connected ? onSyncNow() : onOpenSettings('account'))}
         aria-label={driveTitle}
         title={driveTitle}

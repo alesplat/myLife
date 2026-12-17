@@ -76,6 +76,17 @@ export const AudioTranscribeModal: React.FC<AudioTranscribeModalProps> = ({
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
   const recordTimerRef = useRef<number | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const startingMicRef = useRef<boolean>(false);
+  const openRef = useRef<boolean>(open);
+  openRef.current = open;
+  const mountedRef = useRef<boolean>(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const [configuredAi, setConfig] = useState<AiConfig>(() => loadAiConfig());
   const [workerAiStatus, setWorkerAiStatus] = useState<WorkerAiStatus>(() =>
@@ -85,6 +96,7 @@ export const AudioTranscribeModal: React.FC<AudioTranscribeModalProps> = ({
 
   const [inputTab, setInputTab] = useState<'file' | 'mic'>('file');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [selectedFileFromMic, setSelectedFileFromMic] = useState(false);
   const [dragActive, setDragActive] = useState(false);
 
   const [isRecording, setIsRecording] = useState(false);
@@ -107,24 +119,34 @@ export const AudioTranscribeModal: React.FC<AudioTranscribeModalProps> = ({
   } | null>(null);
   const [copied, setCopied] = useState(false);
 
+  // Must be called unconditionally before any early return (Rules of Hooks)
+  const { effective: config } = useAiModels(configuredAi, workerAiStatus, open);
+
   const resultHtml = useMemo(
     () => (resultMarkdown ? markdownToNoteHtml(resultMarkdown) : ''),
     [resultMarkdown]
   );
 
   const stopRecordingCleanup = () => {
+    startingMicRef.current = false;
     if (recordTimerRef.current !== null) {
       window.clearInterval(recordTimerRef.current);
       recordTimerRef.current = null;
     }
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-      try {
-        mediaRecorderRef.current.stop();
-      } catch {
-        // ignore
+    const recorder = mediaRecorderRef.current;
+    mediaRecorderRef.current = null;
+    if (recorder) {
+      recorder.ondataavailable = null;
+      recorder.onstop = null;
+      if (recorder.state !== 'inactive') {
+        try {
+          recorder.stop();
+        } catch {
+          // ignore
+        }
       }
     }
-    mediaRecorderRef.current = null;
+    recordedChunksRef.current = [];
     if (mediaStreamRef.current) {
       mediaStreamRef.current.getTracks().forEach((t) => t.stop());
       mediaStreamRef.current = null;
@@ -140,8 +162,13 @@ export const AudioTranscribeModal: React.FC<AudioTranscribeModalProps> = ({
     if (!open) {
       abortRef.current?.abort();
       abortRef.current = null;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
       stopRecordingCleanup();
       setSelectedFile(null);
+      setSelectedFileFromMic(false);
       setResultMarkdown(null);
       setResultMeta(null);
       setError(null);
@@ -151,19 +178,24 @@ export const AudioTranscribeModal: React.FC<AudioTranscribeModalProps> = ({
       setProgressStage('');
       setDragActive(false);
       setRecordingSec(0);
+      setCopied(false);
       return;
     }
 
+    let cancelled = false;
     const freshCfg = loadAiConfig();
     setConfig(freshCfg);
 
     setWorkerAiStatus(getCachedWorkerAiStatus());
     setProvider(null);
-    void fetchWorkerAiStatus().then(setWorkerAiStatus);
+    void fetchWorkerAiStatus().then((status) => {
+      if (!cancelled && mountedRef.current) setWorkerAiStatus(status);
+    });
 
     const onConfigUpdated = () => setConfig(loadAiConfig());
     window.addEventListener(AI_CONFIG_UPDATED_EVENT, onConfigUpdated);
     return () => {
+      cancelled = true;
       window.removeEventListener(AI_CONFIG_UPDATED_EVENT, onConfigUpdated);
     };
   }, [open, initialProvider]);
@@ -180,6 +212,7 @@ export const AudioTranscribeModal: React.FC<AudioTranscribeModalProps> = ({
     if (!open) return;
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
+        ev.preventDefault();
         ev.stopPropagation();
         if (showInterruptConfirm) {
           setShowInterruptConfirm(false);
@@ -190,20 +223,23 @@ export const AudioTranscribeModal: React.FC<AudioTranscribeModalProps> = ({
         }
       }
     };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => document.removeEventListener('keydown', onKeyDown, true);
   }, [open, loading, isRecording, showInterruptConfirm]);
 
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
       stopRecordingCleanup();
     };
   }, []);
 
   if (!open || typeof document === 'undefined') return null;
 
-  const { effective: config } = useAiModels(configuredAi, workerAiStatus, open);
   const provider = providerOverride ?? getAvailableAiProvider(config, initialProvider ?? config.audioProvider, workerAiStatus);
   const providerReady = isAiProviderReady(config, provider, workerAiStatus);
   const activeModelLabel = getActiveAudioModelName(config, provider);
@@ -220,16 +256,23 @@ export const AudioTranscribeModal: React.FC<AudioTranscribeModalProps> = ({
     setResultMarkdown(null);
     setResultMeta(null);
     setSelectedFile(file);
+    setSelectedFileFromMic(false);
   };
 
   const startMicRecording = async () => {
+    if (startingMicRef.current || isRecording || loading) return;
     setError(null);
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       setError('La registrazione dal microfono non è supportata su questo browser/dispositivo.');
       return;
     }
+    startingMicRef.current = true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!openRef.current || !mountedRef.current || !startingMicRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       mediaStreamRef.current = stream;
       recordedChunksRef.current = [];
 
@@ -251,6 +294,7 @@ export const AudioTranscribeModal: React.FC<AudioTranscribeModalProps> = ({
           mediaStreamRef.current.getTracks().forEach((t) => t.stop());
           mediaStreamRef.current = null;
         }
+        if (!openRef.current || !mountedRef.current) return;
         if (chunks.length > 0) {
           const finalMime = recorder.mimeType || mimeType || 'audio/webm';
           const ext = finalMime.includes('mp4')
@@ -265,6 +309,7 @@ export const AudioTranscribeModal: React.FC<AudioTranscribeModalProps> = ({
             type: finalMime,
           });
           setSelectedFile(recordedFile);
+          setSelectedFileFromMic(true);
           setResultMarkdown(null);
           setResultMeta(null);
         }
@@ -272,22 +317,29 @@ export const AudioTranscribeModal: React.FC<AudioTranscribeModalProps> = ({
 
       mediaRecorderRef.current = recorder;
       setSelectedFile(null);
+      setSelectedFileFromMic(false);
       setResultMarkdown(null);
       setResultMeta(null);
       setRecordingSec(0);
       setIsRecording(true);
       recorder.start(250);
+      if (recordTimerRef.current !== null) {
+        window.clearInterval(recordTimerRef.current);
+      }
       recordTimerRef.current = window.setInterval(() => {
         setRecordingSec((s) => s + 1);
       }, 1000);
     } catch (err) {
       stopRecordingCleanup();
+      if (!openRef.current || !mountedRef.current) return;
       const msg = err instanceof Error ? err.message : String(err);
       setError(
         /denied|permission|notallowed/i.test(msg)
           ? 'Permesso microfono negato. Consenti l’accesso al microfono dal browser per registrare.'
           : `Impossibile avviare il microfono: ${msg}`
       );
+    } finally {
+      startingMicRef.current = false;
     }
   };
 
@@ -305,6 +357,8 @@ export const AudioTranscribeModal: React.FC<AudioTranscribeModalProps> = ({
   const handleRunTranscribe = async () => {
     if (!selectedFile || !providerReady || loading) return;
     setError(null);
+    setResultMarkdown(null);
+    setResultMeta(null);
     setLoading(true);
     setProgressPct(4);
     setProgressStage('Avvio elaborazione...');
@@ -324,6 +378,7 @@ export const AudioTranscribeModal: React.FC<AudioTranscribeModalProps> = ({
           setProgressStage(label);
         },
       });
+      if (!mountedRef.current || !openRef.current) return;
       setResultMarkdown(res.markdown);
       setResultMeta({
         durationSec: res.durationSec,
@@ -332,6 +387,7 @@ export const AudioTranscribeModal: React.FC<AudioTranscribeModalProps> = ({
         modelUsed: res.modelUsed,
       });
     } catch (err) {
+      if (!mountedRef.current || !openRef.current) return;
       if (err instanceof DOMException && err.name === 'AbortError') {
         setError('Trascrizione annullata.');
       } else {
@@ -339,7 +395,7 @@ export const AudioTranscribeModal: React.FC<AudioTranscribeModalProps> = ({
       }
     } finally {
       abortRef.current = null;
-      setLoading(false);
+      if (mountedRef.current) setLoading(false);
     }
   };
 
@@ -365,7 +421,11 @@ export const AudioTranscribeModal: React.FC<AudioTranscribeModalProps> = ({
     try {
       await navigator.clipboard.writeText(resultMarkdown);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        if (mountedRef.current) setCopied(false);
+      }, 1800);
     } catch {
       setError('Impossibile copiare negli appunti.');
     }
@@ -558,7 +618,7 @@ export const AudioTranscribeModal: React.FC<AudioTranscribeModalProps> = ({
                 <button
                   type="button"
                   className="pill-btn"
-                  onClick={onClose}
+                  onClick={requestClose}
                 >
                   Chiudi
                 </button>
@@ -699,7 +759,7 @@ export const AudioTranscribeModal: React.FC<AudioTranscribeModalProps> = ({
                     </>
                   ) : (
                     <>
-                      {selectedFile ? (
+                      {selectedFile && selectedFileFromMic ? (
                         <div className="transcribe-selected-file" style={{ width: '100%' }}>
                           <span className="transcribe-selected-icon">
                             <Mic size={17} />

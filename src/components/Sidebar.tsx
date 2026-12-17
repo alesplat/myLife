@@ -131,7 +131,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
         !colorMenuRef.current.contains(target) &&
         !(
           target instanceof Element &&
-          target.closest(`[data-section-menu-trigger="${colorMenuSectionId}"]`)
+          target.closest(
+            `[data-section-menu-trigger="${
+              typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+                ? CSS.escape(colorMenuSectionId)
+                : colorMenuSectionId.replace(/["\\]/g, '\\$&')
+            }"]`
+          )
         )
       ) {
         setColorMenuSectionId(null);
@@ -141,7 +147,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
       }
     };
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
         setShowEnvMenu(false);
         setRenamingEnvId(null);
         setCreatingEnv(false);
@@ -258,7 +266,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               e.preventDefault();
                               commitEnvRename();
                             } else if (e.key === 'Escape') {
+                              e.preventDefault();
                               e.stopPropagation();
+                              e.nativeEvent.stopImmediatePropagation();
                               setRenamingEnvId(null);
                             }
                           }}
@@ -329,7 +339,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           e.preventDefault();
                           commitNewEnv();
                         } else if (e.key === 'Escape') {
+                          e.preventDefault();
                           e.stopPropagation();
+                          e.nativeEvent.stopImmediatePropagation();
                           setCreatingEnv(false);
                           setNewEnvDraft('');
                         }
@@ -496,7 +508,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     : { id: section.id, position }
                 );
               }}
-              onDragLeave={() => {
+              onDragLeave={(e) => {
+                if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
                 setDropTarget((prev) => (prev?.id === section.id ? null : prev));
                 setNoteDropSectionId((prev) => (prev === section.id ? null : prev));
               }}
@@ -539,7 +552,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
               role="button"
               tabIndex={0}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') onSelectSection(section.id);
+                if (e.target !== e.currentTarget) return;
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onSelectSection(section.id);
+                }
               }}
             >
               {isPinned ? (
@@ -578,6 +595,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       setRenamingSectionId(null);
                     } else if (e.key === 'Escape') {
                       e.preventDefault();
+                      e.nativeEvent.stopImmediatePropagation();
                       setRenamingSectionId(null);
                     }
                   }}
@@ -788,7 +806,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           role="button"
           tabIndex={0}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') onSelectTrash();
+            if (e.target !== e.currentTarget) return;
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onSelectTrash();
+            }
           }}
           style={{ marginBottom: 4 }}
         >
@@ -807,7 +829,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           role="button"
           tabIndex={0}
           onKeyDown={(e) => {
+            if (e.target !== e.currentTarget) return;
             if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
               onOpenSettings('preferences');
               onCloseMobile?.();
             }

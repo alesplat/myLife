@@ -60,7 +60,7 @@ const defaults = getDefaultAiPreferences();
 
 function chooseModel(value: string, preferred: string, models: AiModelOption[]): string {
   if (models.some((model) => model.value === value)) return value;
-  return models.find((model) => model.value === preferred)?.value ?? models[0].value;
+  return models.find((model) => model.value === preferred)?.value ?? models[0]?.value ?? value;
 }
 
 export function useAiModels(config: AiConfig, worker: WorkerAiStatus, enabled: boolean) {

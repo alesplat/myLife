@@ -135,39 +135,100 @@ declare global {
   }
 }
 
+function safeExpiresAt(rawExpiresIn: unknown): number {
+  const numeric = Number(rawExpiresIn);
+  const secs = Number.isFinite(numeric) && numeric > 0 ? numeric : 3600;
+  return Date.now() + Math.max(60, secs - 60) * 1000;
+}
+
+function safeSetLocalStorage(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // ignore quota / restricted storage errors
+  }
+}
+
+interface GoogleRefreshOutcome {
+  ok: true;
+  token: WebToken;
+}
+interface GoogleRefreshFailure {
+  ok: false;
+  workerError: unknown;
+  interactionRequired: boolean;
+}
+type GoogleRefreshFlightResult = GoogleRefreshOutcome | GoogleRefreshFailure;
+
 let gisScriptPromise: Promise<void> | null = null;
-let googleRefreshInFlight: Promise<WebToken> | null = null;
+let googleRefreshInFlight: Promise<GoogleRefreshFlightResult> | null = null;
 let msRefreshInFlight: Promise<WebToken | null> | null = null;
 
-function loadGisScript(): Promise<void> {
+function loadGisScript(timeoutMs = 8000): Promise<void> {
   if (typeof window === 'undefined') return Promise.reject(new Error('No window'));
   if (window.google?.accounts?.oauth2) return Promise.resolve();
   if (gisScriptPromise) return gisScriptPromise;
 
   gisScriptPromise = new Promise<void>((resolve, reject) => {
+    let settled = false;
+    let scriptEl: HTMLScriptElement | null = null;
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      gisScriptPromise = null;
+      if (scriptEl && !window.google?.accounts?.oauth2) {
+        scriptEl.dataset.gisState = 'error';
+        scriptEl.remove();
+      }
+      reject(new Error('Timeout caricamento Google Identity Services'));
+    }, timeoutMs);
+
+    const finishOk = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      if (scriptEl) scriptEl.dataset.gisState = 'loaded';
+      resolve();
+    };
+
+    const finishErr = (msg: string) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      gisScriptPromise = null;
+      if (scriptEl) {
+        scriptEl.dataset.gisState = 'error';
+        scriptEl.remove();
+      }
+      reject(new Error(msg));
+    };
+
     const existing = document.querySelector<HTMLScriptElement>(
       'script[src="https://accounts.google.com/gsi/client"]'
     );
     if (existing) {
       if (window.google?.accounts?.oauth2) {
-        resolve();
+        finishOk();
         return;
       }
-      existing.addEventListener('load', () => resolve(), { once: true });
-      existing.addEventListener('error', () => reject(new Error('GIS script failed')), {
-        once: true,
-      });
-      return;
+      if (existing.dataset.gisState === 'loading') {
+        scriptEl = existing;
+        existing.addEventListener('load', () => finishOk(), { once: true });
+        existing.addEventListener('error', () => finishErr('GIS script failed'), { once: true });
+        return;
+      }
+      // Remove stale/failed script tag so a fresh load attempt can fire load/error events
+      existing.remove();
     }
+
     const script = document.createElement('script');
+    scriptEl = script;
     script.src = 'https://accounts.google.com/gsi/client';
     script.async = true;
     script.defer = true;
-    script.onload = () => resolve();
-    script.onerror = () => {
-      gisScriptPromise = null;
-      reject(new Error('Impossibile caricare Google Identity Services'));
-    };
+    script.dataset.gisState = 'loading';
+    script.onload = () => finishOk();
+    script.onerror = () => finishErr('Impossibile caricare Google Identity Services');
     document.head.appendChild(script);
   });
 
@@ -196,12 +257,13 @@ export function handleOAuthPopupCallbackIfPresent(): boolean {
   const queryParams = new URLSearchParams(window.location.search);
 
   if (hashParams.has('access_token') || hashParams.has('error')) {
+    const rawExp = Number(hashParams.get('expires_in') || '3600');
     window.opener.postMessage(
       {
         type: 'GIORNO_OAUTH_CALLBACK',
         provider: 'google',
         accessToken: hashParams.get('access_token'),
-        expiresIn: Number(hashParams.get('expires_in') || '3600'),
+        expiresIn: Number.isFinite(rawExp) && rawExp > 0 ? rawExp : 3600,
         state: hashParams.get('state'),
         error: hashParams.get('error'),
       },
@@ -285,18 +347,25 @@ export function getStoredWebSession(provider: 'google' | 'microsoft'): WebToken 
 export function getStoredWebToken(provider: 'google' | 'microsoft'): WebToken | null {
   const parsed = getStoredWebSession(provider);
   if (!parsed) return null;
-  if (Date.now() >= parsed.expiresAt) return null;
+  if (!Number.isFinite(parsed.expiresAt) || Date.now() >= parsed.expiresAt) return null;
   return parsed;
 }
 
 export function isGoogleTokenNearExpiry(bufferMs = 20 * 60 * 1000): boolean {
   const session = getStoredWebSession('google');
   if (!session) return false;
-  return Date.now() >= session.expiresAt - bufferMs;
+  return !Number.isFinite(session.expiresAt) || Date.now() >= session.expiresAt - bufferMs;
+}
+
+export function clearGoogleCalendarMetaCache(): void {
+  googleCalendarMetaCache.clear();
 }
 
 export function clearStoredWebToken(provider: 'google' | 'microsoft'): void {
   localStorage.removeItem(provider === 'google' ? LS_GOOGLE_TOKEN : LS_MS_TOKEN);
+  if (provider === 'google') {
+    googleCalendarMetaCache.clear();
+  }
 }
 
 function normalizeWorkerUrl(url: string | undefined): string {
@@ -434,10 +503,10 @@ async function refreshGoogleTokenViaWorker(
     const nextToken: WebToken = {
       ...session,
       accessToken: data.access_token,
-      expiresAt: Date.now() + Math.max(60, Number(data.expires_in || 3600) - 60) * 1000,
+      expiresAt: safeExpiresAt(data.expires_in),
       encryptedSession: data.encrypted_session ?? session.encryptedSession ?? null,
     };
-    localStorage.setItem(LS_GOOGLE_TOKEN, JSON.stringify(nextToken));
+    safeSetLocalStorage(LS_GOOGLE_TOKEN, JSON.stringify(nextToken));
     return nextToken;
   } finally {
     window.clearTimeout(timer);
@@ -461,7 +530,7 @@ async function refreshGoogleTokenViaGis(
   if (!trimmedClientId) return { ok: false, interactionRequired: false };
 
   try {
-    await loadGisScript();
+    await loadGisScript(timeoutMs);
   } catch {
     return { ok: false, interactionRequired: false };
   }
@@ -526,9 +595,9 @@ async function refreshGoogleTokenViaGis(
   const nextToken: WebToken = {
     ...session,
     accessToken: refreshed.accessToken,
-    expiresAt: Date.now() + Math.max(60, refreshed.expiresIn - 60) * 1000,
+    expiresAt: safeExpiresAt(refreshed.expiresIn),
   };
-  localStorage.setItem(LS_GOOGLE_TOKEN, JSON.stringify(nextToken));
+  safeSetLocalStorage(LS_GOOGLE_TOKEN, JSON.stringify(nextToken));
   return { ok: true, token: nextToken };
 }
 
@@ -547,53 +616,55 @@ async function getGoogleDriveToken(
 ): Promise<WebToken> {
   const session = getStoredWebSession('google');
   if (!session) throw createAuthExpiredError('Sessione Google mancante. Riconnetti Google Drive.');
-  if (!forceRefresh && Date.now() < session.expiresAt - 15 * 60 * 1000) return session;
+  const sessionStillValid = Number.isFinite(session.expiresAt) && Date.now() < session.expiresAt;
+  if (!forceRefresh && Number.isFinite(session.expiresAt) && Date.now() < session.expiresAt - 15 * 60 * 1000) {
+    return session;
+  }
 
   const normalizedWorker = normalizeWorkerUrl(workerUrl);
   if (!clientId.trim() && !normalizedWorker) {
-    if (!forceRefresh && Date.now() < session.expiresAt) return session;
+    if (!forceRefresh && sessionStillValid) return session;
     throw createAuthExpiredError('Sessione Google non rinnovabile. Riconnetti Google Drive.');
   }
 
   if (!googleRefreshInFlight) {
-    googleRefreshInFlight = (async () => {
+    googleRefreshInFlight = (async (): Promise<GoogleRefreshFlightResult> => {
       let workerError: unknown = null;
 
       if (normalizedWorker && session.encryptedSession && shouldTryWorker(normalizedWorker)) {
         try {
-          return await refreshGoogleTokenViaWorker(normalizedWorker, session);
+          const token = await refreshGoogleTokenViaWorker(normalizedWorker, session);
+          return { ok: true, token };
         } catch (err) {
           workerError = err;
         }
       }
 
+      let interactionRequired = false;
       if (clientId.trim()) {
         const gisResult = await refreshGoogleTokenViaGis(clientId, session, 9000);
-        if (gisResult.ok) return gisResult.token;
-        if (
-          gisResult.interactionRequired &&
-          (forceRefresh || Date.now() >= session.expiresAt)
-        ) {
-          throw createAuthExpiredError('Sessione Google scaduta. Riconnetti Google Drive.');
-        }
+        if (gisResult.ok) return { ok: true, token: gisResult.token };
+        interactionRequired = gisResult.interactionRequired;
       }
 
-      if (workerError) throw workerError;
-      if (forceRefresh || Date.now() >= session.expiresAt) {
-        throw createAuthExpiredError('Sessione Google scaduta. Riconnetti Google Drive.');
-      }
-      throw temporaryDriveError();
+      return { ok: false, workerError, interactionRequired };
     })().finally(() => {
       googleRefreshInFlight = null;
     });
   }
 
-  try {
-    return await googleRefreshInFlight;
-  } catch (error) {
-    if (!forceRefresh && Date.now() < session.expiresAt) return session;
-    throw error;
+  const outcome = await googleRefreshInFlight;
+  if (outcome.ok) return outcome.token;
+
+  if (!forceRefresh && sessionStillValid) return session;
+  if (outcome.interactionRequired) {
+    throw createAuthExpiredError('Sessione Google scaduta. Riconnetti Google Drive.');
   }
+  if (outcome.workerError) throw outcome.workerError;
+  if (forceRefresh || !sessionStillValid) {
+    throw createAuthExpiredError('Sessione Google scaduta. Riconnetti Google Drive.');
+  }
+  throw temporaryDriveError();
 }
 
 // Calendar and proactive refresh callers can continue without a token after a failed renewal.
@@ -666,9 +737,9 @@ export async function ensureFreshMicrosoftToken(
         ...session,
         accessToken: parsed.access_token,
         refreshToken: parsed.refresh_token || session.refreshToken,
-        expiresAt: Date.now() + Math.max(60, (parsed.expires_in || 3600) - 60) * 1000,
+        expiresAt: safeExpiresAt(parsed.expires_in),
       };
-      localStorage.setItem(LS_MS_TOKEN, JSON.stringify(nextToken));
+      safeSetLocalStorage(LS_MS_TOKEN, JSON.stringify(nextToken));
       return nextToken;
     } catch {
       return Date.now() < session.expiresAt ? session : null;
@@ -699,46 +770,58 @@ export async function webLoginGoogle(
   const popup = openCenteredPopup('about:blank', 'Accedi con Google — myLife');
 
   let useAuthCode = false;
-  try {
-    useAuthCode = workerBase ? await isWorkerHealthy(workerBase, 1500) : false;
-  } catch {
-    useAuthCode = false;
-  }
-
-  if (popup.closed) {
-    throw new Error('Finestra di accesso Google chiusa prima del completamento.');
-  }
-
-  const state = useAuthCode ? `g_${randomBase64Url(16)}` : randomBase64Url(16);
-  const redirectUri = getWebRedirectUri();
-
+  let state = '';
+  let redirectUri = '';
   let codeVerifier = '';
-  const params = new URLSearchParams({
-    client_id: clientId.trim(),
-    redirect_uri: redirectUri,
-    response_type: useAuthCode ? 'code' : 'token',
-    scope: GOOGLE_SCOPES,
-    state,
-  });
 
-  if (useAuthCode) {
-    codeVerifier = randomBase64Url(48);
-    const codeChallenge = await sha256Base64Url(codeVerifier);
-    params.set('access_type', 'offline');
-    params.set('code_challenge', codeChallenge);
-    params.set('code_challenge_method', 'S256');
-    params.set('prompt', forceSelect || !hint ? 'consent select_account' : 'consent');
-  } else if (opts?.requestConsent) {
-    params.set('prompt', 'consent');
-  } else if (forceSelect || !hint) {
-    params.set('prompt', 'select_account');
+  try {
+    try {
+      useAuthCode = workerBase ? await isWorkerHealthy(workerBase, 1500) : false;
+    } catch {
+      useAuthCode = false;
+    }
+
+    if (popup.closed) {
+      throw new Error('Finestra di accesso Google chiusa prima del completamento.');
+    }
+
+    state = useAuthCode ? `g_${randomBase64Url(16)}` : randomBase64Url(16);
+    redirectUri = getWebRedirectUri();
+
+    const params = new URLSearchParams({
+      client_id: clientId.trim(),
+      redirect_uri: redirectUri,
+      response_type: useAuthCode ? 'code' : 'token',
+      scope: GOOGLE_SCOPES,
+      state,
+    });
+
+    if (useAuthCode) {
+      codeVerifier = randomBase64Url(48);
+      const codeChallenge = await sha256Base64Url(codeVerifier);
+      params.set('access_type', 'offline');
+      params.set('code_challenge', codeChallenge);
+      params.set('code_challenge_method', 'S256');
+      params.set('prompt', forceSelect || !hint ? 'consent select_account' : 'consent');
+    } else if (opts?.requestConsent) {
+      params.set('prompt', 'consent');
+    } else if (forceSelect || !hint) {
+      params.set('prompt', 'select_account');
+    }
+
+    if (hint && !forceSelect) {
+      params.set('login_hint', hint);
+    }
+
+    popup.location.href = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+  } catch (err) {
+    try {
+      if (!popup.closed) popup.close();
+    } catch {
+      // ignore
+    }
+    throw err;
   }
-
-  if (hint) {
-    params.set('login_hint', hint);
-  }
-
-  popup.location.href = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
 
   const callbackData = await new Promise<{
     accessToken?: string;
@@ -823,8 +906,11 @@ export async function webLoginGoogle(
     }
 
     if (exchangeFailed) {
-      // The user just authenticated with Google in the popup: try silent GIS fallback
-      // so login still succeeds even if the worker was blocked mid-flow.
+      // Only fall back to silent GIS when re-authenticating the same known account;
+      // when forceSelect is true, the user may have picked a different account in the popup.
+      if (forceSelect) {
+        throw new Error(exchangeErrorMsg);
+      }
       const fallbackSession: WebToken = existingSession || {
         accessToken: '',
         encryptedSession,
@@ -854,15 +940,16 @@ export async function webLoginGoogle(
     // non-fatal
   }
 
+  const sameAccount = !profile.email || !existingSession?.email || profile.email === existingSession.email;
   const token: WebToken = {
     accessToken,
-    encryptedSession,
-    expiresAt: Date.now() + Math.max(60, expiresIn - 60) * 1000,
-    email: profile.email || hint || null,
-    name: profile.name || existingSession?.name || null,
-    avatarUrl: profile.picture || existingSession?.avatarUrl || null,
+    encryptedSession: sameAccount ? encryptedSession : (useAuthCode ? encryptedSession : null),
+    expiresAt: safeExpiresAt(expiresIn),
+    email: profile.email || (!forceSelect ? hint : null) || null,
+    name: profile.name || (sameAccount ? existingSession?.name : null) || null,
+    avatarUrl: profile.picture || (sameAccount ? existingSession?.avatarUrl : null) || null,
   };
-  localStorage.setItem(LS_GOOGLE_TOKEN, JSON.stringify(token));
+  safeSetLocalStorage(LS_GOOGLE_TOKEN, JSON.stringify(token));
   return token;
 }
 
@@ -880,12 +967,12 @@ export async function webReconnectGoogleInteractive(
   const workerBase = normalizeWorkerUrl(workerUrl);
 
   if (workerBase && session?.encryptedSession && shouldTryWorker(workerBase)) {
-    const renewed = await refreshGoogleTokenViaWorker(workerBase, session, 2500).catch(() => null);
+    const renewed = await refreshGoogleTokenViaWorker(workerBase, session, 1800).catch(() => null);
     if (renewed) return renewed;
   }
 
   if (clientId.trim() && session) {
-    const gisResult = await refreshGoogleTokenViaGis(clientId, session, 12000);
+    const gisResult = await refreshGoogleTokenViaGis(clientId, session, 2800);
     if (gisResult.ok) return gisResult.token;
   }
 
@@ -982,12 +1069,12 @@ export async function webLoginMicrosoft(clientId: string): Promise<WebToken> {
   const token: WebToken = {
     accessToken: parsed.access_token,
     refreshToken: parsed.refresh_token || null,
-    expiresAt: Date.now() + ((parsed.expires_in || 3600) - 60) * 1000,
+    expiresAt: safeExpiresAt(parsed.expires_in),
     email: profile.mail || profile.userPrincipalName || null,
     name: profile.displayName || null,
     avatarUrl: null,
   };
-  localStorage.setItem(LS_MS_TOKEN, JSON.stringify(token));
+  safeSetLocalStorage(LS_MS_TOKEN, JSON.stringify(token));
   return token;
 }
 
@@ -1140,6 +1227,7 @@ export async function webSyncGoogleDrive(
   let remoteMaxSyncedAt = '';
   let resetAt = '';
   let hasNewConflicts = false;
+  let validRemoteSnapshots = 0;
   const remotePurgedSecSet = new Set<string>();
   const remotePurgedNoteSet = new Set<string>();
 
@@ -1151,7 +1239,7 @@ export async function webSyncGoogleDrive(
     // Older builds created empty placeholders before uploading. All other invalid snapshots
     // are treated as errors to avoid quietly replacing potentially recoverable data.
     if (!remoteText.trim() && !archives.length) continue;
-    const remote = JSON.parse(remoteText) as {
+    let remote: {
       syncedAt?: string;
       resetAt?: string;
       sections?: Section[];
@@ -1161,9 +1249,15 @@ export async function webSyncGoogleDrive(
       purgedNoteIds?: string[];
       uiSettings?: UiSettings;
     };
-    if (!Array.isArray(remote.sections) || !Array.isArray(remote.notes)) {
+    try {
+      remote = JSON.parse(remoteText);
+    } catch {
       throw new Error('L’archivio Google Drive non è leggibile. Nessuna nota è stata sostituita.');
     }
+    if (!remote || !Array.isArray(remote.sections) || !Array.isArray(remote.notes)) {
+      throw new Error('L’archivio Google Drive non è leggibile. Nessuna nota è stata sostituita.');
+    }
+    validRemoteSnapshots += 1;
     if (archives.length && (remote.resetAt ?? '') < resetAt) continue;
     if (archives.length && (remote.resetAt ?? '') > resetAt) {
       resetAt = remote.resetAt!;
@@ -1213,7 +1307,24 @@ export async function webSyncGoogleDrive(
 
   // 3. Read fresh local state & determine strictly dirty local items vs authoritative online state
   const freshBeforeUpload = getFreshLocal();
-  const isFirstCloudInit = files.length === 0;
+  const isFirstCloudInit = validRemoteSnapshots === 0;
+  const allKnownSectionEnv = new Map<string, string | undefined>();
+  for (const s of remoteSections) allKnownSectionEnv.set(s.id, s.environmentId);
+  for (const s of freshBeforeUpload.sections) {
+    if (!allKnownSectionEnv.has(s.id) || s.environmentId) {
+      allKnownSectionEnv.set(s.id, s.environmentId);
+    }
+  }
+
+  const ensureSafeConflictSection = (conflict: Note, purgedSecs: Set<string>): Note => {
+    if (!purgedSecs.has(conflict.sectionId)) return conflict;
+    const envId = conflict.environmentId || allKnownSectionEnv.get(conflict.sectionId);
+    return {
+      ...conflict,
+      sectionId: 'giornata',
+      ...(envId ? { environmentId: envId } : {}),
+    };
+  };
 
   let purgedSecSetBefore: Set<string>;
   let purgedNoteSetBefore: Set<string>;
@@ -1240,7 +1351,10 @@ export async function webSyncGoogleDrive(
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
     mergedUiSettings = freshBeforeUpload.uiSettings;
     needsUpload = true;
-  } else if (mode === 'force-pull' && files.length > 0) {
+  } else if (mode === 'force-pull') {
+    if (validRemoteSnapshots === 0) {
+      throw new Error('Nessuna copia valida trovata su Google Drive.');
+    }
     purgedSecSetBefore = new Set<string>(remotePurgedSecSet);
     purgedNoteSetBefore = new Set<string>(remotePurgedNoteSet);
     mergedForUploadSections = remoteSections
@@ -1303,7 +1417,8 @@ export async function webSyncGoogleDrive(
       if (purgedNoteSetBefore.has(note.id) || purgedSecSetBefore.has(note.sectionId)) {
         // Preserve edits from a device that was offline when a different device
         // permanently removed the note or its section.
-        return dirty && !note.deleted ? [recoverNoteAfterRemotePurge(note)] : [];
+        const envId = note.environmentId || allKnownSectionEnv.get(note.sectionId);
+        return dirty && !note.deleted ? [recoverNoteAfterRemotePurge(note, envId)] : [];
       }
       return [note];
     });
@@ -1314,11 +1429,7 @@ export async function webSyncGoogleDrive(
     }
     for (const ls of dirtyLocalSections) {
       const existingRemote = secById.get(ls.id);
-      if (
-        !existingRemote ||
-        ls.updatedAt >= existingRemote.updatedAt ||
-        freshBeforeUpload.hasSyncedBefore
-      ) {
+      if (!existingRemote || ls.updatedAt >= existingRemote.updatedAt) {
         secById.set(ls.id, ls);
       }
     }
@@ -1330,7 +1441,9 @@ export async function webSyncGoogleDrive(
 
     const noteById = new Map<string, Note>();
     for (const rn of remoteNotes) {
-      if (!purgedNoteSetBefore.has(rn.id) && !purgedSecSetBefore.has(rn.sectionId)) {
+      if (rn.id.startsWith('conflict:') && purgedSecSetBefore.has(rn.sectionId)) {
+        noteById.set(rn.id, ensureSafeConflictSection(rn, purgedSecSetBefore));
+      } else if (!purgedNoteSetBefore.has(rn.id) && !purgedSecSetBefore.has(rn.sectionId)) {
         noteById.set(rn.id, rn);
       }
     }
@@ -1338,7 +1451,13 @@ export async function webSyncGoogleDrive(
     for (const ln of localNotesToMerge) {
       const existingRemote = noteById.get(ln.id);
       const priority = existingRemote ? compareCalendarCancellation(existingRemote, ln) : 0;
-      if (existingRemote && priority === 0 && dirtyNoteSet.has(ln.id) && existingRemote.updatedAt !== ln.updatedAt) {
+      const differsFromRemote =
+        existingRemote &&
+        (existingRemote.updatedAt !== ln.updatedAt ||
+          existingRemote.title !== ln.title ||
+          existingRemote.contentHtml !== ln.contentHtml ||
+          Boolean(existingRemote.deleted) !== Boolean(ln.deleted));
+      if (existingRemote && priority === 0 && dirtyNoteSet.has(ln.id) && differsFromRemote) {
         const prior = freshBeforeUpload.syncedNotes[ln.id];
         const remoteBase = remoteBases.get(ln.id) ?? recordNoteBase(existingRemote);
         if (versioned || prior) {
@@ -1346,15 +1465,16 @@ export async function webSyncGoogleDrive(
           noteById.set(ln.id, merged.note);
           uploadedBases.set(ln.id, merged.base);
           if (merged.other && !noteById.has(merged.other.id)) {
-            noteById.set(merged.other.id, merged.other);
-            uploadedBases.set(merged.other.id, recordNoteBase(merged.other));
+            const safeConflict = ensureSafeConflictSection(merged.other, purgedSecSetBefore);
+            noteById.set(safeConflict.id, safeConflict);
+            uploadedBases.set(safeConflict.id, recordNoteBase(safeConflict));
           }
           continue;
         }
       }
       if (ln.calendarCancelledAt && (!existingRemote || priority > 0)) calendarStateChanged = true;
       if (!existingRemote || priority > 0 || (priority === 0 && dirtyNoteSet.has(ln.id) && (
-        ln.updatedAt >= existingRemote.updatedAt || freshBeforeUpload.hasSyncedBefore
+        ln.updatedAt >= existingRemote.updatedAt
       ))) {
         noteById.set(ln.id, ln);
       }
@@ -1378,6 +1498,7 @@ export async function webSyncGoogleDrive(
 
     needsUpload =
       !fileId ||
+      isFirstCloudInit ||
       (versioned && (!archives.length || hasNewConflicts)) ||
       duplicateFileIds.length > 0 ||
       dirtySecSet.size > 0 ||
@@ -1468,11 +1589,13 @@ export async function webSyncGoogleDrive(
 
       // Clean up any historical duplicate sync files in appDataFolder
       if (duplicateFileIds.length > 0) {
-        for (const dupId of duplicateFileIds) {
-          request(`https://www.googleapis.com/drive/v3/files/${dupId}`, 'Pulizia duplicati su Google Drive', {
-            method: 'DELETE',
-          }).catch(() => {});
-        }
+        await Promise.allSettled(
+          duplicateFileIds.map((dupId) =>
+            request(`https://www.googleapis.com/drive/v3/files/${dupId}`, 'Pulizia duplicati su Google Drive', {
+              method: 'DELETE',
+            }).catch(() => {})
+          )
+        );
       }
     }
   }
@@ -1561,7 +1684,12 @@ export async function webListNoteHistory(noteId: string, clientId: string, worke
     const response = await request(`https://www.googleapis.com/drive/v3/files/${file.id}?alt=media`, 'Cronologia nota');
     const text = await response.text();
     if (!text.trim()) continue;
-    const snapshot = JSON.parse(text) as { notes?: Note[] };
+    let snapshot: { notes?: Note[] };
+    try {
+      snapshot = JSON.parse(text) as { notes?: Note[] };
+    } catch {
+      continue;
+    }
     for (const note of snapshot.notes ?? []) {
       if (noteId && note.id !== noteId) continue;
       const key = `${note.id}:${note.updatedAt}`;
@@ -1740,10 +1868,27 @@ function dedupePeople(list: string[]): string[] {
   return out;
 }
 
+function shiftIsoDate(iso: string, deltaDays: number): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!m) return iso;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + deltaDays));
+  return d.toISOString().slice(0, 10);
+}
+
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export async function webCheckCalendarCancellations(
   lookups: CalendarEventLookup[], googleClientId: string, microsoftClientId: string, workerUrl: string
 ): Promise<string[]> {
-  const [google, teams] = await Promise.all([
+  let [google, teams] = await Promise.all([
     lookups.some((lookup) => lookup.provider === 'google')
       ? ensureFreshGoogleToken(googleClientId, false, workerUrl) : null,
     lookups.some((lookup) => lookup.provider === 'teams')
@@ -1761,11 +1906,23 @@ export async function webCheckCalendarCancellations(
         ? `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(lookup.calendarId || 'primary')}/events/${eventId}`
         : `https://graph.microsoft.com/v1.0/me/events/${eventId}?$select=isCancelled`;
       try {
-        const response = await fetch(url, {
+        let response = await fetchWithTimeout(url, {
           headers: { Authorization: `Bearer ${token.accessToken}` },
           cache: 'no-store',
-          signal: AbortSignal.timeout(10000),
-        });
+        }, 10000);
+        if (response.status === 401) {
+          const renewed = isGoogle
+            ? (googleClientId || workerUrl ? await ensureFreshGoogleToken(googleClientId, true, workerUrl) : null)
+            : (microsoftClientId ? await ensureFreshMicrosoftToken(microsoftClientId, true) : null);
+          if (renewed) {
+            if (isGoogle) google = renewed;
+            else teams = renewed;
+            response = await fetchWithTimeout(url, {
+              headers: { Authorization: `Bearer ${renewed.accessToken}` },
+              cache: 'no-store',
+            }, 10000);
+          }
+        }
         if (response.status === 404 || response.status === 410) {
           confirmed.push(lookup.id);
         } else if (response.ok) {
@@ -1799,6 +1956,10 @@ export async function webFetchCalendarEventsWithMeta(
   const all: CalendarEvent[] = [];
   const succeededGoogleCalendarIds: string[] = [];
   let succeededTeams = false;
+  const localTimeZone =
+    Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Rome';
+  const queryStartIso = shiftIsoDate(startIso, -1);
+  const queryEndIso = shiftIsoDate(endIso, 1);
 
   let gTok = await ensureFreshGoogleToken(googleClientId, false, workerUrl);
   const calendarsToFetch: SelectedGoogleCalendar[] = Array.isArray(selectedGoogleCalendars)
@@ -1806,13 +1967,10 @@ export async function webFetchCalendarEventsWithMeta(
     : [{ id: 'primary', provider: 'google' }];
 
   if (gTok && calendarsToFetch.length > 0) {
-    const localTimeZone =
-      Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Rome';
-
     try {
       const baseParams = new URLSearchParams({
-        timeMin: `${startIso}T00:00:00Z`,
-        timeMax: `${endIso}T23:59:59Z`,
+        timeMin: `${queryStartIso}T00:00:00Z`,
+        timeMax: `${queryEndIso}T23:59:59Z`,
         singleEvents: 'true',
         orderBy: 'startTime',
         maxResults: '2500',
@@ -1871,7 +2029,7 @@ export async function webFetchCalendarEventsWithMeta(
               const startRaw: string = item.start?.dateTime || item.start?.date || '';
               const endRaw: string = item.end?.dateTime || item.end?.date || '';
               const startParsed = formatGcalDateTimeLocal(startRaw);
-              if (!startParsed.dateIso) continue;
+              if (!startParsed.dateIso || startParsed.dateIso < startIso || startParsed.dateIso > endIso) continue;
               const endParsed = formatGcalDateTimeLocal(endRaw);
               const isAllDay = startRaw.length === 10;
               const eventId =
@@ -1932,26 +2090,40 @@ export async function webFetchCalendarEventsWithMeta(
     }
   }
 
-  const mTok = await ensureFreshMicrosoftToken(microsoftClientId, false);
+  let mTok = await ensureFreshMicrosoftToken(microsoftClientId, false);
   if (mTok) {
     try {
       const params = new URLSearchParams({
-        startDateTime: `${startIso}T00:00:00Z`,
-        endDateTime: `${endIso}T23:59:59Z`,
+        startDateTime: `${queryStartIso}T00:00:00Z`,
+        endDateTime: `${queryEndIso}T23:59:59Z`,
         $top: '250',
         $orderby: 'start/dateTime',
       });
       let nextUrl: string | undefined = `https://graph.microsoft.com/v1.0/me/calendarView?${params.toString()}`;
       let msPageCount = 0;
       let msAllPagesOk = true;
+      const safeTz = localTimeZone.replace(/"/g, '');
       while (nextUrl && msPageCount < 20) {
-        const res = await fetch(nextUrl, {
+        let res = await fetch(nextUrl, {
           headers: {
             Authorization: `Bearer ${mTok.accessToken}`,
-            Prefer: 'outlook.timezone="Europe/Rome"',
+            Prefer: `outlook.timezone="${safeTz}"`,
           },
           cache: 'no-store',
         });
+        if (res.status === 401 && microsoftClientId) {
+          const renewed = await ensureFreshMicrosoftToken(microsoftClientId, true);
+          if (renewed) {
+            mTok = renewed;
+            res = await fetch(nextUrl, {
+              headers: {
+                Authorization: `Bearer ${mTok.accessToken}`,
+                Prefer: `outlook.timezone="${safeTz}"`,
+              },
+              cache: 'no-store',
+            });
+          }
+        }
         if (!res.ok) {
           msAllPagesOk = false;
           break;
@@ -1962,7 +2134,8 @@ export async function webFetchCalendarEventsWithMeta(
           const startStr: string = item.start?.dateTime || '';
           const endStr: string = item.end?.dateTime || '';
           const dateIso = startStr.slice(0, 10);
-          if (!dateIso) continue;
+          if (!dateIso || dateIso < startIso || dateIso > endIso) continue;
+          const isAllDay = Boolean(item.isAllDay);
           const msOrganizer: string | null =
             item.organizer?.emailAddress?.name || item.organizer?.emailAddress?.address || null;
           const rawMsAtt: Array<{
@@ -1985,8 +2158,8 @@ export async function webFetchCalendarEventsWithMeta(
             provider: 'teams',
             title: item.subject || '(Senza titolo)',
             dateIso,
-            startTime: startStr.slice(11, 16) || '09:00',
-            endTime: endStr.slice(11, 16) || '10:00',
+            startTime: isAllDay ? 'Tutto il giorno' : (startStr.slice(11, 16) || '09:00'),
+            endTime: isAllDay ? '' : (endStr.slice(11, 16) || '10:00'),
             joinUrl: item.onlineMeeting?.joinUrl || null,
             organizer: msOrganizer,
             attendees: msReq,
@@ -2006,7 +2179,14 @@ export async function webFetchCalendarEventsWithMeta(
     }
   }
 
-  all.sort((a, b) => a.dateIso.localeCompare(b.dateIso) || a.startTime.localeCompare(b.startTime));
+  all.sort((a, b) => {
+    const d = a.dateIso.localeCompare(b.dateIso);
+    if (d !== 0) return d;
+    const aAllDay = a.startTime === 'Tutto il giorno';
+    const bAllDay = b.startTime === 'Tutto il giorno';
+    if (aAllDay !== bAllDay) return aAllDay ? -1 : 1;
+    return a.startTime.localeCompare(b.startTime);
+  });
   return { events: all, succeededGoogleCalendarIds, succeededTeams };
 }
 

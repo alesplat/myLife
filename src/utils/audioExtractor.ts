@@ -167,8 +167,9 @@ export async function extractAudioChunks(
   // If the file is already a small standard audio file (< 12 MB), try decoding first for optimal 16kHz mono WAV,
   // but keep a raw fallback in case a browser doesn't decode a particular audio codec natively.
   const isAudioFile =
-    file.type.startsWith('audio/') ||
-    /\.(mp3|m4a|wav|ogg|opus|flac|aac|webm)$/i.test(file.name);
+    !file.type.startsWith('video/') &&
+    (file.type.startsWith('audio/') ||
+      /\.(mp3|m4a|wav|ogg|opus|flac|aac|webm)$/i.test(file.name));
 
   let arrayBuffer: ArrayBuffer;
   try {
@@ -253,15 +254,15 @@ export async function extractAudioChunks(
   checkAborted();
 
   const totalDurationSec = mono16k.length / TARGET_SAMPLE_RATE;
-  const maxSamplesPerChunk = Math.floor(maxChunkSec * TARGET_SAMPLE_RATE);
-  const overlapSamples = Math.floor(overlapSec * TARGET_SAMPLE_RATE);
+  const maxSamplesPerChunk = Math.max(1, Math.floor(maxChunkSec * TARGET_SAMPLE_RATE));
+  const overlapSamples = Math.max(0, Math.floor(overlapSec * TARGET_SAMPLE_RATE));
 
   const ranges: Array<{ start: number; end: number }> = [];
   if (mono16k.length <= maxSamplesPerChunk) {
     ranges.push({ start: 0, end: mono16k.length });
   } else {
     let cursor = 0;
-    const step = Math.max(TARGET_SAMPLE_RATE * 10, maxSamplesPerChunk - overlapSamples);
+    const step = Math.max(1, maxSamplesPerChunk - overlapSamples);
     while (cursor < mono16k.length) {
       const end = Math.min(mono16k.length, cursor + maxSamplesPerChunk);
       ranges.push({ start: cursor, end });
@@ -339,8 +340,18 @@ export function joinTranscriptChunks(parts: string[]): string {
       }
     }
 
-    const remainder = overlapCount > 0 ? nextWords.slice(overlapCount).join(' ') : next;
-    acc = `${acc}\n\n${remainder}`.trim();
+    let remainder = next;
+    if (overlapCount > 0) {
+      let idx = 0;
+      for (let w = 0; w < overlapCount; w++) {
+        while (idx < next.length && /\s/.test(next[idx])) idx++;
+        while (idx < next.length && !/\s/.test(next[idx])) idx++;
+      }
+      remainder = next.slice(idx).trimStart();
+    }
+    if (remainder) {
+      acc = `${acc}\n\n${remainder}`.trim();
+    }
   }
   return acc;
 }

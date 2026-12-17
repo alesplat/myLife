@@ -54,6 +54,8 @@ const SettingsModelSelect: React.FC<SettingsModelSelectProps> = ({
 }) => {
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const [coords, setCoords] = useState<{
     top: number;
     left: number;
@@ -142,26 +144,29 @@ const SettingsModelSelect: React.FC<SettingsModelSelectProps> = ({
 
   useEffect(() => {
     if (!open) return;
-    const onOutside = (e: MouseEvent) => {
+    const onOutside = (e: MouseEvent | TouchEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
       if (triggerRef.current?.contains(target)) return;
       if (menuRef.current?.contains(target)) return;
-      onClose();
+      onCloseRef.current();
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
     document.addEventListener('mousedown', onOutside);
-    document.addEventListener('keydown', onKey);
+    document.addEventListener('touchstart', onOutside);
+    document.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('mousedown', onOutside);
-      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('touchstart', onOutside);
+      document.removeEventListener('keydown', onKey, true);
     };
-  }, [open, onClose]);
+  }, [open]);
 
   return (
     <div className="m3-dropdown-anchor" style={{ width: '100%' }}>
@@ -246,6 +251,10 @@ export const AiSettingsPanel: React.FC = () => {
     'groqModel' | 'geminiModel' | 'groqAudioModel' | 'geminiAudioModel' | null
   >(null);
   const [draftConfig, setAiConfig] = useState<AiConfig>(() => loadAiConfig());
+  const [debouncedKeys, setDebouncedKeys] = useState(() => ({
+    groqApiKey: draftConfig.groqApiKey,
+    geminiApiKey: draftConfig.geminiApiKey,
+  }));
   const [workerAiStatus, setWorkerAiStatus] = useState<WorkerAiStatus>(() =>
     getCachedWorkerAiStatus()
   );
@@ -254,15 +263,79 @@ export const AiSettingsPanel: React.FC = () => {
   const [aiSaved, setAiSaved] = useState(false);
   const [aiTesting, setAiTesting] = useState(false);
   const [aiTestMsg, setAiTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const mountedRef = useRef(true);
+  const saveTimerRef = useRef<number | null>(null);
+  const testRequestIdRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (
+      debouncedKeys.groqApiKey === draftConfig.groqApiKey &&
+      debouncedKeys.geminiApiKey === draftConfig.geminiApiKey
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedKeys({
+        groqApiKey: draftConfig.groqApiKey,
+        geminiApiKey: draftConfig.geminiApiKey,
+      });
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [
+    draftConfig.groqApiKey,
+    draftConfig.geminiApiKey,
+    debouncedKeys.groqApiKey,
+    debouncedKeys.geminiApiKey,
+  ]);
+
+  const modelsQueryConfig = useMemo(
+    () => ({
+      ...draftConfig,
+      groqApiKey: debouncedKeys.groqApiKey,
+      geminiApiKey: debouncedKeys.geminiApiKey,
+    }),
+    [draftConfig, debouncedKeys]
+  );
+
   const {
-    effective: aiConfig,
-    verifiedConfig,
+    effective: effectiveModelsConfig,
+    verifiedConfig: verifiedModelsConfig,
     groqModels,
     groqAudioModels,
     geminiModels,
     loadingGroqModels,
     loadingGeminiModels,
-  } = useAiModels(draftConfig, workerAiStatus, true);
+  } = useAiModels(modelsQueryConfig, workerAiStatus, true);
+
+  const aiConfig = useMemo(
+    () => ({
+      ...effectiveModelsConfig,
+      groqApiKey: draftConfig.groqApiKey,
+      geminiApiKey: draftConfig.geminiApiKey,
+    }),
+    [effectiveModelsConfig, draftConfig.groqApiKey, draftConfig.geminiApiKey]
+  );
+
+  const verifiedConfig = useMemo(
+    () => ({
+      ...verifiedModelsConfig,
+      groqApiKey: draftConfig.groqApiKey,
+      geminiApiKey: draftConfig.geminiApiKey,
+    }),
+    [verifiedModelsConfig, draftConfig.groqApiKey, draftConfig.geminiApiKey]
+  );
+
   const savedConfigRef = useRef(draftConfig);
 
   useEffect(() => {
@@ -296,25 +369,41 @@ export const AiSettingsPanel: React.FC = () => {
     const clean = saveAiConfig(verifiedConfig);
     savedConfigRef.current = clean;
     setAiConfig(clean);
+    setDebouncedKeys({
+      groqApiKey: clean.groqApiKey,
+      geminiApiKey: clean.geminiApiKey,
+    });
     setAiSaved(true);
-    setTimeout(() => setAiSaved(false), 1800);
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      if (mountedRef.current) setAiSaved(false);
+    }, 1800);
     return clean;
   };
 
   const handleTestAi = async () => {
     const clean = persistAiConfig();
+    const targetProvider = aiSettingsMode === 'audio' ? clean.audioProvider : clean.provider;
+    const reqId = ++testRequestIdRef.current;
     setAiTesting(true);
     setAiTestMsg(null);
     try {
-      const reply = await testAiConnection({ ...aiConfig, provider: clean.provider });
+      const reply = await testAiConnection({ ...clean, provider: targetProvider });
+      if (!mountedRef.current || reqId !== testRequestIdRef.current) return;
       setAiTestMsg({ ok: true, text: `Connessione riuscita! Risposta: "${reply}"` });
     } catch (err) {
+      if (!mountedRef.current || reqId !== testRequestIdRef.current) return;
       setAiTestMsg({
         ok: false,
         text: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setAiTesting(false);
+      if (mountedRef.current && reqId === testRequestIdRef.current) {
+        setAiTesting(false);
+      }
     }
   };
 
@@ -322,6 +411,15 @@ export const AiSettingsPanel: React.FC = () => {
   const audioReady = isAiProviderReady(aiConfig, aiConfig.audioProvider, workerAiStatus);
   const needsAnyKey = !textReady || !audioReady;
   const hasSharedWorker = workerAiStatus.groq || workerAiStatus.gemini;
+
+  const [keysOpen, setKeysOpen] = useState<boolean>(() => needsAnyKey);
+  const prevNeedsAnyKeyRef = useRef<boolean>(needsAnyKey);
+  useEffect(() => {
+    if (needsAnyKey && !prevNeedsAnyKeyRef.current) {
+      setKeysOpen(true);
+    }
+    prevNeedsAnyKeyRef.current = needsAnyKey;
+  }, [needsAnyKey]);
 
   const activeTextModelList =
     aiConfig.provider === 'groq'
@@ -686,7 +784,11 @@ export const AiSettingsPanel: React.FC = () => {
       </div>
 
       {/* 3. Unified Personal API Keys (shared across Testi & Audio/Video, never duplicated) */}
-      <details className="settings-disclosure" open={needsAnyKey || undefined}>
+      <details
+        className="settings-disclosure"
+        open={keysOpen}
+        onToggle={(e) => setKeysOpen((e.currentTarget as HTMLDetailsElement).open)}
+      >
         <summary>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <span>Chiavi API personali (Groq &amp; Gemini)</span>

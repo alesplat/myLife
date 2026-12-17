@@ -67,16 +67,19 @@ export function mergeNoteVersions(
   };
 }
 
-export function recoverNoteAfterRemotePurge(note: Note): Note {
+export function recoverNoteAfterRemotePurge(note: Note, environmentId?: string): Note {
   return {
     ...note,
     contentHtml: remapDateBlockLinks(note.contentHtml, () => null),
     id: `recovered:${note.id}:${note.updatedAt}`,
     title: `${note.title} (versione recuperata)`,
     sectionId: 'giornata',
+    ...(environmentId || note.environmentId ? { environmentId: environmentId || note.environmentId } : {}),
     linkedEvent: null,
     syncGroupId: null,
     pinned: false,
+    deleted: false,
+    deletedAt: null,
     calendarCancelledAt: null,
   };
 }

@@ -179,7 +179,7 @@ export default {
           const res = await fetch(
             `https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=${encodeURIComponent(env.GEMINI_API_KEY)}`
           );
-          const data = await res.json();
+          const data = await res.json().catch(() => ({}));
           if (!res.ok) {
             return jsonResponse(
               { error: data?.error?.message || `Errore Gemini (HTTP ${res.status})` },
@@ -197,7 +197,7 @@ export default {
           const res = await fetch('https://api.groq.com/openai/v1/models', {
             headers: { Authorization: `Bearer ${env.GROQ_API_KEY}` },
           });
-          const data = await res.json();
+          const data = await res.json().catch(() => ({}));
           if (!res.ok) {
             return jsonResponse(
               { error: data?.error?.message || `Errore Groq (HTTP ${res.status})` },
@@ -302,7 +302,7 @@ export default {
               env
             );
           }
-          const targetModelRaw = model || 'gemini-3.8-flash';
+          const targetModelRaw = model || 'gemini-2.5-flash';
           const targetModel = encodeURIComponent(targetModelRaw);
           let thinkingConfig;
           if (thinkingLevel === 'low' || thinkingLevel === 'medium' || thinkingLevel === 'high') {
@@ -446,6 +446,19 @@ export default {
             );
           }
 
+          const MAX_GEMINI_INLINE_BYTES = 14 * 1024 * 1024;
+          if (file.size > MAX_GEMINI_INLINE_BYTES) {
+            return jsonResponse(
+              {
+                error:
+                  'Blocco audio troppo grande per Gemini (max 14 MB per blocco inline). Riduci il blocco o usa Groq Whisper.',
+              },
+              413,
+              request,
+              env
+            );
+          }
+
           const bytes = new Uint8Array(await file.arrayBuffer());
           const chunkSize = 0x8000;
           let binary = '';
@@ -561,13 +574,13 @@ export default {
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: params,
         });
-        const tokenData = await tokenRes.json();
+        const tokenData = await tokenRes.json().catch(() => ({}));
         if (!tokenRes.ok || !tokenData.access_token) {
           return jsonResponse(
             {
               error: tokenData.error_description || tokenData.error || 'Scambio codice Google fallito.',
             },
-            tokenRes.status || 400,
+            tokenRes.ok ? 502 : tokenRes.status || 400,
             request,
             env
           );

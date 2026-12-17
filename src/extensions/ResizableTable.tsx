@@ -108,6 +108,8 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
 
   const frameRef = useRef<HTMLDivElement | null>(null);
   const tableWrapperRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+  const activePointerCleanupRef = useRef<(() => void) | null>(null);
 
   const [liveWidth, setLiveWidth] = useState<number | null>(storedWidth);
   const [liveHeight, setLiveHeight] = useState<number | null>(storedHeight);
@@ -121,6 +123,15 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
   const [activeRowIdx, setActiveRowIdx] = useState<number | null>(null);
   const [isDraggingBlock, setIsDraggingBlock] = useState(false);
   const [isFocusedInside, setIsFocusedInside] = useState(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      activePointerCleanupRef.current?.();
+      activePointerCleanupRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (!isResizing) {
@@ -164,6 +175,7 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
 
   // Measure live row bottom offsets for interactive row-height resize handles
   const measureRowDividers = useCallback(() => {
+    if (!mountedRef.current) return;
     const wrapper = tableWrapperRef.current;
     if (!wrapper) return;
     const tableEl = wrapper.querySelector('table');
@@ -187,16 +199,19 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
   useEffect(() => {
     const wrapper = tableWrapperRef.current;
     if (!wrapper) return;
-    const raf = requestAnimationFrame(measureRowDividers);
     const ro = new ResizeObserver(() => measureRowDividers());
     ro.observe(wrapper);
     const tableEl = wrapper.querySelector('table');
     if (tableEl) ro.observe(tableEl);
     return () => {
-      cancelAnimationFrame(raf);
       ro.disconnect();
     };
-  }, [measureRowDividers, rowCount, colCount, liveWidth, liveHeight, liveColWidths, node.textContent]);
+  }, [measureRowDividers]);
+
+  useEffect(() => {
+    const raf = requestAnimationFrame(measureRowDividers);
+    return () => cancelAnimationFrame(raf);
+  }, [measureRowDividers, rowCount, colCount, liveWidth, liveHeight, liveColWidths]);
 
   // Track whether editor selection is currently inside this table
   useEffect(() => {
@@ -239,13 +254,11 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
     e.preventDefault();
     e.stopPropagation();
     if (typeof getPos !== 'function' || editor.isDestroyed) return;
-    const fromPos = getPos();
-    if (typeof fromPos !== 'number') return;
+    const initialFromPos = getPos();
+    if (typeof initialFromPos !== 'number') return;
 
-    const $fromPos = editor.state.doc.resolve(fromPos);
-    const parentDepth = $fromPos.depth;
-    const parentNode = $fromPos.node(parentDepth);
-    const parentStart = parentDepth === 0 ? 0 : $fromPos.start(parentDepth);
+    activePointerCleanupRef.current?.();
+    activePointerCleanupRef.current = null;
 
     setIsDraggingBlock(true);
     const prevCursor = document.body.style.cursor;
@@ -254,8 +267,26 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
     document.body.style.userSelect = 'none';
 
     let currentDropPos: number | null = null;
+    let cleanedUp = false;
 
-    const computeDropPos = (clientY: number): number => {
+    const getLiveTablePos = (): number | null => {
+      if (editor.isDestroyed || typeof getPos !== 'function') return null;
+      const livePos = getPos();
+      if (typeof livePos !== 'number' || livePos < 0 || livePos >= editor.state.doc.content.size) {
+        return null;
+      }
+      const liveNode = editor.state.doc.nodeAt(livePos);
+      return liveNode && liveNode.type.name === 'table' ? livePos : null;
+    };
+
+    const computeDropPos = (clientY: number): number | null => {
+      const liveFromPos = getLiveTablePos();
+      if (liveFromPos === null) return null;
+      const $livePos = editor.state.doc.resolve(liveFromPos);
+      const parentDepth = $livePos.depth;
+      const parentNode = $livePos.node(parentDepth);
+      const parentStart = parentDepth === 0 ? 0 : $livePos.start(parentDepth);
+
       let offset = parentStart;
       for (let i = 0; i < parentNode.childCount; i++) {
         const child = parentNode.child(i);
@@ -274,7 +305,7 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
     const onPointerMove = (moveEv: PointerEvent) => {
       if (editor.isDestroyed) return;
       const nextDropPos = computeDropPos(moveEv.clientY);
-      if (nextDropPos !== currentDropPos) {
+      if (nextDropPos !== null && nextDropPos !== currentDropPos) {
         currentDropPos = nextDropPos;
         editor.view.dispatch(
           editor.state.tr.setMeta(tableDragPluginKey, { dropPos: nextDropPos })
@@ -282,35 +313,49 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
       }
     };
 
-    const cleanup = () => {
+    const cleanup = (clearDropMeta = false) => {
+      if (cleanedUp) return;
+      cleanedUp = true;
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerCancel);
       document.body.style.cursor = prevCursor;
       document.body.style.userSelect = prevUserSelect;
-      setIsDraggingBlock(false);
-    };
-
-    const onPointerCancel = () => {
-      cleanup();
-      if (!editor.isDestroyed) {
+      if (activePointerCleanupRef.current === unmountCleanup) {
+        activePointerCleanupRef.current = null;
+      }
+      if (mountedRef.current) {
+        setIsDraggingBlock(false);
+      }
+      if (clearDropMeta && !editor.isDestroyed) {
         editor.view.dispatch(editor.state.tr.setMeta(tableDragPluginKey, { dropPos: null }));
       }
     };
 
+    const unmountCleanup = () => cleanup(true);
+    activePointerCleanupRef.current = unmountCleanup;
+
+    const onPointerCancel = () => {
+      cleanup(true);
+    };
+
     const onPointerUp = (upEv: PointerEvent) => {
-      cleanup();
+      cleanup(false);
       if (editor.isDestroyed) return;
-      const finalDropPos = currentDropPos ?? computeDropPos(upEv.clientY);
+      const liveFromPos = getLiveTablePos();
       const doc = editor.state.doc;
-      const draggedNode =
-        fromPos >= 0 && fromPos < doc.content.size ? doc.nodeAt(fromPos) : null;
+      const draggedNode = liveFromPos !== null ? doc.nodeAt(liveFromPos) : null;
+      const finalDropPos = computeDropPos(upEv.clientY) ?? currentDropPos;
 
       if (
+        liveFromPos === null ||
         !draggedNode ||
         draggedNode.type.name !== 'table' ||
-        finalDropPos === fromPos ||
-        finalDropPos === fromPos + draggedNode.nodeSize
+        finalDropPos === null ||
+        finalDropPos < 0 ||
+        finalDropPos > doc.content.size ||
+        finalDropPos === liveFromPos ||
+        finalDropPos === liveFromPos + draggedNode.nodeSize
       ) {
         editor.view.dispatch(editor.state.tr.setMeta(tableDragPluginKey, { dropPos: null }));
         return;
@@ -332,11 +377,11 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
       const prevScrollTop = scrollContainer ? scrollContainer.scrollTop : window.scrollY;
 
       let tr = editor.state.tr.setMeta(tableDragPluginKey, { dropPos: null });
-      tr = tr.delete(fromPos, fromPos + draggedNode.nodeSize);
+      tr = tr.delete(liveFromPos, liveFromPos + draggedNode.nodeSize);
       const mappedTarget = tr.mapping.map(finalDropPos);
       tr = tr.insert(mappedTarget, draggedNode);
-      const selPos = Math.min(mappedTarget + 3, tr.doc.content.size);
-      tr = tr.setSelection(TextSelection.near(tr.doc.resolve(selPos)));
+      const selPos = Math.min(mappedTarget + 1, tr.doc.content.size);
+      tr = tr.setSelection(TextSelection.near(tr.doc.resolve(selPos), 1));
       editor.view.dispatch(tr);
 
       if (scrollContainer && scrollContainer !== document.body) {
@@ -345,13 +390,15 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
         window.scrollTo({ top: prevScrollTop });
       }
       window.requestAnimationFrame(() => {
-        if (editor.isDestroyed) return;
+        if (!mountedRef.current || editor.isDestroyed) return;
         if (scrollContainer && scrollContainer !== document.body) {
           scrollContainer.scrollTop = prevScrollTop;
         }
-        const droppedDom = editor.view.nodeDOM(mappedTarget);
-        if (droppedDom instanceof HTMLElement) {
-          droppedDom.scrollIntoView({ block: 'nearest' });
+        if (mappedTarget <= editor.state.doc.content.size) {
+          const droppedDom = editor.view.nodeDOM(mappedTarget);
+          if (droppedDom instanceof HTMLElement) {
+            droppedDom.scrollIntoView({ block: 'nearest' });
+          }
         }
       });
     };
@@ -374,14 +421,21 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
 
     const startClientX = e.clientX;
     const startWidths = normalizeColWidths(liveColWidths, colCount);
+    if (colIdx < 0 || colIdx + 1 >= startWidths.length) return;
     const pairSum = startWidths[colIdx] + startWidths[colIdx + 1];
     const minPct = Math.min(MIN_COL_PCT, pairSum / 3);
+
+    activePointerCleanupRef.current?.();
+    activePointerCleanupRef.current = null;
 
     setIsResizingInner(true);
     setActiveColIdx(colIdx);
     const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
     document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
     let latestWidths = [...startWidths];
+    let cleanedUp = false;
 
     const onMove = (ev: PointerEvent) => {
       const deltaPct = ((ev.clientX - startClientX) / tableWidth) * 100;
@@ -390,22 +444,46 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
       latestWidths = [...startWidths];
       latestWidths[colIdx] = Number(nextLeft.toFixed(2));
       latestWidths[colIdx + 1] = Number(nextRight.toFixed(2));
-      setLiveColWidths(latestWidths);
+      if (mountedRef.current) {
+        setLiveColWidths(latestWidths);
+      }
+    };
+
+    const cleanup = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+      if (activePointerCleanupRef.current === cleanup) {
+        activePointerCleanupRef.current = null;
+      }
+      if (mountedRef.current) {
+        setIsResizingInner(false);
+        setActiveColIdx(null);
+      }
+    };
+
+    const onCancel = () => {
+      cleanup();
+      if (mountedRef.current) {
+        setLiveColWidths(normalizeColWidths(storedColWidths, colCount));
+      }
     };
 
     const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      document.body.style.cursor = prevCursor;
-      setIsResizingInner(false);
-      setActiveColIdx(null);
-      updateAttributes({ colWidths: latestWidths });
+      cleanup();
+      if (mountedRef.current && !editor.isDestroyed) {
+        updateAttributes({ colWidths: latestWidths });
+      }
     };
 
+    activePointerCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('pointercancel', onCancel);
   };
 
   // Drag horizontal divider at the bottom of row `rowIdx` (same smooth live resize as column resize)
@@ -423,13 +501,20 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
     const rowEl = rows[rowIdx];
     if (!rowEl) return;
 
+    activePointerCleanupRef.current?.();
+    activePointerCleanupRef.current = null;
+
     const startClientY = e.clientY;
     const startHeight = Math.round(rowEl.getBoundingClientRect().height);
+    const prevRowInlineHeight = rowEl.style.height;
     setIsResizingInner(true);
     setActiveRowIdx(rowIdx);
     const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
     document.body.style.cursor = 'row-resize';
+    document.body.style.userSelect = 'none';
     let latestHeight = startHeight;
+    let cleanedUp = false;
 
     const onMove = (ev: PointerEvent) => {
       latestHeight = Math.round(Math.max(MIN_ROW_HEIGHT, startHeight + (ev.clientY - startClientY)));
@@ -437,38 +522,64 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
       measureRowDividers();
     };
 
-    const onUp = () => {
+    const cleanup = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('pointercancel', onCancel);
       document.body.style.cursor = prevCursor;
-      setIsResizingInner(false);
-      setActiveRowIdx(null);
+      document.body.style.userSelect = prevUserSelect;
+      if (activePointerCleanupRef.current === cleanup) {
+        activePointerCleanupRef.current = null;
+      }
+      if (mountedRef.current) {
+        setIsResizingInner(false);
+        setActiveRowIdx(null);
+      }
+    };
+
+    const onCancel = () => {
+      cleanup();
+      rowEl.style.height = prevRowInlineHeight;
+      requestAnimationFrame(measureRowDividers);
+    };
+
+    const onUp = () => {
+      cleanup();
 
       if (!editor.isDestroyed && typeof getPos === 'function') {
         const tablePos = getPos();
-        if (typeof tablePos === 'number') {
-          let rowOffset = tablePos + 1;
-          for (let i = 0; i < node.childCount; i++) {
-            const child = node.child(i);
-            if (i === rowIdx) {
-              const tr = editor.state.tr.setNodeMarkup(rowOffset, undefined, {
-                ...child.attrs,
-                height: latestHeight,
-              });
-              editor.view.dispatch(tr);
-              break;
+        if (
+          typeof tablePos === 'number' &&
+          tablePos >= 0 &&
+          tablePos < editor.state.doc.content.size
+        ) {
+          const liveTable = editor.state.doc.nodeAt(tablePos);
+          if (liveTable && liveTable.type.name === 'table' && rowIdx >= 0 && rowIdx < liveTable.childCount) {
+            let rowOffset = tablePos + 1;
+            for (let i = 0; i < liveTable.childCount; i++) {
+              const child = liveTable.child(i);
+              if (i === rowIdx) {
+                const tr = editor.state.tr.setNodeMarkup(rowOffset, undefined, {
+                  ...child.attrs,
+                  height: latestHeight,
+                });
+                editor.view.dispatch(tr);
+                break;
+              }
+              rowOffset += child.nodeSize;
             }
-            rowOffset += child.nodeSize;
           }
         }
       }
       requestAnimationFrame(measureRowDividers);
     };
 
+    activePointerCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('pointercancel', onCancel);
   };
 
   // Equalize all column widths across current table width
@@ -482,15 +593,21 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
   const handleEqualizeRows = () => {
     if (editor.isDestroyed || typeof getPos !== 'function') return;
     const tablePos = getPos();
-    if (typeof tablePos !== 'number') return;
+    if (typeof tablePos !== 'number' || tablePos < 0 || tablePos >= editor.state.doc.content.size) {
+      return;
+    }
+    const liveTable = editor.state.doc.nodeAt(tablePos);
+    if (!liveTable || liveTable.type.name !== 'table' || liveTable.childCount === 0) return;
 
     const targetRowHeight =
-      liveHeight && rowCount > 0 ? Math.max(MIN_ROW_HEIGHT, Math.round(liveHeight / rowCount)) : null;
+      liveHeight && liveTable.childCount > 0
+        ? Math.max(MIN_ROW_HEIGHT, Math.round(liveHeight / liveTable.childCount))
+        : null;
 
     let tr = editor.state.tr;
     let rowOffset = tablePos + 1;
-    for (let i = 0; i < node.childCount; i++) {
-      const child = node.child(i);
+    for (let i = 0; i < liveTable.childCount; i++) {
+      const child = liveTable.child(i);
       tr = tr.setNodeMarkup(rowOffset, undefined, {
         ...child.attrs,
         height: targetRowHeight,
@@ -510,6 +627,9 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
     const containerEl = getPositioningContainer(frameEl);
     if (!frameEl) return;
 
+    activePointerCleanupRef.current?.();
+    activePointerCleanupRef.current = null;
+
     const rect = frameEl.getBoundingClientRect();
     const startClientX = e.clientX;
     const startClientY = e.clientY;
@@ -523,8 +643,11 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
     const resizeN = dir.includes('n');
 
     setIsResizing(true);
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.userSelect = 'none';
     let latestW = initW;
     let latestH: number | null = liveHeight;
+    let cleanedUp = false;
 
     const onMove = (ev: PointerEvent) => {
       const dx = ev.clientX - startClientX;
@@ -532,34 +655,57 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
 
       if (resizeE) {
         latestW = Math.round(Math.min(innerW, Math.max(MIN_TABLE_WIDTH, initW + dx)));
-        setLiveWidth(latestW);
+        if (mountedRef.current) setLiveWidth(latestW);
       } else if (resizeW) {
         latestW = Math.round(Math.min(innerW, Math.max(MIN_TABLE_WIDTH, initW - dx)));
-        setLiveWidth(latestW);
+        if (mountedRef.current) setLiveWidth(latestW);
       }
 
       if (resizeS) {
         latestH = Math.round(Math.max(MIN_TABLE_HEIGHT, initH + dy));
-        setLiveHeight(latestH);
+        if (mountedRef.current) setLiveHeight(latestH);
       } else if (resizeN) {
         latestH = Math.round(Math.max(MIN_TABLE_HEIGHT, initH - dy));
-        setLiveHeight(latestH);
+        if (mountedRef.current) setLiveHeight(latestH);
+      }
+    };
+
+    const cleanup = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      document.body.style.userSelect = prevUserSelect;
+      if (activePointerCleanupRef.current === cleanup) {
+        activePointerCleanupRef.current = null;
+      }
+      if (mountedRef.current) {
+        setIsResizing(false);
+      }
+    };
+
+    const onCancel = () => {
+      cleanup();
+      if (mountedRef.current) {
+        setLiveWidth(storedWidth);
+        setLiveHeight(storedHeight);
       }
     };
 
     const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      setIsResizing(false);
-      const attrs: Record<string, unknown> = { width: latestW };
-      if (resizeS || resizeN) attrs.height = latestH;
-      updateAttributes(attrs);
+      cleanup();
+      if (mountedRef.current && !editor.isDestroyed) {
+        const attrs: Record<string, unknown> = { width: latestW };
+        if (resizeS || resizeN) attrs.height = latestH;
+        updateAttributes(attrs);
+      }
     };
 
+    activePointerCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('pointercancel', onCancel);
   };
 
   // Ensure cursor is inside this table before running a ProseMirror table command
@@ -654,7 +800,7 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
             type="button"
             className={activeAlignBtn('left')}
             title="Allinea a sinistra"
-            onClick={() => updateAttributes({ align: 'left', x: null, y: null })}
+            onClick={() => updateAttributes({ align: 'left' })}
           >
             <AlignLeft size={12} />
           </button>
@@ -662,7 +808,7 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
             type="button"
             className={activeAlignBtn('center')}
             title="Centra"
-            onClick={() => updateAttributes({ align: 'center', x: null, y: null })}
+            onClick={() => updateAttributes({ align: 'center' })}
           >
             <AlignCenter size={12} />
           </button>
@@ -670,7 +816,7 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
             type="button"
             className={activeAlignBtn('right')}
             title="Allinea a destra"
-            onClick={() => updateAttributes({ align: 'right', x: null, y: null })}
+            onClick={() => updateAttributes({ align: 'right' })}
           >
             <AlignRight size={12} />
           </button>
@@ -678,7 +824,7 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
             type="button"
             className={activeAlignBtn('float-left')}
             title="Affianca a sinistra (il testo scorre a destra)"
-            onClick={() => updateAttributes({ align: 'float-left', x: null, y: null })}
+            onClick={() => updateAttributes({ align: 'float-left' })}
           >
             <PanelLeft size={12} />
           </button>
@@ -686,7 +832,7 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
             type="button"
             className={activeAlignBtn('float-right')}
             title="Affianca a destra (il testo scorre a sinistra)"
-            onClick={() => updateAttributes({ align: 'float-right', x: null, y: null })}
+            onClick={() => updateAttributes({ align: 'float-right' })}
           >
             <PanelRight size={12} />
           </button>
@@ -988,6 +1134,46 @@ export const ResizableTable = Table.extend({
   addProseMirrorPlugins() {
     return [
       ...(this.parent?.() || []),
+      new Plugin({
+        key: new PluginKey('tableColWidthsReconcile'),
+        appendTransaction(transactions, _oldState, newState) {
+          if (!transactions.some((t) => t.docChanged)) return null;
+          if (transactions.some((t) => Boolean(t.getMeta('history$')))) return null;
+
+          let tr = newState.tr;
+          let modified = false;
+
+          newState.doc.descendants((node, pos) => {
+            if (node.type.name === 'table') {
+              const stored = node.attrs.colWidths;
+              if (Array.isArray(stored) && stored.length > 0) {
+                let maxCols = 0;
+                node.forEach((row) => {
+                  let c = 0;
+                  row.forEach((cell) => {
+                    const span = typeof cell.attrs.colspan === 'number' ? cell.attrs.colspan : 1;
+                    c += span;
+                  });
+                  if (c > maxCols) maxCols = c;
+                });
+                const actualCols = Math.max(1, maxCols);
+                if (stored.length !== actualCols) {
+                  tr = tr.setNodeMarkup(pos, undefined, { ...node.attrs, colWidths: null });
+                  modified = true;
+                }
+              }
+              return false;
+            }
+            return true;
+          });
+
+          if (!modified) return null;
+          if (transactions.every((t) => Boolean(t.getMeta('preventUpdate')))) {
+            tr = tr.setMeta('preventUpdate', true);
+          }
+          return tr.setMeta('addToHistory', false);
+        },
+      }),
       new Plugin<{ dropPos: number | null }>({
         key: tableDragPluginKey,
         state: {

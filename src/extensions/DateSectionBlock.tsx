@@ -143,6 +143,16 @@ function formatDateHeadingShortIt(iso: string): string {
   }
 }
 
+function formatShortDayIt(iso: string): string {
+  try {
+    const parsed = parseISO(iso);
+    if (!isValid(parsed)) return iso;
+    return format(parsed, 'd MMM', { locale: it });
+  } catch {
+    return iso;
+  }
+}
+
 const DateSectionNodeView: React.FC<NodeViewProps> = ({
   node,
   editor,
@@ -182,6 +192,8 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
   const dateHeadingShort = formatDateHeadingShortIt(dateIso);
   const datePopoverRef = useRef<HTMLDivElement | null>(null);
   const actionsWrapRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
 
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
@@ -190,6 +202,15 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
   const [moveSectionId, setMoveSectionId] = useState<string | null>(null);
   const [copySectionId, setCopySectionId] = useState<string | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, []);
 
   const {
     fontSize: baseFontSize,
@@ -320,7 +341,12 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
   useEffect(() => {
     if (!isFullscreen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsFullscreen(false);
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (document.querySelector('.modal-overlay')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      setIsFullscreen(false);
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
@@ -343,24 +369,37 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
     };
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
         setMenu(null);
         setMobileActionsOpen(false);
       }
     };
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('touchstart', handleOutside);
-    document.addEventListener('keydown', handleKey);
+    document.addEventListener('keydown', handleKey, true);
     return () => {
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('touchstart', handleOutside);
-      document.removeEventListener('keydown', handleKey);
+      document.removeEventListener('keydown', handleKey, true);
     };
   }, [menu, mobileActionsOpen]);
 
   const serializeInnerHtml = (): string => {
     try {
+      let targetNode = node;
+      if (!editor.isDestroyed && typeof getPos === 'function') {
+        const pos = getPos();
+        if (typeof pos === 'number' && pos >= 0 && pos < editor.state.doc.content.size) {
+          const liveNode = editor.state.doc.nodeAt(pos);
+          if (liveNode && liveNode.type.name === 'dateSectionBlock') {
+            targetNode = liveNode;
+          }
+        }
+      }
       const serializer = DOMSerializer.fromSchema(editor.schema);
-      const frag = serializer.serializeFragment(node.content);
+      const frag = serializer.serializeFragment(targetNode.content);
       const wrap = document.createElement('div');
       wrap.appendChild(frag);
       return wrap.innerHTML;
@@ -590,8 +629,11 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
                   e.preventDefault();
                   e.stopPropagation();
                   if (typeof getPos !== 'function' || editor.isDestroyed) return;
-                  const fromPos = getPos();
-                  if (typeof fromPos !== 'number') return;
+                  const initialFromPos = getPos();
+                  if (typeof initialFromPos !== 'number') return;
+
+                  dragCleanupRef.current?.();
+                  dragCleanupRef.current = null;
 
                   setMenu(null);
                   setIsDragging(true);
@@ -601,6 +643,7 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
                   document.body.style.userSelect = 'none';
 
                   let currentDropPos: number | null = null;
+                  let cleanedUp = false;
 
                   const computeDropPos = (clientY: number): number => {
                     const doc = editor.state.doc;
@@ -630,37 +673,57 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
                     }
                   };
 
-                  const cleanup = () => {
+                  const cleanup = (clearDropMeta = false) => {
+                    if (cleanedUp) return;
+                    cleanedUp = true;
                     window.removeEventListener('pointermove', onPointerMove);
                     window.removeEventListener('pointerup', onPointerUp);
                     window.removeEventListener('pointercancel', onPointerCancel);
                     document.body.style.cursor = prevCursor;
                     document.body.style.userSelect = prevUserSelect;
-                    setIsDragging(false);
-                  };
-
-                  const onPointerCancel = () => {
-                    cleanup();
-                    if (!editor.isDestroyed) {
+                    if (dragCleanupRef.current === unmountCleanup) {
+                      dragCleanupRef.current = null;
+                    }
+                    if (mountedRef.current) {
+                      setIsDragging(false);
+                    }
+                    if (clearDropMeta && !editor.isDestroyed) {
                       editor.view.dispatch(
                         editor.state.tr.setMeta(dateBlockDragPluginKey, { dropPos: null })
                       );
                     }
                   };
 
+                  const unmountCleanup = () => cleanup(true);
+                  dragCleanupRef.current = unmountCleanup;
+
+                  const onPointerCancel = () => {
+                    cleanup(true);
+                  };
+
                   const onPointerUp = (upEv: PointerEvent) => {
-                    cleanup();
+                    cleanup(false);
                     if (editor.isDestroyed) return;
-                    const finalDropPos = currentDropPos ?? computeDropPos(upEv.clientY);
+                    const liveFromPos = typeof getPos === 'function' ? getPos() : undefined;
                     const doc = editor.state.doc;
                     const draggedNode =
-                      fromPos >= 0 && fromPos < doc.content.size ? doc.nodeAt(fromPos) : null;
+                      typeof liveFromPos === 'number' &&
+                      liveFromPos >= 0 &&
+                      liveFromPos < doc.content.size
+                        ? doc.nodeAt(liveFromPos)
+                        : null;
+                    const rawDropPos = computeDropPos(upEv.clientY);
+                    const finalDropPos = Math.max(
+                      0,
+                      Math.min(rawDropPos ?? currentDropPos ?? 0, doc.content.size)
+                    );
 
                     if (
+                      typeof liveFromPos !== 'number' ||
                       !draggedNode ||
                       draggedNode.type.name !== 'dateSectionBlock' ||
-                      finalDropPos === fromPos ||
-                      finalDropPos === fromPos + draggedNode.nodeSize
+                      finalDropPos === liveFromPos ||
+                      finalDropPos === liveFromPos + draggedNode.nodeSize
                     ) {
                       editor.view.dispatch(
                         editor.state.tr.setMeta(dateBlockDragPluginKey, { dropPos: null })
@@ -684,7 +747,7 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
                     const prevScrollTop = scrollContainer ? scrollContainer.scrollTop : window.scrollY;
 
                     let tr = editor.state.tr.setMeta(dateBlockDragPluginKey, { dropPos: null });
-                    tr = tr.delete(fromPos, fromPos + draggedNode.nodeSize);
+                    tr = tr.delete(liveFromPos, liveFromPos + draggedNode.nodeSize);
                     const mappedTarget = tr.mapping.map(finalDropPos);
                     tr = tr.insert(mappedTarget, draggedNode);
                     const selPos = Math.min(mappedTarget + 1, tr.doc.content.size);
@@ -698,13 +761,15 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
                       window.scrollTo({ top: prevScrollTop });
                     }
                     window.requestAnimationFrame(() => {
-                      if (editor.isDestroyed) return;
+                      if (!mountedRef.current || editor.isDestroyed) return;
                       if (scrollContainer && scrollContainer !== document.body) {
                         scrollContainer.scrollTop = prevScrollTop;
                       }
-                      const droppedDom = editor.view.nodeDOM(mappedTarget);
-                      if (droppedDom instanceof HTMLElement) {
-                        droppedDom.scrollIntoView({ block: 'nearest' });
+                      if (mappedTarget <= editor.state.doc.content.size) {
+                        const droppedDom = editor.view.nodeDOM(mappedTarget);
+                        if (droppedDom instanceof HTMLElement) {
+                          droppedDom.scrollIntoView({ block: 'nearest' });
+                        }
                       }
                     });
                   };
@@ -917,7 +982,7 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
                             >
                               {isEmbeddedBlock
                                 ? 'Box data'
-                                : format(parseISO(copy.dateIso), 'd MMM', { locale: it })}
+                                : formatShortDayIt(copy.dateIso)}
                             </span>
                           </button>
                         );
@@ -1397,9 +1462,13 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
               onApplyHtml={(html, mode) => {
                 if (editor.isDestroyed) return;
                 const pos = typeof getPos === 'function' ? getPos() : undefined;
-                if (typeof pos !== 'number' || pos < 0) return;
+                if (typeof pos !== 'number' || pos < 0 || pos >= editor.state.doc.content.size) {
+                  return;
+                }
+                const liveNode = editor.state.doc.nodeAt(pos);
+                if (!liveNode || liveNode.type.name !== 'dateSectionBlock') return;
                 const from = pos + 1;
-                const to = pos + node.nodeSize - 1;
+                const to = pos + liveNode.nodeSize - 1;
                 if (mode === 'replace') {
                   editor.chain().focus().insertContentAt({ from, to }, html).run();
                 } else {
@@ -1712,7 +1781,8 @@ export const DateSectionBlock = Node.create({
           tr.mapping.maps[stepCount].forEach((_oldStart, _oldEnd, newStart, newEnd) => {
             tr.doc.nodesBetween(newStart, newEnd, (node, pos) => {
               if (node !== block) return true;
-              tr.setSelection(TextSelection.create(tr.doc, pos + 2));
+              const targetPos = Math.min(pos + 2, tr.doc.content.size);
+              tr.setSelection(TextSelection.near(tr.doc.resolve(targetPos), 1));
               return false;
             });
           });
@@ -1729,6 +1799,16 @@ export const DateSectionBlock = Node.create({
     return [
       new Plugin({
         props: {
+          transformPasted(slice, view) {
+            if (
+              view &&
+              (dateBlockDepth(view.state.selection.$from) > 0 ||
+                dateBlockDepth(view.state.selection.$to) > 0)
+            ) {
+              return unwrapPastedDateBlocks(slice);
+            }
+            return slice;
+          },
           handleDOMEvents: {
             keydown(view, event) {
               if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey ||
@@ -1758,7 +1838,8 @@ export const DateSectionBlock = Node.create({
         // Always ensure an editable paragraph exists:
         // 1) between any two consecutive dateSectionBlocks
         // 2) after a trailing dateSectionBlock at the end of the document
-        appendTransaction(_transactions, _oldState, newState) {
+        appendTransaction(transactions, _oldState, newState) {
+          if (!transactions.some((t) => t.docChanged)) return null;
           const paragraphType = newState.schema.nodes.paragraph;
           if (!paragraphType) return null;
 
@@ -1784,6 +1865,9 @@ export const DateSectionBlock = Node.create({
           // Insert from back to front so earlier positions remain exact
           for (let i = insertPositions.length - 1; i >= 0; i--) {
             tr = tr.insert(insertPositions[i], paragraphType.create());
+          }
+          if (transactions.every((t) => Boolean(t.getMeta('preventUpdate')))) {
+            tr = tr.setMeta('preventUpdate', true);
           }
           return tr.setMeta('addToHistory', false);
         },

@@ -204,13 +204,20 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
   useEffect(() => {
     if (!isFullscreen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setIsFullscreen(false);
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (
+        openMenu ||
+        headerMenu ||
+        mobileHeaderActionsOpen ||
+        document.querySelector('.modal-overlay, dialog[open], [data-toolbar-popover="true"], .ai-popover-menu, .selection-ai-bubble')
+      ) {
+        return;
       }
+      setIsFullscreen(false);
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [isFullscreen]);
+  }, [isFullscreen, openMenu, headerMenu, mobileHeaderActionsOpen]);
   const [mobileToolsExpanded, setMobileToolsExpanded] = useState(false);
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 768px)').matches : false
@@ -229,15 +236,19 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
   const defaultFontSizeRef = useRef(defaultNoteFontSize);
   const defaultFontFamilyRef = useRef(defaultNoteFontFamily);
   const defaultLineHeightRef = useRef(defaultNoteLineHeight);
+  const onPatchNoteRef = useRef(onPatchNote);
   defaultFontSizeRef.current = defaultNoteFontSize;
   defaultFontFamilyRef.current = defaultNoteFontFamily;
   defaultLineHeightRef.current = defaultNoteLineHeight;
+  onPatchNoteRef.current = onPatchNote;
 
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const headerActionsRef = useRef<HTMLDivElement | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
+  const aiSelectionRangeRef = useRef<{ from: number; to: number } | null>(null);
+  const hasAutoScrolledRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (autoFocusTitle && titleInputRef.current) {
@@ -247,32 +258,44 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
   }, [autoFocusTitle, onConsumeFocusTitle]);
 
   useEffect(() => {
-    if (!openMenu && !headerMenu) return;
-    const handleOutside = (e: MouseEvent) => {
-      const target = e.target as Node;
+    if (!openMenu && !headerMenu && !mobileHeaderActionsOpen) return;
+    const handleOutside = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
       if (target instanceof Element && target.closest('[data-toolbar-popover="true"]')) {
         return;
       }
       if (openMenu && toolbarRef.current && !toolbarRef.current.contains(target)) {
         setOpenMenu(null);
       }
-      if (headerMenu && headerActionsRef.current && !headerActionsRef.current.contains(target)) {
+      if (
+        (headerMenu || mobileHeaderActionsOpen) &&
+        headerActionsRef.current &&
+        !headerActionsRef.current.contains(target) &&
+        !(target instanceof Element && target.closest('.mobile-header-more-btn'))
+      ) {
         setHeaderMenu(null);
+        setMobileHeaderActionsOpen(false);
       }
     };
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
         setOpenMenu(null);
         setHeaderMenu(null);
+        setMobileHeaderActionsOpen(false);
       }
     };
     document.addEventListener('mousedown', handleOutside);
-    document.addEventListener('keydown', handleKey);
+    document.addEventListener('touchstart', handleOutside, { passive: true });
+    document.addEventListener('keydown', handleKey, true);
     return () => {
       document.removeEventListener('mousedown', handleOutside);
-      document.removeEventListener('keydown', handleKey);
+      document.removeEventListener('touchstart', handleOutside);
+      document.removeEventListener('keydown', handleKey, true);
     };
-  }, [openMenu, headerMenu]);
+  }, [openMenu, headerMenu, mobileHeaderActionsOpen]);
 
   const editor = useEditor({
     extensions: EDITOR_EXTENSIONS,
@@ -299,7 +322,7 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
       const html = ed.getHTML();
       if (html !== lastKnownHtmlRef.current) {
         lastKnownHtmlRef.current = html;
-        onPatchNote(lockedNoteId, { contentHtml: html });
+        onPatchNoteRef.current(lockedNoteId, { contentHtml: html });
       }
     },
   });
@@ -364,8 +387,9 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
     if (!isThisNote || (!q && !syncId)) return;
 
     const lowerQ = q.toLowerCase();
-    const raf = requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
         const container = bodyScrollRef.current;
         if (!container) return;
 
@@ -403,11 +427,17 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
         }
       });
     });
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
   }, [editor, lockedNoteId, searchJumpTarget]);
 
-  // Automatically bring the user to the end of the note when opening it (unless jumping to a search/sync target)
+  // Automatically bring the user to the end of the note once on open (unless jumping to a search/sync target or focusing title)
   useEffect(() => {
+    if (hasAutoScrolledRef.current === lockedNoteId) return;
+    hasAutoScrolledRef.current = lockedNoteId;
+
     if (autoFocusTitle) return;
     const isJumping = Boolean(
       searchJumpTarget &&
@@ -495,15 +525,24 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
   };
 
   const palette = SECTION_PALETTES[section.color] || SECTION_PALETTES.sage;
-  const formattedDate = format(parseISO(note.dateIso), 'EEEE, d MMMM yyyy', {
-    locale: it,
-  });
-  const formattedDateShort = format(parseISO(note.dateIso), 'EEE d MMM yyyy', {
-    locale: it,
-  });
+  const parsedNoteDate = parseISO(note.dateIso);
+  const formattedDate = Number.isNaN(parsedNoteDate.getTime())
+    ? note.dateIso
+    : format(parsedNoteDate, 'EEEE, d MMMM yyyy', { locale: it });
+  const formattedDateShort = Number.isNaN(parsedNoteDate.getTime())
+    ? note.dateIso
+    : format(parsedNoteDate, 'EEE d MMM yyyy', { locale: it });
+  const parsedUpdatedAt = parseISO(note.updatedAt);
+  const formattedUpdatedTime = Number.isNaN(parsedUpdatedAt.getTime())
+    ? ''
+    : format(parsedUpdatedAt, 'HH:mm');
 
   const otherSections = sections.filter((s) => s.id !== section.id);
   const copyTargetSections = [...otherSections, section];
+  const getLiveNoteForExport = () => ({
+    ...note,
+    contentHtml: editor && !editor.isDestroyed ? editor.getHTML() : note.contentHtml,
+  });
 
   return (
     <>
@@ -602,6 +641,7 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
                             className="m3-dropdown-item"
                             onClick={() => {
                               setHeaderMenu(null);
+                              setMobileHeaderActionsOpen(false);
                               onMoveNoteToSection(lockedNoteId, sec.id);
                             }}
                           >
@@ -670,6 +710,7 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
                           className="m3-dropdown-item"
                           onClick={() => {
                             setHeaderMenu(null);
+                            setMobileHeaderActionsOpen(false);
                             onCopyNoteToSection(lockedNoteId, sec.id);
                           }}
                         >
@@ -712,6 +753,7 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
                   title="Collega e sincronizza questa nota con un'altra nota o box data"
                   onClick={() => {
                     setHeaderMenu(null);
+                    setMobileHeaderActionsOpen(false);
                     onOpenLinkSync(note);
                   }}
                 >
@@ -762,7 +804,8 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
                     className="m3-dropdown-item"
                     onClick={() => {
                       setHeaderMenu(null);
-                      exportSingleNotePdf({ ...note, contentHtml: editor?.getHTML() ?? note.contentHtml }, section);
+                      setMobileHeaderActionsOpen(false);
+                      exportSingleNotePdf(getLiveNoteForExport(), section);
                     }}
                   >
                     <span className="m3-dropdown-item-main">
@@ -776,7 +819,8 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
                     className="m3-dropdown-item"
                     onClick={() => {
                       setHeaderMenu(null);
-                      exportSingleNoteWord(note, section);
+                      setMobileHeaderActionsOpen(false);
+                      exportSingleNoteWord(getLiveNoteForExport(), section);
                     }}
                   >
                     <span className="m3-dropdown-item-main">
@@ -790,7 +834,8 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
                     className="m3-dropdown-item"
                     onClick={() => {
                       setHeaderMenu(null);
-                      exportSingleNoteMarkdown(note, section);
+                      setMobileHeaderActionsOpen(false);
+                      exportSingleNoteMarkdown(getLiveNoteForExport(), section);
                     }}
                   >
                     <span className="m3-dropdown-item-main">
@@ -804,7 +849,8 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
                     className="m3-dropdown-item"
                     onClick={() => {
                       setHeaderMenu(null);
-                      exportSingleNoteTxt(note, section);
+                      setMobileHeaderActionsOpen(false);
+                      exportSingleNoteTxt(getLiveNoteForExport(), section);
                     }}
                   >
                     <span className="m3-dropdown-item-main">
@@ -824,19 +870,34 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
                 setMobileHeaderActionsOpen(false);
               }}
               getSourceText={() => {
+                aiSelectionRangeRef.current = null;
                 if (editor && !editor.isDestroyed) {
                   const { from, to } = editor.state.selection;
                   if (from !== to) {
                     const selected = editor.state.doc.textBetween(from, to, '\n').trim();
-                    if (selected) return selected;
+                    if (selected) {
+                      aiSelectionRangeRef.current = { from, to };
+                      return selected;
+                    }
                   }
                   return htmlToPlainText(editor.getHTML());
                 }
                 return htmlToPlainText(note.contentHtml || '');
               }}
               onApplyHtml={(html, mode) => {
+                const selRange = aiSelectionRangeRef.current;
+                aiSelectionRangeRef.current = null;
                 if (editor && !editor.isDestroyed) {
                   if (mode === 'replace') {
+                    if (selRange) {
+                      const maxPos = editor.state.doc.content.size;
+                      const from = Math.max(0, Math.min(selRange.from, maxPos));
+                      const to = Math.max(from, Math.min(selRange.to, maxPos));
+                      if (from < to) {
+                        editor.chain().focus().insertContentAt({ from, to }, html).run();
+                        return;
+                      }
+                    }
                     editor.chain().focus().setContent(html, true).run();
                   } else {
                     editor.chain().focus('end').insertContent(html).run();
@@ -854,6 +915,8 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
               className="icon-btn-sm trash-hover-danger"
               title="Sposta nota nel Cestino"
               onClick={() => {
+                setHeaderMenu(null);
+                setMobileHeaderActionsOpen(false);
                 setIsFullscreen(false);
                 onRequestDeleteNote(note);
               }}
@@ -957,7 +1020,10 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
               </span>
             )}
           <span className="meta-chip">
-            {saveLabel ?? `Salvata sul dispositivo · ${format(parseISO(note.updatedAt), 'HH:mm')}`}
+            {saveLabel ??
+              (formattedUpdatedTime
+                ? `Salvata sul dispositivo · ${formattedUpdatedTime}`
+                : 'Salvata sul dispositivo')}
           </span>
         </div>
       </div>
@@ -1092,9 +1158,14 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
             onChange={async (e) => {
               const files = Array.from(e.target.files || []);
               e.target.value = '';
-              if (!editor || files.length === 0) return;
+              if (!editor || editor.isDestroyed || files.length === 0) return;
               for (const f of files) {
-                await insertImageFileIntoEditor(editor, f);
+                if (editor.isDestroyed) break;
+                try {
+                  await insertImageFileIntoEditor(editor, f);
+                } catch (err) {
+                  console.error('Errore caricamento immagine:', err);
+                }
               }
             }}
           />
@@ -1209,7 +1280,12 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
 
               <div className="date-block-cal-footer">
                 <span className="date-block-cal-selected">
-                  {format(parseISO(dateBlockDraftIso), 'EEE d MMM yyyy', { locale: it })}
+                  {(() => {
+                    const parsedDraft = parseISO(dateBlockDraftIso);
+                    return Number.isNaN(parsedDraft.getTime())
+                      ? dateBlockDraftIso
+                      : format(parsedDraft, 'EEE d MMM yyyy', { locale: it });
+                  })()}
                 </span>
                 <button
                   type="button"

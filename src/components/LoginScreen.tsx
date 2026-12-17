@@ -49,9 +49,18 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           </span>
         </div>
 
-        {error && <div className="error-banner">{error}</div>}
+        {error && (
+          <div className="error-banner" role="alert">
+            {error}
+          </div>
+        )}
 
-        <button className="google-login-btn" onClick={onGoogleLogin} disabled={loading}>
+        <button
+          type="button"
+          className="google-login-btn"
+          onClick={onGoogleLogin}
+          disabled={loading}
+        >
           <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true">
             <path
               fill="#ffffff"
@@ -64,6 +73,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         <button
           type="button"
           onClick={onContinueOffline}
+          disabled={loading}
           style={{
             display: 'inline-flex',
             alignItems: 'center',

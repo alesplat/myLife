@@ -25,6 +25,8 @@ export const ToolbarPopover: React.FC<ToolbarPopoverProps> = ({
   children,
 }) => {
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const [coords, setCoords] = useState<{
     top: number;
     left: number;
@@ -116,20 +118,24 @@ export const ToolbarPopover: React.FC<ToolbarPopoverProps> = ({
       if (!target) return;
       if (anchorRef.current?.contains(target)) return;
       if (menuRef.current?.contains(target)) return;
-      onClose();
+      onCloseRef.current();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onCloseRef.current();
+      }
     };
     document.addEventListener('mousedown', onOutside);
     document.addEventListener('touchstart', onOutside);
-    document.addEventListener('keydown', onKey);
+    document.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('mousedown', onOutside);
       document.removeEventListener('touchstart', onOutside);
-      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('keydown', onKey, true);
     };
-  }, [open, anchorRef, onClose]);
+  }, [open, anchorRef]);
 
   if (!open || typeof document === 'undefined') return null;
 
@@ -141,7 +147,9 @@ export const ToolbarPopover: React.FC<ToolbarPopoverProps> = ({
       role={role}
       aria-label={ariaLabel}
       onMouseDown={(event) => {
-        if (event.target instanceof Element && event.target.closest('select')) return;
+        if (event.target instanceof Element && event.target.closest('input, textarea, select')) {
+          return;
+        }
         event.preventDefault();
       }}
       style={{

@@ -53,50 +53,59 @@ function findWordRangeAtPos(doc: PMNode, pos: number): TextRange | null {
   const parentStart = $pos.start();
   const offsetInParent = $pos.parentOffset;
 
-  // Build exact character-by-character text buffer with exact doc positions
-  const chars: string[] = [];
-  const positions: number[] = [];
+  // Build exact Unicode code-point buffer with exact doc positions and UTF-16 lengths
+  const units: Array<{ char: string; start: number; end: number }> = [];
   $pos.parent.forEach((child, childOffset) => {
     if (child.isText && child.text) {
-      for (let i = 0; i < child.text.length; i++) {
-        chars.push(child.text[i]);
-        positions.push(parentStart + childOffset + i);
+      const text = child.text;
+      for (let i = 0; i < text.length; ) {
+        const cp = text.codePointAt(i)!;
+        const unitLen = cp > 0xffff ? 2 : 1;
+        units.push({
+          char: text.slice(i, i + unitLen),
+          start: parentStart + childOffset + i,
+          end: parentStart + childOffset + i + unitLen,
+        });
+        i += unitLen;
       }
     } else {
-      chars.push('\u0000');
-      positions.push(parentStart + childOffset);
+      units.push({
+        char: '\u0000',
+        start: parentStart + childOffset,
+        end: parentStart + childOffset + child.nodeSize,
+      });
     }
   });
 
-  if (chars.length === 0) return null;
+  if (units.length === 0) return null;
 
   // Locate index corresponding to offsetInParent
-  let idx = positions.findIndex((p) => p >= parentStart + offsetInParent);
-  if (idx === -1) idx = chars.length - 1;
+  const targetDocPos = parentStart + offsetInParent;
+  let idx = units.findIndex((u) => u.end > targetDocPos);
+  if (idx === -1) idx = units.length - 1;
 
   // If clicked immediately after a word (e.g. space or end of line), snap left into that word
-  if (!WORD_CHAR_RE.test(chars[idx]) && idx > 0 && WORD_CHAR_RE.test(chars[idx - 1])) {
+  if (!WORD_CHAR_RE.test(units[idx].char) && idx > 0 && WORD_CHAR_RE.test(units[idx - 1].char)) {
     idx = idx - 1;
   }
 
-  if (!WORD_CHAR_RE.test(chars[idx])) {
-    // Select contiguous non-word non-null punctuation/space if not on a word
-    if (chars[idx] === '\u0000') return null;
-    const p = positions[idx];
-    return { from: p, to: p + 1 };
+  if (!WORD_CHAR_RE.test(units[idx].char)) {
+    // Select single non-word non-null character if not on a word
+    if (units[idx].char === '\u0000') return null;
+    return { from: units[idx].start, to: units[idx].end };
   }
 
   let startIdx = idx;
   let endIdx = idx;
-  while (startIdx > 0 && WORD_CHAR_RE.test(chars[startIdx - 1])) {
+  while (startIdx > 0 && WORD_CHAR_RE.test(units[startIdx - 1].char)) {
     startIdx--;
   }
-  while (endIdx + 1 < chars.length && WORD_CHAR_RE.test(chars[endIdx + 1])) {
+  while (endIdx + 1 < units.length && WORD_CHAR_RE.test(units[endIdx + 1].char)) {
     endIdx++;
   }
 
-  const from = positions[startIdx];
-  const to = positions[endIdx] + 1;
+  const from = units[startIdx].start;
+  const to = units[endIdx].end;
   return from < to ? { from, to } : null;
 }
 
@@ -116,6 +125,23 @@ export function hasMultiSelection(editor: Editor | null): boolean {
   return Boolean(pluginState && pluginState.ranges.length > 0);
 }
 
+function rangeFullyHasMark(doc: PMNode, from: number, to: number, markType: NonNullable<EditorState['schema']['marks'][string]>): boolean {
+  let hasText = false;
+  let allMarked = true;
+  doc.nodesBetween(from, to, (node) => {
+    if (!allMarked) return false;
+    if (node.isText && node.text) {
+      hasText = true;
+      if (!markType.isInSet(node.marks)) {
+        allMarked = false;
+        return false;
+      }
+    }
+    return true;
+  });
+  return hasText && allMarked;
+}
+
 export function toggleMarkAcrossSelections(editor: Editor, markName: string): boolean {
   if (!editor || editor.isDestroyed) return false;
   const { state, view } = editor;
@@ -125,8 +151,8 @@ export function toggleMarkAcrossSelections(editor: Editor, markName: string): bo
   const ranges = getAllSelectedRanges(state);
   if (ranges.length === 0) return false;
 
-  // If every selected range already has the mark, remove it from all; otherwise add it to all
-  const allHaveMark = ranges.every((r) => state.doc.rangeHasMark(r.from, r.to, markType));
+  // Remove only if every text node across all selected ranges already carries the mark
+  const allHaveMark = ranges.every((r) => rangeFullyHasMark(state.doc, r.from, r.to, markType));
   let tr = state.tr.setMeta(multiSelectionPluginKey, { keep: true } satisfies MultiSelectionMeta);
   for (const r of ranges) {
     if (allHaveMark) {
@@ -319,9 +345,19 @@ export const MultiSelection = Extension.create({
   },
 
   addProseMirrorPlugins() {
+    let cleanupActiveDrag: (() => void) | null = null;
     return [
       new Plugin<MultiSelectionState>({
         key: multiSelectionPluginKey,
+
+        view() {
+          return {
+            destroy() {
+              cleanupActiveDrag?.();
+              cleanupActiveDrag = null;
+            },
+          };
+        },
 
         state: {
           init: () => ({ ranges: [] }),
@@ -385,7 +421,7 @@ export const MultiSelection = Extension.create({
               const targetEl = event.target as HTMLElement | null;
               if (
                 targetEl?.closest(
-                  'button, input, select, textarea, .note-image-toolbar, .note-date-block-header'
+                  'a[href], button, input, select, textarea, .note-image-toolbar, .note-date-block-header'
                 )
               ) {
                 return false;
@@ -447,6 +483,7 @@ export const MultiSelection = Extension.create({
                 }
 
                 // Ctrl + Single-Click / Drag -> save any existing selection, then track live drag
+                cleanupActiveDrag?.();
                 const anchorPos = hit.pos;
                 let initTr = view.state.tr.setSelection(
                   TextSelection.near(view.state.doc.resolve(anchorPos))
@@ -463,6 +500,10 @@ export const MultiSelection = Extension.create({
                 let latestHeadPos = anchorPos;
 
                 const onMouseMove = (moveEv: MouseEvent) => {
+                  if (view.isDestroyed) {
+                    cleanupDrag();
+                    return;
+                  }
                   const moveHit = view.posAtCoords({ left: moveEv.clientX, top: moveEv.clientY });
                   if (!moveHit) return;
                   if (moveHit.pos !== anchorPos) didDrag = true;
@@ -472,14 +513,28 @@ export const MultiSelection = Extension.create({
                   const clampedAnchor = Math.max(0, Math.min(maxPos, anchorPos));
                   const clampedHead = Math.max(0, Math.min(maxPos, latestHeadPos));
                   const tr = view.state.tr
-                    .setSelection(TextSelection.create(view.state.doc, clampedAnchor, clampedHead))
+                    .setSelection(
+                      TextSelection.between(
+                        view.state.doc.resolve(clampedAnchor),
+                        view.state.doc.resolve(clampedHead)
+                      )
+                    )
                     .setMeta(multiSelectionPluginKey, { keep: true } satisfies MultiSelectionMeta);
                   view.dispatch(tr);
                 };
 
-                const onMouseUp = () => {
+                const cleanupDrag = () => {
                   window.removeEventListener('mousemove', onMouseMove);
                   window.removeEventListener('mouseup', onMouseUp);
+                  window.removeEventListener('blur', onMouseUp);
+                  if (cleanupActiveDrag === cleanupDrag) {
+                    cleanupActiveDrag = null;
+                  }
+                };
+
+                const onMouseUp = () => {
+                  cleanupDrag();
+                  if (view.isDestroyed) return;
                   if (didDrag && latestHeadPos !== anchorPos) {
                     const maxPos = view.state.doc.content.size;
                     const from = Math.max(0, Math.min(maxPos, Math.min(anchorPos, latestHeadPos)));
@@ -496,8 +551,10 @@ export const MultiSelection = Extension.create({
                   }
                 };
 
+                cleanupActiveDrag = cleanupDrag;
                 window.addEventListener('mousemove', onMouseMove);
                 window.addEventListener('mouseup', onMouseUp);
+                window.addEventListener('blur', onMouseUp);
                 return true;
               }
 

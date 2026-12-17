@@ -70,39 +70,39 @@ export const InsertMenuButton: React.FC<InsertMenuButtonProps> = ({
 
   const insertGrid = (rows: number, cols: number) => {
     if (!editor || editor.isDestroyed) return;
-    editor.chain().focus().insertTable({ rows, cols, withHeaderRow: true }).run();
+    editor
+      .chain()
+      .focus()
+      .insertTable({ rows, cols, withHeaderRow: true })
+      .command(({ tr }) => {
+        const paragraphType = tr.doc.type.schema.nodes.paragraph;
+        if (!paragraphType) return true;
+        const { $from } = tr.selection;
+        for (let d = $from.depth; d > 0; d--) {
+          const node = $from.node(d);
+          if (node.type.name === 'table') {
+            const tablePos = $from.before(d);
+            const parentDepth = d - 1;
+            const parent = $from.node(parentDepth);
+            const indexInParent = $from.index(parentDepth);
 
-    const { state } = editor;
-    const paragraphType = state.schema.nodes.paragraph;
-    if (paragraphType) {
-      const { $from } = state.selection;
-      for (let d = $from.depth; d > 0; d--) {
-        const node = $from.node(d);
-        if (node.type.name === 'table') {
-          const tablePos = $from.before(d);
-          const parentDepth = d - 1;
-          const parent = $from.node(parentDepth);
-          const indexInParent = $from.index(parentDepth);
+            const needsBelow =
+              indexInParent + 1 >= parent.childCount ||
+              parent.child(indexInParent + 1).type.name !== 'paragraph';
+            const needsAbove = indexInParent === 0;
 
-          const needsBelow =
-            indexInParent + 1 >= parent.childCount ||
-            parent.child(indexInParent + 1).type.name !== 'paragraph';
-          const needsAbove = indexInParent === 0;
-
-          if (needsBelow || needsAbove) {
-            let tr = state.tr;
             if (needsBelow) {
-              tr = tr.insert(tablePos + node.nodeSize, paragraphType.create());
+              tr.insert(tablePos + node.nodeSize, paragraphType.create());
             }
             if (needsAbove) {
-              tr = tr.insert(tablePos, paragraphType.create());
+              tr.insert(tablePos, paragraphType.create());
             }
-            editor.view.dispatch(tr);
+            break;
           }
-          break;
         }
-      }
-    }
+        return true;
+      })
+      .run();
 
     handleClose();
     onApplied?.();

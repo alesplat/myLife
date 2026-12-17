@@ -59,6 +59,21 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
 }) => {
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+  const requestIdRef = useRef(0);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestIdRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const [open, setOpen] = useState(false);
   const [transcribeOpen, setTranscribeOpen] = useState(false);
@@ -91,6 +106,13 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
     [resultMarkdown]
   );
 
+  useEffect(() => {
+    if (!open) {
+      requestIdRef.current += 1;
+      setLoading(false);
+    }
+  }, [open]);
+
   const handleToggle = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
@@ -98,6 +120,7 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
       setOpen(false);
       return;
     }
+    requestIdRef.current += 1;
     onBeforeOpen?.();
     const freshCfg = loadAiConfig();
     setConfig(freshCfg);
@@ -108,10 +131,13 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
     setCustomPrompt('');
     setTranslatePickerOpen(false);
     setCustomTranslateLang('');
+    setLoading(false);
     setError(null);
     setResultMarkdown(null);
     setOpen(true);
-    void fetchWorkerAiStatus().then(setWorkerAiStatus);
+    void fetchWorkerAiStatus().then((status) => {
+      if (mountedRef.current) setWorkerAiStatus(status);
+    });
   };
 
   useLayoutEffect(() => {
@@ -222,6 +248,7 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
     };
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
+        ev.preventDefault();
         ev.stopPropagation();
         setOpen(false);
       }
@@ -232,12 +259,12 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
     };
     document.addEventListener('mousedown', onOutside);
     document.addEventListener('touchstart', onOutside);
-    document.addEventListener('keydown', onKey);
+    document.addEventListener('keydown', onKey, true);
     window.addEventListener(AI_CONFIG_UPDATED_EVENT, onConfigUpdated);
     return () => {
       document.removeEventListener('mousedown', onOutside);
       document.removeEventListener('touchstart', onOutside);
-      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('keydown', onKey, true);
       window.removeEventListener(AI_CONFIG_UPDATED_EVENT, onConfigUpdated);
     };
   }, [open]);
@@ -254,6 +281,7 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
   const activeModel = getActiveModelName(config, provider);
 
   const executeAi = async (action: AiActionId, promptText?: string) => {
+    const reqId = ++requestIdRef.current;
     setSelectedAction(action);
     setError(null);
     setLoading(true);
@@ -266,11 +294,15 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
         sourceText,
         contextTitle: contextLabel,
       });
+      if (!mountedRef.current || reqId !== requestIdRef.current) return;
       setResultMarkdown(out);
     } catch (err) {
+      if (!mountedRef.current || reqId !== requestIdRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (mountedRef.current && reqId === requestIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -278,8 +310,15 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
     if (!resultMarkdown) return;
     try {
       await navigator.clipboard.writeText(resultMarkdown);
+      if (!mountedRef.current) return;
       setCopiedResult(true);
-      setTimeout(() => setCopiedResult(false), 1800);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        if (mountedRef.current) setCopiedResult(false);
+      }, 1800);
     } catch {
       // ignore
     }

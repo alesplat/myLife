@@ -129,11 +129,13 @@ export const TypographyMenuButton: React.FC<TypographyMenuButtonProps> = ({
       <button
         type="button"
         className="tb-btn"
-        disabled={disabled}
+        disabled={disabled || selectionFontSize <= FONT_SIZES[0]}
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => {
           if (disabled) return;
-          onChangeFontSize(selectionFontSize - 2);
+          const minSize = FONT_SIZES[0];
+          const maxSize = FONT_SIZES[FONT_SIZES.length - 1];
+          onChangeFontSize(Math.max(minSize, Math.min(maxSize, selectionFontSize - 2)));
         }}
         title="Riduci dimensione testo selezionato"
       >
@@ -202,11 +204,13 @@ export const TypographyMenuButton: React.FC<TypographyMenuButtonProps> = ({
       <button
         type="button"
         className="tb-btn"
-        disabled={disabled}
+        disabled={disabled || selectionFontSize >= FONT_SIZES[FONT_SIZES.length - 1]}
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => {
           if (disabled) return;
-          onChangeFontSize(selectionFontSize + 2);
+          const minSize = FONT_SIZES[0];
+          const maxSize = FONT_SIZES[FONT_SIZES.length - 1];
+          onChangeFontSize(Math.max(minSize, Math.min(maxSize, selectionFontSize + 2)));
         }}
         title="Aumenta dimensione testo selezionato"
       >

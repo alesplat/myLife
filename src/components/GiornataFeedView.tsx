@@ -11,6 +11,7 @@ import {
   subYears,
   format,
   isSameMonth,
+  isValid,
   parseISO,
 } from 'date-fns';
 import { it } from 'date-fns/locale';
@@ -40,6 +41,7 @@ import {
   Trash2,
   Underline as UnderlineIcon,
   Video,
+  X,
 } from 'lucide-react';
 import { SECTION_PALETTES } from '../theme';
 import {
@@ -147,6 +149,14 @@ const FeedNoteBody: React.FC<FeedNoteBodyProps> = ({
   const lockedNoteId = note.id;
   const noteRef = useRef<Note>(note);
   noteRef.current = note;
+  const onPatchNoteRef = useRef(onPatchNote);
+  const onEditorFocusRef = useRef(onEditorFocus);
+  const onEditorBlurRef = useRef(onEditorBlur);
+  const onSelectionStateChangeRef = useRef(onSelectionStateChange);
+  onPatchNoteRef.current = onPatchNote;
+  onEditorFocusRef.current = onEditorFocus;
+  onEditorBlurRef.current = onEditorBlur;
+  onSelectionStateChangeRef.current = onSelectionStateChange;
   const typographyNote = hasUnwrittenEventComment(note) ? null : note;
   const fontSize = typographyNote?.defaultFontSize ?? defaultNoteFontSize;
   const fontFamily = typographyNote?.defaultFontFamily ?? defaultNoteFontFamily;
@@ -173,15 +183,15 @@ const FeedNoteBody: React.FC<FeedNoteBodyProps> = ({
       if (bodyRef.current && bodyRef.current.scrollHeight > NOTE_PREVIEW_HEIGHT) {
         setExpanded(true);
       }
-      onEditorFocus(ed, noteRef.current);
-      onSelectionStateChange(ed);
+      onEditorFocusRef.current(ed, noteRef.current);
+      onSelectionStateChangeRef.current(ed);
     },
     onBlur: ({ editor: ed, event }) => {
-      onEditorBlur?.(ed, noteRef.current, event);
+      onEditorBlurRef.current?.(ed, noteRef.current, event);
     },
     onSelectionUpdate: ({ editor: ed }) => {
       if (ed.isFocused) {
-        onSelectionStateChange(ed);
+        onSelectionStateChangeRef.current(ed);
       }
     },
     onUpdate: ({ editor: ed }) => {
@@ -189,7 +199,7 @@ const FeedNoteBody: React.FC<FeedNoteBodyProps> = ({
       const html = ed.getHTML();
       if (html !== lastKnownHtmlRef.current) {
         lastKnownHtmlRef.current = html;
-        onPatchNote(lockedNoteId, { contentHtml: html });
+        onPatchNoteRef.current(lockedNoteId, { contentHtml: html });
       }
     },
   });
@@ -433,10 +443,9 @@ const NoteQuickActions: React.FC<NoteQuickActionsProps> = ({
         onMouseDown={(e) => e.preventDefault()}
         onClick={(e) => {
           e.stopPropagation();
-          setMobileActionsOpen((v) => {
-            if (v) setMenu(null);
-            return !v;
-          });
+          const next = !mobileActionsOpen;
+          setMobileActionsOpen(next);
+          if (!next) setMenu(null);
         }}
       >
         <MoreHorizontal size={16} />
@@ -983,6 +992,7 @@ const NoteQuickActions: React.FC<NoteQuickActionsProps> = ({
 };
 
 interface GiornataFeedViewProps {
+  environmentId?: string;
   section: Section;
   sections: Section[];
   allNotes: Note[];
@@ -1040,18 +1050,29 @@ interface SavedGiornataScroll {
   scrollTop: number;
 }
 
-// In-memory only: fresh app open starts on Giornata -> today; switching sections in-app restores last scroll
-let lastGiornataScrollCache: SavedGiornataScroll | null = null;
+// In-memory only, keyed by environmentId: fresh app open starts on today; switching sections restores last scroll
+const lastGiornataScrollCache = new Map<string, SavedGiornataScroll>();
 
-function readSavedGiornataScroll(): SavedGiornataScroll | null {
-  return lastGiornataScrollCache;
+function readSavedGiornataScroll(envKey: string): SavedGiornataScroll | null {
+  return lastGiornataScrollCache.get(envKey) ?? null;
 }
 
-function writeSavedGiornataScroll(state: SavedGiornataScroll): void {
-  lastGiornataScrollCache = state;
+function writeSavedGiornataScroll(envKey: string, state: SavedGiornataScroll): void {
+  lastGiornataScrollCache.set(envKey, state);
+}
+
+function safeParseDateIso(iso: string, fallback = new Date()): Date {
+  const parsed = parseISO(iso);
+  return isValid(parsed) ? parsed : fallback;
+}
+
+function safeFormatDateIso(iso: string, pattern: string): string {
+  const parsed = parseISO(iso);
+  return isValid(parsed) ? format(parsed, pattern, { locale: it }) : iso;
 }
 
 export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
+  environmentId = 'default',
   section,
   sections,
   allNotes,
@@ -1084,16 +1105,37 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   focusTitleNoteId,
   onConsumeFocusTitle,
   searchJumpTarget = null,
+  onClearSearchHighlight,
   defaultNoteFontSize = DEFAULT_FONT_SIZE,
   defaultNoteFontFamily = DEFAULT_FONT_FAMILY,
   defaultNoteLineHeight = DEFAULT_LINE_HEIGHT,
 }) => {
-  const todayIso = format(new Date(), 'yyyy-MM-dd');
+  const [todayIso, setTodayIso] = useState<string>(() => format(new Date(), 'yyyy-MM-dd'));
+  useEffect(() => {
+    const syncToday = () => {
+      const current = format(new Date(), 'yyyy-MM-dd');
+      setTodayIso((prev) => (prev === current ? prev : current));
+    };
+    const interval = window.setInterval(syncToday, 60_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncToday();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
   const hideDaysWithoutNotes = dateVisibility !== 'all';
   const includeCalendarEvents = dateVisibility === 'notes-and-events';
+  const envScrollKey = environmentId || 'default';
+  const envScrollKeyRef = useRef(envScrollKey);
+  envScrollKeyRef.current = envScrollKey;
   const initialSavedScrollRef = useRef<SavedGiornataScroll | null>(
-    searchJumpTarget ? null : readSavedGiornataScroll()
+    searchJumpTarget ? null : readSavedGiornataScroll(envScrollKey)
   );
+  const lastScrollTopRef = useRef<number>(initialSavedScrollRef.current?.scrollTop ?? 0);
 
   // Continuous visible date window (restore last viewed range in Giornata if available)
   const [rangeStartIso, setRangeStartIso] = useState<string>(
@@ -1110,7 +1152,9 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   // Calendar popover state (opened by clicking any date in the feed or header)
   const [revealedDateIso, setRevealedDateIso] = useState<string | null>(null);
   const [showCalendarPopover, setShowCalendarPopover] = useState(false);
-  const [calendarMonthDate, setCalendarMonthDate] = useState<Date>(() => parseISO(selectedDateIso));
+  const [calendarMonthDate, setCalendarMonthDate] = useState<Date>(() =>
+    safeParseDateIso(selectedDateIso)
+  );
   const [scrollJumpToken, setScrollJumpToken] = useState(0);
 
   // Shared sticky toolbar state bound to whichever TipTap editor is focused
@@ -1119,6 +1163,8 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   const [editingEventNoteId, setEditingEventNoteId] = useState<string | null>(null);
   const [eventCommentDraft, setEventCommentDraft] = useState<Note | null>(null);
   const eventCommentDraftRef = useRef<Note | null>(null);
+  const notesInSectionRef = useRef<Note[]>(notesInSection);
+  notesInSectionRef.current = notesInSection;
   const updateEventCommentDraft = useCallback((note: Note | null) => {
     eventCommentDraftRef.current = note;
     setEventCommentDraft(note);
@@ -1147,11 +1193,21 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   }, [saveEventCommentDraft, updateEventCommentDraft]);
 
   const [fullscreenNoteId, setFullscreenNoteId] = useState<string | null>(null);
+  const fullscreenNoteIdRef = useRef<string | null>(fullscreenNoteId);
+  fullscreenNoteIdRef.current = fullscreenNoteId;
   const fullscreenSavedNote = fullscreenNoteId
     ? notesInSection.find((note) => note.id === fullscreenNoteId && !note.deleted)
     : undefined;
   const fullscreenNote = fullscreenSavedNote ??
     (eventCommentDraft?.id === fullscreenNoteId ? eventCommentDraft : null);
+  useEffect(() => {
+    if (fullscreenNoteId && !fullscreenNote) {
+      setFullscreenNoteId(null);
+      setFocusedNoteId((cur) => (cur === fullscreenNoteId ? null : cur));
+      setActiveEditor(null);
+    }
+  }, [fullscreenNoteId, fullscreenNote]);
+
   const [selectionFontSize, setSelectionFontSize] = useState<number>(defaultNoteFontSize);
   const [selectionFontFamily, setSelectionFontFamily] = useState<string>(defaultNoteFontFamily);
   const [selectionLineHeight, setSelectionLineHeight] = useState<string>(defaultNoteLineHeight);
@@ -1198,18 +1254,40 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   const mobileKbdBridgeRef = useRef<HTMLTextAreaElement | null>(null);
   const isPickingImageRef = useRef<boolean>(false);
   const pendingImageEditorRef = useRef<Editor | null>(null);
+  const imagePickerCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => imagePickerCleanupRef.current?.(), []);
 
   const openImagePicker = useCallback(() => {
     if (!activeEditor || activeEditor.isDestroyed) return;
+    imagePickerCleanupRef.current?.();
     isPickingImageRef.current = true;
     pendingImageEditorRef.current = activeEditor;
+    let resetTimer: number | null = null;
+    const input = imageInputRef.current;
+    const cleanup = () => {
+      window.removeEventListener('focus', onWindowFocus);
+      input?.removeEventListener('cancel', onCancel);
+      if (resetTimer !== null) {
+        window.clearTimeout(resetTimer);
+        resetTimer = null;
+      }
+      imagePickerCleanupRef.current = null;
+    };
+    const onCancel = () => {
+      isPickingImageRef.current = false;
+      pendingImageEditorRef.current = null;
+      cleanup();
+    };
     const onWindowFocus = () => {
-      window.setTimeout(() => {
+      resetTimer = window.setTimeout(() => {
         isPickingImageRef.current = false;
+        cleanup();
       }, 500);
     };
+    imagePickerCleanupRef.current = cleanup;
     window.addEventListener('focus', onWindowFocus, { once: true });
-    imageInputRef.current?.click();
+    input?.addEventListener('cancel', onCancel, { once: true });
+    input?.click();
   }, [activeEditor]);
 
   const handleEventTitleChange = useCallback(
@@ -1249,22 +1327,24 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     [eventTitleOverrides, onUpdateEventTitleOverrides, onPatchNote]
   );
 
-  const closeFullscreen = useCallback(() => {
+  const closeFullscreen = useCallback((skipDiscard = false) => {
     if (fullscreenNoteId) {
       const fsNote = fullscreenNote;
-      finishEventCommentDraft(fullscreenNoteId);
-      if (fsNote?.linkedEvent && isNoteContentEmpty(fsNote.contentHtml)) {
-        setEditingEventNoteId((cur) => (cur === fsNote.id ? null : cur));
-        setRevealedDateIso((cur) => (cur === fsNote.dateIso ? null : cur));
-      } else if (
-        fsNote &&
-        !fsNote.linkedEvent &&
-        !fsNote.syncGroupId &&
-        !fsNote.title.trim() &&
-        isNoteContentEmpty(fsNote.contentHtml)
-      ) {
-        onDiscardEmptyNote(fsNote.id);
-        setRevealedDateIso((cur) => (cur === fsNote.dateIso ? null : cur));
+      if (!skipDiscard) {
+        finishEventCommentDraft(fullscreenNoteId);
+        if (fsNote?.linkedEvent && isNoteContentEmpty(fsNote.contentHtml)) {
+          setEditingEventNoteId((cur) => (cur === fsNote.id ? null : cur));
+          setRevealedDateIso((cur) => (cur === fsNote.dateIso ? null : cur));
+        } else if (
+          fsNote &&
+          !fsNote.linkedEvent &&
+          !fsNote.syncGroupId &&
+          !fsNote.title.trim() &&
+          isNoteContentEmpty(fsNote.contentHtml)
+        ) {
+          onDiscardEmptyNote(fsNote.id);
+          setRevealedDateIso((cur) => (cur === fsNote.dateIso ? null : cur));
+        }
       }
       setFocusedNoteId(null);
       setAutoFocusNoteId(null);
@@ -1286,7 +1366,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
       const target = e.target as HTMLElement | null;
       if (!target) return;
       if (toolbarRef.current?.contains(target)) return;
-      if (target.closest('[data-toolbar-popover="true"], .modal-overlay')) return;
+      if (target.closest('[data-toolbar-popover="true"], .modal-overlay, dialog[open]')) return;
       if (cursorBannerRef.current?.contains(target)) return;
       if (target.closest('.giornata-note-card') || target.closest('.giornata-event-card')) {
         return;
@@ -1327,11 +1407,19 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     finishEventCommentDraft,
   ]);
 
-  // Close fullscreen overlay on Escape
+  // Close fullscreen overlay on Escape (unless a popover or modal is consuming it)
   useEffect(() => {
     if (!fullscreenNoteId) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeFullscreen();
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (
+        document.querySelector(
+          '.modal-overlay, dialog[open], [data-toolbar-popover="true"], .ai-popover-menu, .selection-ai-bubble, .m3-dropdown-menu'
+        )
+      ) {
+        return;
+      }
+      closeFullscreen();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
@@ -1340,22 +1428,26 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   // Close calendar popover on outside click / Escape
   useEffect(() => {
     if (!showCalendarPopover) return;
-    const handleOutside = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (calPopoverRef.current && !calPopoverRef.current.contains(target)) {
+    const handleOutside = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node | null;
+      if (target && calPopoverRef.current && !calPopoverRef.current.contains(target)) {
         setShowCalendarPopover(false);
       }
     };
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
         setShowCalendarPopover(false);
       }
     };
     document.addEventListener('mousedown', handleOutside);
-    document.addEventListener('keydown', handleKey);
+    document.addEventListener('touchstart', handleOutside, { passive: true });
+    document.addEventListener('keydown', handleKey, true);
     return () => {
       document.removeEventListener('mousedown', handleOutside);
-      document.removeEventListener('keydown', handleKey);
+      document.removeEventListener('touchstart', handleOutside);
+      document.removeEventListener('keydown', handleKey, true);
     };
   }, [showCalendarPopover]);
 
@@ -1363,7 +1455,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   useEffect(() => {
     const dateChanged = prevSelectedDateIsoRef.current !== selectedDateIso;
     prevSelectedDateIsoRef.current = selectedDateIso;
-    setCalendarMonthDate(parseISO(selectedDateIso));
+    setCalendarMonthDate(safeParseDateIso(selectedDateIso));
     if (!dateChanged) return;
     if (selectedDateIso < rangeStartIso || selectedDateIso > rangeEndIso) {
       const range = giornataCalendarRange(selectedDateIso);
@@ -1380,7 +1472,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   const editingDateIso = eventCommentDraft?.dateIso ??
     notesInSection.find((note) => note.id === focusTitleNoteId)?.dateIso ??
     notesInSection.find((note) => note.id === focusedNoteId)?.dateIso;
-  const yearAgoIso = format(subYears(parseISO(todayIso), 1), 'yyyy-MM-dd');
+  const yearAgoIso = format(startOfMonth(subYears(safeParseDateIso(todayIso), 1)), 'yyyy-MM-dd');
   const [extraHistoryStartIso, setExtraHistoryStartIso] = useState<string | null>(null);
   const historyStartIso = extraHistoryStartIso && extraHistoryStartIso < yearAgoIso
     ? extraHistoryStartIso
@@ -1414,8 +1506,8 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
       ).sort();
     }
 
-    const start = parseISO(rangeStartIso);
-    const end = parseISO(rangeEndIso);
+    const start = safeParseDateIso(rangeStartIso);
+    const end = safeParseDateIso(rangeEndIso);
     return start > end
       ? [selectedDateIso]
       : eachDayOfInterval({ start, end }).map((date) => format(date, 'yyyy-MM-dd'));
@@ -1440,7 +1532,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     const loadedEdge = direction < 0 ? start : rangeEndIso;
     const shownEdge = direction < 0 ? feedDays[0] : feedDays[feedDays.length - 1];
     const boundary = hideDaysWithoutNotes && shownEdge ? shownEdge.slice(0, 7) + '-01' : loadedEdge;
-    const month = addMonths(parseISO(boundary), direction);
+    const month = addMonths(safeParseDateIso(boundary), direction);
 
     if (hideDaysWithoutNotes) {
       const key = format(month, 'yyyy-MM');
@@ -1472,7 +1564,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     if (!hideDaysWithoutNotes || !revealedDateIso) return;
     const dismissOnOutsideClick = (event: MouseEvent) => {
       if (!(event.target instanceof Element)) return;
-      if (event.target.closest('.giornata-sticky-header, .modal-overlay, [data-toolbar-popover="true"]')) return;
+      if (event.target.closest('.giornata-sticky-header, .modal-overlay, dialog[open], [data-toolbar-popover="true"]')) return;
       if (event.target.closest('[data-giornata-date]')?.getAttribute('data-giornata-date') !== revealedDateIso) {
         setRevealedDateIso(null);
       }
@@ -1492,7 +1584,8 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     const rawOffsetFromTop = scroller.scrollTop + (elRect.top - scrollerRect.top);
     const targetTop = Math.max(0, Math.round(rawOffsetFromTop - 8));
     scroller.scrollTop = targetTop;
-    writeSavedGiornataScroll({
+    lastScrollTopRef.current = scroller.scrollTop;
+    writeSavedGiornataScroll(envScrollKeyRef.current, {
       rangeStartIso: rangeWindowRef.current.start,
       rangeEndIso: rangeWindowRef.current.end,
       scrollTop: scroller.scrollTop,
@@ -1507,9 +1600,11 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
       if (scroller) {
         pendingRestoreScrollTopRef.current = null;
         scroller.scrollTop = savedTop;
+        lastScrollTopRef.current = savedTop;
         requestAnimationFrame(() => {
           if (feedScrollRef.current) {
             feedScrollRef.current.scrollTop = savedTop;
+            lastScrollTopRef.current = savedTop;
           }
         });
       }
@@ -1558,6 +1653,10 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   // Persist exact scroll position on scroll and before unmounting Giornata
   const scrollSaveTimerRef = useRef<number | null>(null);
   const handleFeedScroll = useCallback(() => {
+    const scrollerNow = feedScrollRef.current;
+    if (scrollerNow) {
+      lastScrollTopRef.current = scrollerNow.scrollTop;
+    }
     if (scrollSaveTimerRef.current !== null) {
       window.clearTimeout(scrollSaveTimerRef.current);
     }
@@ -1565,7 +1664,8 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
       scrollSaveTimerRef.current = null;
       const scroller = feedScrollRef.current;
       if (!scroller) return;
-      writeSavedGiornataScroll({
+      lastScrollTopRef.current = scroller.scrollTop;
+      writeSavedGiornataScroll(envScrollKeyRef.current, {
         rangeStartIso: rangeWindowRef.current.start,
         rangeEndIso: rangeWindowRef.current.end,
         scrollTop: scroller.scrollTop,
@@ -1581,14 +1681,12 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
       if (jumpRetryTimerRef.current !== null) {
         window.clearTimeout(jumpRetryTimerRef.current);
       }
-      const scroller = feedScrollRef.current;
-      if (scroller) {
-        writeSavedGiornataScroll({
-          rangeStartIso: rangeWindowRef.current.start,
-          rangeEndIso: rangeWindowRef.current.end,
-          scrollTop: scroller.scrollTop,
-        });
-      }
+      const scrollTop = feedScrollRef.current?.scrollTop ?? lastScrollTopRef.current;
+      writeSavedGiornataScroll(envScrollKeyRef.current, {
+        rangeStartIso: rangeWindowRef.current.start,
+        rangeEndIso: rangeWindowRef.current.end,
+        scrollTop,
+      });
     };
   }, []);
 
@@ -1600,6 +1698,9 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
       (n) => !n.deleted && n.id === searchJumpTarget.noteId
     );
     if (!targetNote) return;
+
+    pinToInitialDateRef.current = null;
+    pendingRestoreScrollTopRef.current = null;
 
     // Ensure the target note's date is inside the visible range first
     if (targetNote.dateIso < rangeStartIso || targetNote.dateIso > rangeEndIso) {
@@ -1624,15 +1725,19 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     setFocusedNoteId(targetNote.id);
 
     // Wait 2 frames so ProseMirror search highlight decorations are painted in DOM
+    let raf2 = 0;
     const raf1 = requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
         const matchEl = cardEl.querySelector('.giorno-search-match') as HTMLElement | null;
         const scrollTarget = matchEl || cardEl;
         scrollTarget.scrollIntoView({ behavior: 'smooth', block: 'center' });
       });
     });
 
-    return () => cancelAnimationFrame(raf1);
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
   }, [searchJumpTarget, notesInSection, visibleDays, rangeStartIso, rangeEndIso, hideDaysWithoutNotes, daysWithNotes]);
 
   // Index notes by dateIso sorted chronologically ASC so each new note appears BELOW existing ones
@@ -1798,7 +1903,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   const handleEditorBlur = useCallback(
     (ed: Editor, _note: Note, event?: FocusEvent) => {
       if (isPickingImageRef.current) return;
-      if (fullscreenNoteId) return;
+      if (fullscreenNoteIdRef.current) return;
       const nextTarget = (event?.relatedTarget as Element | null) || null;
       if (nextTarget) {
         if (toolbarRef.current?.contains(nextTarget)) return;
@@ -1806,18 +1911,17 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
         if (nextTarget.closest('.ai-popover-menu') || nextTarget.closest('.selection-ai-bubble')) {
           return;
         }
-        if (nextTarget.closest('.modal-overlay')) return;
+        if (nextTarget.closest('.modal-overlay, dialog[open]')) return;
         if (cursorBannerRef.current?.contains(nextTarget)) return;
         if (ed.view?.dom && ed.view.dom.contains(nextTarget)) return;
       } else if (
-        document.querySelector('.modal-overlay') ||
-        document.querySelector('.ai-popover-menu')
+        document.querySelector('.modal-overlay, dialog[open], .ai-popover-menu')
       ) {
         return;
       }
       setActiveEditor((cur) => (cur === ed ? null : cur));
     },
-    [fullscreenNoteId]
+    []
   );
 
   const toggleActiveMark = (mark: 'bold' | 'italic' | 'underline' | 'strike') => {
@@ -1971,16 +2075,20 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
         updateEventCommentDraft(firstEdit);
         void saveEventCommentDraft(firstEdit)?.catch(() => {});
       }
-    } else if (hasUnwrittenEventComment(note) && patch.contentHtml !== undefined) {
+      return;
+    }
+    const latestNote =
+      notesInSectionRef.current.find((n) => n.id === note.id && !n.deleted) ?? note;
+    if (hasUnwrittenEventComment(latestNote) && patch.contentHtml !== undefined) {
       if (isNoteContentEmpty(patch.contentHtml)) return;
-      onPatchNote(note.id, {
+      onPatchNote(latestNote.id, {
         ...patch,
         defaultFontSize: defaultNoteFontSize,
         defaultFontFamily: defaultNoteFontFamily,
         defaultLineHeight: defaultNoteLineHeight,
       });
     } else {
-      onPatchNote(note.id, patch);
+      onPatchNote(latestNote.id, patch);
     }
   };
 
@@ -2049,7 +2157,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
             >
               <Calendar size={12} />
               <span style={{ textTransform: 'capitalize' }}>
-                {format(parseISO(activeContextDateIso), 'EEE d MMM yyyy', { locale: it })}
+                {safeFormatDateIso(activeContextDateIso, 'EEE d MMM yyyy')}
               </span>
               <ChevronDown
                 size={12}
@@ -2065,6 +2173,21 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
             >
               Oggi
             </button>
+
+            {searchJumpTarget?.query && onClearSearchHighlight && (
+              <span className="meta-chip search-highlight-chip">
+                Evidenziato: «{searchJumpTarget.query}»
+                <button
+                  type="button"
+                  title="Rimuovi evidenziazione ricerca"
+                  aria-label="Rimuovi evidenziazione ricerca"
+                  onClick={() => onClearSearchHighlight()}
+                  style={{ display: 'inline-flex', marginLeft: 3 }}
+                >
+                  <X size={11} />
+                </button>
+              </span>
+            )}
 
             {focusedNoteObj && (
               <button
@@ -2260,6 +2383,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
               onChange={async (e) => {
                 const files = Array.from(e.target.files || []);
                 e.target.value = '';
+                imagePickerCleanupRef.current?.();
                 const targetEd =
                   pendingImageEditorRef.current && !pendingImageEditorRef.current.isDestroyed
                     ? pendingImageEditorRef.current
@@ -2268,7 +2392,12 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                 isPickingImageRef.current = false;
                 if (!targetEd || targetEd.isDestroyed || files.length === 0) return;
                 for (const f of files) {
-                  await insertImageFileIntoEditor(targetEd, f);
+                  if (targetEd.isDestroyed) break;
+                  try {
+                    await insertImageFileIntoEditor(targetEd, f);
+                  } catch (err) {
+                    console.error('Errore caricamento immagine:', err);
+                  }
                 }
               }}
             />
@@ -2312,8 +2441,8 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
             const month = dayIso.slice(0, 7);
             const startsMonth = index === 0 || month !== feedDays[index - 1].slice(0, 7);
             const divider = startsMonth ? (
-              <h2 className="giornata-month-divider" data-giornata-month={month} key={month}>
-                <span>{format(parseISO(month + '-01'), 'MMMM yyyy', { locale: it })}</span>
+              <h2 className="giornata-month-divider" data-giornata-month={month} key={`month-${month}`}>
+                <span>{safeFormatDateIso(month + '-01', 'MMMM yyyy')}</span>
               </h2>
             ) : null;
             if (dayIso === month) return divider;
@@ -2371,134 +2500,144 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                 return a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
               });
 
-            return [
-              divider,
-              <section
-                key={dayIso}
-                data-giornata-date={dayIso}
-                ref={(el) => {
-                  if (el) dayRefs.current.set(dayIso, el);
-                  else dayRefs.current.delete(dayIso);
-                }}
-                className={`giornata-day-block ${isToday ? 'is-today' : ''} ${
-                  isEditingDay ? 'is-active-day' : ''
-                }`}
-              >
-                {/* Clickable Date Header -> opens quick calendar popover */}
-                <div className="giornata-day-header">
-                  <button
-                    type="button"
-                    className="giornata-date-trigger"
-                    onClick={() => openCalendarOnDate(dayIso)}
-                    title="Clicca per aprire il calendario e passare velocemente a un'altra data"
-                  >
-                    {isToday && <span className="giornata-today-chip">Oggi</span>}
-                    {isEditingDay && !isToday && (
-                      <span className="giornata-active-day-chip">
-                        <span className="giornata-cursor-pulse" /> In modifica
+            return (
+              <React.Fragment key={dayIso}>
+                {divider}
+                <section
+                  data-giornata-date={dayIso}
+                  ref={(el) => {
+                    if (el) dayRefs.current.set(dayIso, el);
+                    else dayRefs.current.delete(dayIso);
+                  }}
+                  className={`giornata-day-block ${isToday ? 'is-today' : ''} ${
+                    isEditingDay ? 'is-active-day' : ''
+                  }`}
+                >
+                  {/* Clickable Date Header -> opens quick calendar popover */}
+                  <div className="giornata-day-header">
+                    <button
+                      type="button"
+                      className="giornata-date-trigger"
+                      onClick={() => openCalendarOnDate(dayIso)}
+                      title="Clicca per aprire il calendario e passare velocemente a un'altra data"
+                    >
+                      {isToday && <span className="giornata-today-chip">Oggi</span>}
+                      {isEditingDay && !isToday && (
+                        <span className="giornata-active-day-chip">
+                          <span className="giornata-cursor-pulse" /> In modifica
+                        </span>
+                      )}
+                      <span className="giornata-date-heading">
+                        <span className="date-full">
+                          {safeFormatDateIso(dayIso, 'EEEE d MMMM yyyy')}
+                        </span>
+                        <span className="date-short">
+                          {safeFormatDateIso(dayIso, 'EEE d MMM yyyy')}
+                        </span>
                       </span>
-                    )}
-                    <span className="giornata-date-heading">
-                      <span className="date-full">
-                        {format(parseISO(dayIso), 'EEEE d MMMM yyyy', { locale: it })}
-                      </span>
-                      <span className="date-short">
-                        {format(parseISO(dayIso), 'EEE d MMM yyyy', { locale: it })}
-                      </span>
-                    </span>
-                    <Calendar size={13} className="giornata-date-cal-icon" />
-                  </button>
+                      <Calendar size={13} className="giornata-date-cal-icon" />
+                    </button>
 
-                  <button
-                    type="button"
-                    className="pill-btn tonal giornata-add-btn"
-                    onClick={() => handleCreateAndFocus(dayIso)}
-                  >
-                    <Plus size={12} /> Nuova nota
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      className="pill-btn tonal giornata-add-btn"
+                      onClick={() => handleCreateAndFocus(dayIso)}
+                    >
+                      <Plus size={12} /> Nuova nota
+                    </button>
+                  </div>
 
-                {/* Scheduled Calendar Appointments for this day */}
-                {dayEvents.length > 0 && (
-                  <div className="giornata-events-list">
-                    {dayEvents.map((ev) => {
-                      const savedNote = eventNoteMap.get(ev.id);
-                      const draft =
-                        eventCommentDraft?.linkedEvent?.id === ev.id ? eventCommentDraft : null;
-                      const linkedNote = savedNote ?? draft;
-                      const hasContent = Boolean(linkedNote && !isNoteContentEmpty(linkedNote.contentHtml));
-                      const isEditingEmpty = Boolean(
-                        linkedNote && editingEventNoteId === linkedNote.id
-                      );
-                      const showEventEditor = Boolean(linkedNote && (hasContent || isEditingEmpty));
-                      const isFocused = Boolean(
-                        showEventEditor &&
-                          linkedNote &&
-                          linkedNote.id === currentHighlightedNoteId
-                      );
-                      const displayEventTitle =
-                        ev.id in eventTitleOverrides
-                          ? eventTitleOverrides[ev.id]
-                          : ev.title || linkedNote?.title?.trim() || '';
-                      const effectiveStart = ev.startTime || linkedNote?.linkedEvent?.startTime || '';
-                      const effectiveEnd = ev.endTime ?? linkedNote?.linkedEvent?.endTime ?? '';
-                      const effectiveEvent = {
-                        ...ev,
-                        title: displayEventTitle.trim() || ev.title,
-                        startTime: effectiveStart,
-                        endTime: effectiveEnd,
-                      };
-                      const openComments = () => openEventComment(dayIso, effectiveEvent, savedNote);
-                      return (
-                        <div
-                          key={ev.id}
-                          ref={(el) => {
-                            if (!linkedNote) return;
-                            if (el) noteCardRefs.current.set(linkedNote.id, el);
-                            else noteCardRefs.current.delete(linkedNote.id);
-                          }}
-                          tabIndex={-1}
-                          draggable={Boolean(linkedNote && hasContent)}
-                          onDragStart={
-                            linkedNote && hasContent
-                              ? (e) => {
-                                  if ((e.target as HTMLElement | null)?.closest('.note-image-node, .ProseMirror')) {
-                                    return;
+                  {/* Scheduled Calendar Appointments for this day */}
+                  {dayEvents.length > 0 && (
+                    <div className="giornata-events-list">
+                      {dayEvents.map((ev) => {
+                        const savedNote = eventNoteMap.get(ev.id);
+                        const draft =
+                          eventCommentDraft?.linkedEvent?.id === ev.id ? eventCommentDraft : null;
+                        const linkedNote = savedNote ?? draft;
+                        const hasContent = Boolean(linkedNote && !isNoteContentEmpty(linkedNote.contentHtml));
+                        const isEditingEmpty = Boolean(
+                          linkedNote && editingEventNoteId === linkedNote.id
+                        );
+                        const showEventEditor = Boolean(linkedNote && (hasContent || isEditingEmpty));
+                        const isFocused = Boolean(
+                          showEventEditor &&
+                            linkedNote &&
+                            linkedNote.id === currentHighlightedNoteId
+                        );
+                        const displayEventTitle =
+                          ev.id in eventTitleOverrides
+                            ? eventTitleOverrides[ev.id]
+                            : ev.title || linkedNote?.title?.trim() || '';
+                        const effectiveStart = ev.startTime || linkedNote?.linkedEvent?.startTime || '';
+                        const effectiveEnd = ev.endTime ?? linkedNote?.linkedEvent?.endTime ?? '';
+                        const effectiveEvent = {
+                          ...ev,
+                          title: displayEventTitle.trim() || ev.title,
+                          startTime: effectiveStart,
+                          endTime: effectiveEnd,
+                        };
+                        const openComments = () => openEventComment(dayIso, effectiveEvent, savedNote);
+                        return (
+                          <div
+                            key={ev.id}
+                            ref={(el) => {
+                              if (!linkedNote) return;
+                              if (el) noteCardRefs.current.set(linkedNote.id, el);
+                              else noteCardRefs.current.delete(linkedNote.id);
+                            }}
+                            tabIndex={-1}
+                            draggable={Boolean(linkedNote && hasContent)}
+                            onDragStart={
+                              linkedNote && hasContent
+                                ? (e) => {
+                                    if ((e.target as HTMLElement | null)?.closest('.note-image-node, .ProseMirror')) {
+                                      return;
+                                    }
+                                    if (!savedNote) void saveEventCommentDraft(linkedNote)?.catch(() => {});
+                                    e.dataTransfer.effectAllowed = 'copyMove';
+                                    e.dataTransfer.setData(NOTE_DRAG_MIME, linkedNote.id);
+                                    e.dataTransfer.setData('text/plain', linkedNote.id);
                                   }
-                                  if (!savedNote) void saveEventCommentDraft(linkedNote)?.catch(() => {});
-                                  e.dataTransfer.effectAllowed = 'copyMove';
-                                  e.dataTransfer.setData(NOTE_DRAG_MIME, linkedNote.id);
-                                  e.dataTransfer.setData('text/plain', linkedNote.id);
+                                : undefined
+                            }
+                            className={`giornata-event-card ${isFocused ? 'focused' : ''} ${
+                              linkedNote && searchJumpTarget?.noteId === linkedNote.id
+                                ? 'search-jump-card'
+                                : ''
+                            }`}
+                            onBlur={(e) => {
+                              if (isPickingImageRef.current) return;
+                              if (!linkedNote) return;
+                              if (fullscreenNoteIdRef.current === linkedNote.id) return;
+                              const card = e.currentTarget;
+                              const noteId = linkedNote.id;
+                              const leaveEventCard = (nextTarget: Node | null) => {
+                                if (
+                                  nextTarget &&
+                                  (card.contains(nextTarget) ||
+                                    toolbarRef.current?.contains(nextTarget) ||
+                                    cursorBannerRef.current?.contains(nextTarget) ||
+                                    (nextTarget instanceof Element &&
+                                      nextTarget.closest(
+                                        '[data-toolbar-popover="true"], .modal-overlay, dialog[open]'
+                                      )))
+                                ) {
+                                  return;
                                 }
-                              : undefined
-                          }
-                          className={`giornata-event-card ${isFocused ? 'focused' : ''} ${
-                            linkedNote && searchJumpTarget?.noteId === linkedNote.id
-                              ? 'search-jump-card'
-                              : ''
-                          }`}
-                          onBlur={(e) => {
-                            if (isPickingImageRef.current) return;
-                            if (!linkedNote) return;
-                            if (fullscreenNoteId === linkedNote.id) return;
-                            const nextTarget = e.relatedTarget as Node | null;
-                            if (nextTarget && e.currentTarget.contains(nextTarget)) return;
-                            if (nextTarget && toolbarRef.current?.contains(nextTarget)) return;
-                            if (
-                              nextTarget instanceof Element &&
-                              nextTarget.closest('[data-toolbar-popover="true"], .modal-overlay')
-                            ) {
-                              return;
-                            }
-                            if (nextTarget && cursorBannerRef.current?.contains(nextTarget)) return;
-                            setFocusedNoteId((cur) => (cur === linkedNote.id ? null : cur));
-                            if (focusedNoteId === linkedNote.id) {
-                              setActiveEditor(null);
-                            }
-                            finishEventCommentDraft(linkedNote.id);
-                            setEditingEventNoteId((cur) => (cur === linkedNote.id ? null : cur));
-                            setAutoFocusNoteId((cur) => (cur === linkedNote.id ? null : cur));
-                          }}
+                                setFocusedNoteId((cur) => (cur === noteId ? null : cur));
+                                setActiveEditor((current) =>
+                                  current && !current.isDestroyed && card.contains(current.view.dom)
+                                    ? null
+                                    : current
+                                );
+                                finishEventCommentDraft(noteId);
+                                setEditingEventNoteId((cur) => (cur === noteId ? null : cur));
+                                setAutoFocusNoteId((cur) => (cur === noteId ? null : cur));
+                              };
+                              if (e.relatedTarget) leaveEventCard(e.relatedTarget);
+                              else requestAnimationFrame(() => leaveEventCard(document.activeElement));
+                            }}
                           onClick={() => {
                             onSelectDate(dayIso);
                             if (linkedNote && showEventEditor) {
@@ -2708,14 +2847,14 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                           }`}
                           tabIndex={-1}
                           onBlur={(event) => {
-                            if (isPickingImageRef.current || fullscreenNoteId === note.id) return;
+                            if (isPickingImageRef.current || fullscreenNoteIdRef.current === note.id) return;
                             const card = event.currentTarget;
                             const leaveCard = (nextTarget: Node | null) => {
                               if (nextTarget && (
                                 card.contains(nextTarget) || toolbarRef.current?.contains(nextTarget) ||
                                 cursorBannerRef.current?.contains(nextTarget) ||
                                 (nextTarget instanceof Element &&
-                                  nextTarget.closest('[data-toolbar-popover="true"], .modal-overlay'))
+                                  nextTarget.closest('[data-toolbar-popover="true"], .modal-overlay, dialog[open]'))
                               )) return;
                               setFocusedNoteId((cur) => (cur === note.id ? null : cur));
                               setAutoFocusNoteId((cur) => (cur === note.id ? null : cur));
@@ -2836,8 +2975,9 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                     })}
                   </div>
                 )}
-              </section>,
-            ];
+                </section>
+              </React.Fragment>
+            );
           })}
 
           <div className="giornata-range-loader">
@@ -2865,10 +3005,18 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
           : '';
         const fsStartTime = originalFsEvent?.startTime || fsNote.linkedEvent?.startTime || '';
         const fsEndTime = originalFsEvent?.endTime ?? fsNote.linkedEvent?.endTime ?? '';
+        const focusFullscreenEditor = () => {
+          if (activeEditor && !activeEditor.isDestroyed) {
+            activeEditor.commands.focus('start');
+            return;
+          }
+          const pm = document.querySelector('.giornata-fullscreen-body .ProseMirror') as HTMLElement | null;
+          pm?.focus();
+        };
         return (
           <div
             className="giornata-fullscreen-overlay"
-            onClick={closeFullscreen}
+            onClick={() => closeFullscreen()}
             role="dialog"
             aria-modal="true"
             aria-label="Nota a tutto schermo"
@@ -2881,10 +3029,10 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                   <span>›</span>
                   <span style={{ textTransform: 'capitalize' }}>
                     <span className="date-full">
-                      {format(parseISO(fsNote.dateIso), 'EEEE d MMMM yyyy', { locale: it })}
+                      {safeFormatDateIso(fsNote.dateIso, 'EEEE d MMMM yyyy')}
                     </span>
                     <span className="date-short">
-                      {format(parseISO(fsNote.dateIso), 'EEE d MMM yyyy', { locale: it })}
+                      {safeFormatDateIso(fsNote.dateIso, 'EEE d MMM yyyy')}
                     </span>
                   </span>
                   <SyncedCopiesBadge
@@ -2893,7 +3041,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                     sections={sections}
                     compact
                     onJumpToNote={(target, syncId) => {
-                      closeFullscreen();
+                      closeFullscreen(true);
                       onJumpToNote(target, syncId);
                     }}
                     onUnlinkCopy={onUnlinkSyncedCopy}
@@ -2915,30 +3063,30 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                     sections={sections}
                     allNotes={allNotes}
                     onMoveNoteToSection={(id, targetSec) => {
-                      closeFullscreen();
+                      closeFullscreen(true);
                       onMoveNoteToSection(id, targetSec);
                     }}
                     onMoveNoteIntoNote={(srcId, targetId) => {
-                      closeFullscreen();
+                      closeFullscreen(true);
                       onMoveNoteIntoNote(srcId, targetId);
                     }}
                     onMoveNoteIntoNewNoteInSection={(srcId, targetSec) => {
-                      closeFullscreen();
+                      closeFullscreen(true);
                       onMoveNoteIntoNewNoteInSection(srcId, targetSec);
                     }}
                     onCopyNoteToSection={onCopyNoteToSection}
                     onCopyNoteIntoNote={(srcId, targetId) => {
-                      closeFullscreen();
+                      closeFullscreen(true);
                       onCopyNoteIntoNote(srcId, targetId);
                     }}
                     onCopyNoteIntoNewNoteInSection={(srcId, targetSec) => {
-                      closeFullscreen();
+                      closeFullscreen(true);
                       onCopyNoteIntoNewNoteInSection(srcId, targetSec);
                     }}
                     onOpenLinkSync={
                       onOpenLinkSync
                         ? (n) => {
-                            closeFullscreen();
+                            closeFullscreen(true);
                             onOpenLinkSync(n);
                           }
                         : undefined
@@ -2946,14 +3094,13 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                     onPatchNote={(_id, patch) => patchEventComment(fsNote, patch)}
                     onRequestDeleteNote={(n) => {
                       deleteEventComment(n);
-                      if (fullscreenSavedNote) closeFullscreen();
                     }}
                   />
                   <button
                     type="button"
                     className="pill-btn tonal"
                     style={{ height: 26, fontSize: 11.5, padding: '0 10px' }}
-                    onClick={closeFullscreen}
+                    onClick={() => closeFullscreen()}
                     title="Esci da tutto schermo (Esc)"
                   >
                     <Minimize2 size={12} /> Chiudi tutto schermo
@@ -3019,7 +3166,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
                           e.preventDefault();
-                          activeEditor?.commands.focus('start');
+                          focusFullscreenEditor();
                         }
                       }}
                       onBlur={(e) =>
@@ -3035,7 +3182,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
                         e.preventDefault();
-                        activeEditor?.commands.focus('start');
+                        focusFullscreenEditor();
                       }
                     }}
                     onChange={(e) => onPatchNote(fsNote.id, { title: e.target.value })}
@@ -3051,6 +3198,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                     baseFontFamily={activeBaseFontFamily}
                     baseFontSize={activeBaseFontSize}
                     baseLineHeight={activeBaseLineHeight}
+                    disabled={!editorReady}
                     onChangeFontFamily={applySelectionFontFamily}
                     onChangeFontSize={applySelectionFontSize}
                     onChangeLineHeight={applySelectionLineHeight}
@@ -3059,6 +3207,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                   <button
                     type="button"
                     className={`tb-btn ${editorReady && activeEditor?.isActive('bold') ? 'active' : ''}`}
+                    disabled={!editorReady}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => toggleActiveMark('bold')}
                     title="Grassetto"
@@ -3068,6 +3217,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                   <button
                     type="button"
                     className={`tb-btn ${editorReady && activeEditor?.isActive('italic') ? 'active' : ''}`}
+                    disabled={!editorReady}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => toggleActiveMark('italic')}
                     title="Corsivo"
@@ -3077,6 +3227,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                   <button
                     type="button"
                     className={`tb-btn ${editorReady && activeEditor?.isActive('underline') ? 'active' : ''}`}
+                    disabled={!editorReady}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => toggleActiveMark('underline')}
                     title="Sottolineato"
@@ -3086,6 +3237,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                   <button
                     type="button"
                     className={`tb-btn ${editorReady && activeEditor?.isActive('strike') ? 'active' : ''}`}
+                    disabled={!editorReady}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => toggleActiveMark('strike')}
                     title="Barrato"
@@ -3106,6 +3258,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                   <button
                     type="button"
                     className={`tb-btn ${editorReady && activeEditor?.isActive('taskList') ? 'active' : ''}`}
+                    disabled={!editorReady}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => activeEditor?.chain().focus().toggleTaskList().run()}
                     title="Checkbox"
@@ -3137,6 +3290,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                   autoFocus
                   onPatchNote={(_id, patch) => patchEventComment(fsNote, patch)}
                   onEditorFocus={handleEditorFocus}
+                  onEditorBlur={handleEditorBlur}
                   onSelectionStateChange={syncSelectionState}
                 />
               </div>

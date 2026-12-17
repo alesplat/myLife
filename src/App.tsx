@@ -660,6 +660,10 @@ export const App: React.FC = () => {
   eventsRef.current = events;
   const eventTitleOverridesRef = useRef<Record<string, string>>(eventTitleOverrides);
   eventTitleOverridesRef.current = eventTitleOverrides;
+  const environmentsRef = useRef<WorkspaceEnvironment[]>(environments);
+  environmentsRef.current = environments;
+  const noteSortModesBySectionRef = useRef<Record<string, NoteSortMode>>(noteSortModesBySection);
+  noteSortModesBySectionRef.current = noteSortModesBySection;
 
   // Resolve the effective display title of a note (including calendar event name & Giornata overrides)
   const getEffectiveNoteTitle = useCallback((note: Note): string => {
@@ -1072,9 +1076,13 @@ export const App: React.FC = () => {
     [defaultNoteLineHeight, freezeLegacyTypographyInState, updateEnvironmentPreferences]
   );
 
+  const paneResizeCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => paneResizeCleanupRef.current?.(), []);
+
   const startPaneResize = useCallback(
     (pane: 'sidebar' | 'notes', e: React.PointerEvent<HTMLDivElement>) => {
       e.preventDefault();
+      paneResizeCleanupRef.current?.();
       const startX = e.clientX;
       const startWidth = pane === 'sidebar' ? sidebarWidth : notesColWidth;
       const minW = pane === 'sidebar' ? 150 : 200;
@@ -1091,11 +1099,16 @@ export const App: React.FC = () => {
         else setNotesColWidth(next);
       };
 
-      const onUp = () => {
+      const cleanup = () => {
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
         window.removeEventListener('pointercancel', onUp);
         document.body.classList.remove('is-resizing-pane');
+        paneResizeCleanupRef.current = null;
+      };
+
+      const onUp = () => {
+        cleanup();
         setResizingPane(null);
         backend.patchUiSettings(
           pane === 'sidebar' ? { sidebarWidth: latestWidth } : { notesColWidth: latestWidth }
@@ -1103,6 +1116,7 @@ export const App: React.FC = () => {
         scheduleDriveSync();
       };
 
+      paneResizeCleanupRef.current = cleanup;
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onUp);
@@ -1241,26 +1255,26 @@ export const App: React.FC = () => {
   const updateEnvHiddenEventIds = useCallback(
     (targetEnvId: string, updater: (prev: string[]) => string[]) => {
       let computedNext: string[] = [];
-      setEnvironments((prevEnvs) => {
-        const nextEnvs = prevEnvs.map((env) => {
-          if (env.id !== targetEnvId) return env;
-          const baseHidden =
-            env.hiddenEventIds !== undefined
-              ? env.hiddenEventIds
-              : env.id === DEFAULT_ENVIRONMENT_ID
-                ? hiddenEventIdsRef.current
-                : [];
-          computedNext = Array.from(new Set(updater(baseHidden)));
-          return { ...env, hiddenEventIds: computedNext };
-        });
-        if (targetEnvId === DEFAULT_ENVIRONMENT_ID) {
-          setHiddenEventIds(computedNext);
-          backend.patchUiSettings({ hiddenEventIds: computedNext, environments: nextEnvs });
-        } else {
-          backend.patchUiSettings({ environments: nextEnvs });
-        }
-        return nextEnvs;
+      const nextEnvs = environmentsRef.current.map((env) => {
+        if (env.id !== targetEnvId) return env;
+        const baseHidden =
+          env.hiddenEventIds !== undefined
+            ? env.hiddenEventIds
+            : env.id === DEFAULT_ENVIRONMENT_ID
+              ? hiddenEventIdsRef.current
+              : [];
+        computedNext = Array.from(new Set(updater(baseHidden)));
+        return { ...env, hiddenEventIds: computedNext };
       });
+      environmentsRef.current = nextEnvs;
+      setEnvironments(nextEnvs);
+      if (targetEnvId === DEFAULT_ENVIRONMENT_ID) {
+        hiddenEventIdsRef.current = computedNext;
+        setHiddenEventIds(computedNext);
+        backend.patchUiSettings({ hiddenEventIds: computedNext, environments: nextEnvs });
+      } else {
+        backend.patchUiSettings({ environments: nextEnvs });
+      }
       scheduleDriveSync();
     },
     [scheduleDriveSync]
@@ -1469,21 +1483,76 @@ export const App: React.FC = () => {
 
   const handleDeleteEnvironment = useCallback(
     (envId: string) => {
-      if (environments.length <= 1) return;
-      const target = environments.find((e) => e.id === envId);
+      const currentEnvs = environmentsRef.current;
+      if (currentEnvs.length <= 1) return;
+      const target = currentEnvs.find((e) => e.id === envId);
       if (!target) return;
-      const nextEnvs = environments.filter((e) => e.id !== envId);
-      const nextActiveId =
-        activeEnvironmentId === envId ? nextEnvs[0].id : activeEnvironmentId;
-      setEnvironments(nextEnvs);
-      setActiveEnvironmentId(nextActiveId);
-      setIsTrashView(false);
-      setActiveSectionId('giornata');
-      backend.patchUiSettings({ environments: nextEnvs, activeEnvironmentId: nextActiveId });
-      scheduleDriveSync();
-      showToast(`Ambiente «${target.name}» eliminato`);
+
+      const secInEnv = allSectionsRef.current.filter(
+        (s) => !s.isDefault && s.id !== 'giornata' && (s.environmentId || DEFAULT_ENVIRONMENT_ID) === envId
+      );
+      const secInEnvIds = new Set(secInEnv.map((s) => s.id));
+      const notesInEnv = allNotesRef.current.filter((n) => getNoteEnvironmentId(n) === envId);
+      const standaloneNotesInEnv = notesInEnv.filter((n) => !secInEnvIds.has(n.sectionId));
+
+      const performDelete = async () => {
+        const latestEnvs = environmentsRef.current;
+        if (latestEnvs.length <= 1) return;
+        const nextEnvs = latestEnvs.filter((e) => e.id !== envId);
+        const nextActiveId =
+          activeEnvironmentId === envId ? nextEnvs[0].id : activeEnvironmentId;
+
+        for (const n of notesInEnv) {
+          localDrafts.current.delete(n.id);
+          uncreatedNotes.current.delete(n.id);
+        }
+        if (notesInEnv.length > 0) {
+          const removedIds = new Set(notesInEnv.map((n) => n.id));
+          setLocalWrites((cur) => {
+            const next = { ...cur };
+            for (const id of removedIds) delete next[id];
+            return next;
+          });
+          setAllNotes((prev) => prev.filter((n) => !removedIds.has(n.id)));
+        }
+        if (secInEnvIds.size > 0) {
+          setAllSections((prev) => prev.filter((s) => !secInEnvIds.has(s.id)));
+        }
+
+        environmentsRef.current = nextEnvs;
+        setEnvironments(nextEnvs);
+        setActiveEnvironmentId(nextActiveId);
+        setIsTrashView(false);
+        setActiveSectionId('giornata');
+        backend.patchUiSettings({ environments: nextEnvs, activeEnvironmentId: nextActiveId });
+
+        for (const sec of secInEnv) {
+          await backend.permanentlyDeleteSection(sec.id);
+        }
+        for (const note of standaloneNotesInEnv) {
+          await backend.permanentlyDeleteNote(note.id);
+        }
+        scheduleDriveSync();
+        showToast(`Ambiente «${target.name}» eliminato`);
+      };
+
+      const activeSecCount = secInEnv.filter((s) => !s.deleted).length;
+      const activeNoteCount = notesInEnv.filter((n) => !n.deleted).length;
+      if (secInEnv.length > 0 || notesInEnv.length > 0) {
+        setConfirmDialog({
+          title: `Eliminare l'ambiente «${target.name}»?`,
+          message: `L'ambiente contiene ${activeSecCount} sezioni e ${activeNoteCount} note (oltre a eventuali elementi nel Cestino) che verranno eliminati definitivamente.`,
+          confirmLabel: 'Elimina ambiente',
+          danger: true,
+          onConfirm: () => {
+            void performDelete();
+          },
+        });
+      } else {
+        void performDelete();
+      }
     },
-    [environments, activeEnvironmentId, scheduleDriveSync, showToast]
+    [activeEnvironmentId, getNoteEnvironmentId, scheduleDriveSync, showToast]
   );
 
   // Load Google Calendar list when Google is connected (and whenever Settings modal opens)
@@ -1911,11 +1980,10 @@ export const App: React.FC = () => {
 
   const setActiveSectionNoteSortMode = useCallback(
     (sectionId: string, mode: NoteSortMode) => {
-      setNoteSortModesBySection((prev) => {
-        const next = { ...prev, [sectionId]: mode };
-        backend.patchUiSettings({ noteSortModesBySection: next });
-        return next;
-      });
+      const next = { ...noteSortModesBySectionRef.current, [sectionId]: mode };
+      noteSortModesBySectionRef.current = next;
+      setNoteSortModesBySection(next);
+      backend.patchUiSettings({ noteSortModesBySection: next });
       scheduleDriveSync();
     },
     [scheduleDriveSync]
@@ -2249,7 +2317,7 @@ export const App: React.FC = () => {
       showToast(`Nota spostata come box data in «${label}»`);
       scheduleDriveSync();
     },
-    [scheduleDriveSync, showToast]
+    [activeEnvironment.id, getNoteEnvironmentId, scheduleDriveSync, showToast]
   );
 
   // Move a note into a brand-new empty note created on the spot inside a target section as a DateSectionBlock
@@ -2577,80 +2645,80 @@ export const App: React.FC = () => {
         patch: Partial<Pick<Note, 'title' | 'contentHtml' | 'syncGroupId' | 'linkedEvent'>>;
       }> = [];
 
-      setAllNotes((prev) =>
-        prev.map((n) => {
-          if (n.deleted) return n;
+      const nextAllNotes = allNotesRef.current.map((n) => {
+        if (n.deleted) return n;
 
-          const isStandaloneInvolved =
-            selectedStandaloneNoteIds.has(n.id) ||
-            Boolean(n.syncGroupId && absorbedGroupIds.has(n.syncGroupId));
+        const isStandaloneInvolved =
+          selectedStandaloneNoteIds.has(n.id) ||
+          Boolean(n.syncGroupId && absorbedGroupIds.has(n.syncGroupId));
 
-          if (isStandaloneInvolved) {
-            const nextLinkedEvent =
-              n.linkedEvent && (winnerTitle || winner.startTime)
-                ? {
-                    ...n.linkedEvent,
-                    title: winnerTitle || n.linkedEvent.title,
-                    startTime: winner.startTime || n.linkedEvent.startTime,
-                    endTime: winner.startTime ? (winner.endTime ?? '') : n.linkedEvent.endTime,
-                  }
-                : n.linkedEvent;
+        if (isStandaloneInvolved) {
+          const nextLinkedEvent =
+            n.linkedEvent && (winnerTitle || winner.startTime)
+              ? {
+                  ...n.linkedEvent,
+                  title: winnerTitle || n.linkedEvent.title,
+                  startTime: winner.startTime || n.linkedEvent.startTime,
+                  endTime: winner.startTime ? (winner.endTime ?? '') : n.linkedEvent.endTime,
+                }
+              : n.linkedEvent;
 
-            const patch: Partial<
-              Pick<Note, 'title' | 'contentHtml' | 'syncGroupId' | 'linkedEvent'>
-            > = {
+          const patch: Partial<
+            Pick<Note, 'title' | 'contentHtml' | 'syncGroupId' | 'linkedEvent'>
+          > = {
+            title: winnerTitle,
+            contentHtml: winnerHtml,
+            syncGroupId: targetGroupId,
+          };
+          if (nextLinkedEvent !== n.linkedEvent) {
+            patch.linkedEvent = nextLinkedEvent;
+          }
+          backendPatches.push({ id: n.id, patch });
+          return {
+            ...n,
+            ...patch,
+            updatedAt: nextUpdatedAt(n.updatedAt, now),
+          };
+        }
+
+        // Check embedded date blocks inside this note (both explicitly selected & existing synced siblings)
+        const explicitIndices = selectedBlocksByNoteId.get(n.id);
+        const allBlocks = extractAllDateBlocksWithIndex(n.contentHtml);
+        const matchingIndices = new Set<number>(explicitIndices ? Array.from(explicitIndices) : []);
+        for (const blk of allBlocks) {
+          if (blk.syncGroupId && absorbedGroupIds.has(blk.syncGroupId)) {
+            matchingIndices.add(blk.blockIndex);
+          }
+        }
+
+        if (matchingIndices.size > 0) {
+          let nextHtml = n.contentHtml || '';
+          for (const idx of matchingIndices) {
+            const updated = updateDateBlockAtIndexInHtml(nextHtml, idx, {
               title: winnerTitle,
-              contentHtml: winnerHtml,
+              innerHtml: winnerHtml,
               syncGroupId: targetGroupId,
-            };
-            if (nextLinkedEvent !== n.linkedEvent) {
-              patch.linkedEvent = nextLinkedEvent;
+              startTime: winner.startTime !== undefined ? winner.startTime : undefined,
+              endTime: winner.endTime !== undefined ? winner.endTime : undefined,
+            });
+            if (updated !== null) {
+              nextHtml = updated;
             }
-            backendPatches.push({ id: n.id, patch });
+          }
+          if (nextHtml !== n.contentHtml) {
+            backendPatches.push({ id: n.id, patch: { contentHtml: nextHtml } });
             return {
               ...n,
-              ...patch,
+              contentHtml: nextHtml,
               updatedAt: nextUpdatedAt(n.updatedAt, now),
             };
           }
+        }
 
-          // Check embedded date blocks inside this note (both explicitly selected & existing synced siblings)
-          const explicitIndices = selectedBlocksByNoteId.get(n.id);
-          const allBlocks = extractAllDateBlocksWithIndex(n.contentHtml);
-          const matchingIndices = new Set<number>(explicitIndices ? Array.from(explicitIndices) : []);
-          for (const blk of allBlocks) {
-            if (blk.syncGroupId && absorbedGroupIds.has(blk.syncGroupId)) {
-              matchingIndices.add(blk.blockIndex);
-            }
-          }
-
-          if (matchingIndices.size > 0) {
-            let nextHtml = n.contentHtml || '';
-            for (const idx of matchingIndices) {
-              const updated = updateDateBlockAtIndexInHtml(nextHtml, idx, {
-                title: winnerTitle,
-                innerHtml: winnerHtml,
-                syncGroupId: targetGroupId,
-                startTime: winner.startTime !== undefined ? winner.startTime : undefined,
-                endTime: winner.endTime !== undefined ? winner.endTime : undefined,
-              });
-              if (updated !== null) {
-                nextHtml = updated;
-              }
-            }
-            if (nextHtml !== n.contentHtml) {
-              backendPatches.push({ id: n.id, patch: { contentHtml: nextHtml } });
-              return {
-                ...n,
-                contentHtml: nextHtml,
-                updatedAt: nextUpdatedAt(n.updatedAt, now),
-              };
-            }
-          }
-
-          return n;
-        })
-      );
+        return n;
+      });
+      allNotesRef.current = nextAllNotes;
+      setAllNotes(nextAllNotes);
 
       for (const entry of backendPatches) {
         await backend.patchNote(entry.id, { ...entry.patch, updatedAt: now });
@@ -2694,6 +2762,11 @@ export const App: React.FC = () => {
 
   const handleJumpToNote = useCallback(
     (targetNote: Note, syncGroupId?: string | null) => {
+      const targetEnvId = getNoteEnvironmentId(targetNote);
+      if (targetEnvId !== activeEnvironment.id) {
+        userSwitchedEnvInSessionRef.current = true;
+        setActiveEnvironmentId(targetEnvId);
+      }
       setIsTrashView(false);
       setActiveSectionId(targetNote.sectionId);
       setSelectedDateIso(targetNote.dateIso);
@@ -3216,7 +3289,10 @@ export const App: React.FC = () => {
           deleted: false,
           deletedAt: null,
         };
-        setAllNotes((prev) => sortNotesDeterministic([newNote, ...prev]));
+        const nextNotes = sortNotesDeterministic([newNote, ...allNotesRef.current]);
+        allNotesRef.current = nextNotes;
+        setAllNotes(nextNotes);
+        uncreatedNotes.current.add(newNote.id);
         setIsTrashView(false);
         setActiveSectionId(targetSec.id);
         setSelectedDateIso(newNote.dateIso);
@@ -3224,7 +3300,14 @@ export const App: React.FC = () => {
         setFocusTitleNoteId(newNote.id);
         setMobileNavOpen(false);
         setMobileEditorOpen(true);
-        await backend.upsertNote(newNote);
+        if (uncreatedNotes.current.has(newNote.id)) {
+          const latest = allNotesRef.current.find((n) => n.id === newNote.id) ?? newNote;
+          await persistNoteDraft(latest, async () => {
+            const saved = await backend.upsertNote(latest);
+            uncreatedNotes.current.delete(newNote.id);
+            return saved;
+          });
+        }
         scheduleDriveSync();
         showToast(`Nuova nota creata in «${targetSec.name}» con box data sincronizzato`);
       }
@@ -3312,6 +3395,7 @@ export const App: React.FC = () => {
     defaultNoteFontFamily,
     defaultNoteLineHeight,
     handleJumpToNote,
+    persistNoteDraft,
     scheduleDriveSync,
     showToast,
   ]);
@@ -3323,6 +3407,9 @@ export const App: React.FC = () => {
           discardDraft?.();
           return;
         }
+        localDrafts.current.delete(note.id);
+        uncreatedNotes.current.delete(note.id);
+        setLocalWrites(({ [note.id]: _removed, ...cur }) => cur);
         const now = nextUpdatedAt(note.updatedAt);
         setAllNotes((prev) =>
           prev.map((n) =>
@@ -3398,6 +3485,9 @@ export const App: React.FC = () => {
       const target = allNotesRef.current.find((n) => n.id === noteId && !n.deleted);
       if (!target || target.syncGroupId || target.linkedEvent ||
         target.title.trim() || !isNoteContentEmpty(target.contentHtml)) return;
+      localDrafts.current.delete(noteId);
+      uncreatedNotes.current.delete(noteId);
+      setLocalWrites(({ [noteId]: _removed, ...cur }) => cur);
       allNotesRef.current = allNotesRef.current.filter((note) => note.id !== noteId);
       setAllNotes((prev) => prev.filter((n) => n.id !== noteId));
       setActiveNoteId((cur) => (cur === noteId ? null : cur));
@@ -3671,6 +3761,21 @@ export const App: React.FC = () => {
         message: `La sezione «${section.name}» e le sue note verranno rimosse in modo permanente e non saranno più recuperabili.`,
         confirmLabel: 'Elimina definitivamente',
         onConfirm: async () => {
+          const secNoteIds = allNotesRef.current
+            .filter((n) => n.sectionId === section.id)
+            .map((n) => n.id);
+          for (const id of secNoteIds) {
+            localDrafts.current.delete(id);
+            uncreatedNotes.current.delete(id);
+          }
+          if (secNoteIds.length > 0) {
+            const removedSet = new Set(secNoteIds);
+            setLocalWrites((cur) => {
+              const next = { ...cur };
+              for (const id of removedSet) delete next[id];
+              return next;
+            });
+          }
           await backend.permanentlyDeleteSection(section.id);
           setAllSections((prev) => prev.filter((s) => s.id !== section.id));
           setAllNotes((prev) => prev.filter((n) => n.sectionId !== section.id));
@@ -3688,6 +3793,9 @@ export const App: React.FC = () => {
         message: `La nota «${note.title.trim() || 'Nota senza titolo'}» verrà rimossa in modo permanente e non saranno più recuperabili.`,
         confirmLabel: 'Elimina definitivamente',
         onConfirm: async () => {
+          localDrafts.current.delete(note.id);
+          uncreatedNotes.current.delete(note.id);
+          setLocalWrites(({ [note.id]: _removed, ...cur }) => cur);
           await backend.permanentlyDeleteNote(note.id);
           setAllNotes((prev) => prev.filter((n) => n.id !== note.id));
           scheduleDriveSync();
@@ -3705,6 +3813,21 @@ export const App: React.FC = () => {
       message: `Tutte le sezioni e le note presenti nel Cestino dell'ambiente «${targetEnvName}» verranno eliminate definitivamente e non saranno più recuperabili. Gli altri ambienti non verranno toccati.`,
       confirmLabel: 'Svuota cestino',
       onConfirm: async () => {
+        const purgedNoteIds = allNotesRef.current
+          .filter((n) => n.deleted && getNoteEnvironmentId(n) === targetEnvId)
+          .map((n) => n.id);
+        for (const id of purgedNoteIds) {
+          localDrafts.current.delete(id);
+          uncreatedNotes.current.delete(id);
+        }
+        if (purgedNoteIds.length > 0) {
+          const purgedSet = new Set(purgedNoteIds);
+          setLocalWrites((cur) => {
+            const next = { ...cur };
+            for (const id of purgedSet) delete next[id];
+            return next;
+          });
+        }
         await backend.emptyTrash(targetEnvId);
         setAllSections((prev) =>
           prev.filter(
@@ -3793,18 +3916,18 @@ export const App: React.FC = () => {
   const handleUpdateEventTitleOverrides = useCallback(
     (next: Record<string, string>) => {
       const targetEnvId = activeEnvironment.id;
-      setEnvironments((prevEnvs) => {
-        const nextEnvs = prevEnvs.map((env) =>
-          env.id === targetEnvId ? { ...env, eventTitleOverrides: next } : env
-        );
-        if (targetEnvId === DEFAULT_ENVIRONMENT_ID) {
-          setEventTitleOverrides(next);
-          backend.patchUiSettings({ eventTitleOverrides: next, environments: nextEnvs });
-        } else {
-          backend.patchUiSettings({ environments: nextEnvs });
-        }
-        return nextEnvs;
-      });
+      const nextEnvs = environmentsRef.current.map((env) =>
+        env.id === targetEnvId ? { ...env, eventTitleOverrides: next } : env
+      );
+      environmentsRef.current = nextEnvs;
+      setEnvironments(nextEnvs);
+      if (targetEnvId === DEFAULT_ENVIRONMENT_ID) {
+        eventTitleOverridesRef.current = next;
+        setEventTitleOverrides(next);
+        backend.patchUiSettings({ eventTitleOverrides: next, environments: nextEnvs });
+      } else {
+        backend.patchUiSettings({ environments: nextEnvs });
+      }
       scheduleDriveSync();
     },
     [activeEnvironment.id, scheduleDriveSync]
@@ -3813,18 +3936,17 @@ export const App: React.FC = () => {
   const handleUpdateEventTimeOverrides = useCallback(
     (next: Record<string, EventTimeOverride>) => {
       const targetEnvId = activeEnvironment.id;
-      setEnvironments((prevEnvs) => {
-        const nextEnvs = prevEnvs.map((env) =>
-          env.id === targetEnvId ? { ...env, eventTimeOverrides: next } : env
-        );
-        if (targetEnvId === DEFAULT_ENVIRONMENT_ID) {
-          setEventTimeOverrides(next);
-          backend.patchUiSettings({ eventTimeOverrides: next, environments: nextEnvs });
-        } else {
-          backend.patchUiSettings({ environments: nextEnvs });
-        }
-        return nextEnvs;
-      });
+      const nextEnvs = environmentsRef.current.map((env) =>
+        env.id === targetEnvId ? { ...env, eventTimeOverrides: next } : env
+      );
+      environmentsRef.current = nextEnvs;
+      setEnvironments(nextEnvs);
+      if (targetEnvId === DEFAULT_ENVIRONMENT_ID) {
+        setEventTimeOverrides(next);
+        backend.patchUiSettings({ eventTimeOverrides: next, environments: nextEnvs });
+      } else {
+        backend.patchUiSettings({ environments: nextEnvs });
+      }
       scheduleDriveSync();
     },
     [activeEnvironment.id, scheduleDriveSync]
@@ -3865,6 +3987,9 @@ export const App: React.FC = () => {
     }
     if (provider === 'google') {
       // Wipe cached Google Drive notes/sections locally so private cloud notes never remain when signed out
+      localDrafts.current.clear();
+      uncreatedNotes.current.clear();
+      setLocalWrites({});
       setAllSections([]);
       setAllNotes([]);
       setEvents([]);
@@ -4205,6 +4330,8 @@ export const App: React.FC = () => {
           />
         ) : isGiornataActive ? (
           <GiornataFeedView
+            key={activeEnvironment.id}
+            environmentId={activeEnvironment.id}
             dateVisibility={giornataDateVisibility}
             section={activeSection}
             sections={sections}

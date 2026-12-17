@@ -6,20 +6,6 @@ export interface ArchiveState<Metadata> {
   metadata: Metadata;
 }
 
-function readRequest<T>(request: IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-}
-
-function committed(transaction: IDBTransaction): Promise<void> {
-  return new Promise((resolve, reject) => {
-    transaction.oncomplete = () => resolve();
-    transaction.onabort = () => reject(transaction.error ?? new Error('Transazione IndexedDB interrotta.'));
-  });
-}
-
 export function createWebNoteStore<Metadata>(name: string) {
   let connection: Promise<IDBDatabase> | undefined;
   function open(): Promise<IDBDatabase> {
@@ -27,15 +13,22 @@ export function createWebNoteStore<Metadata>(name: string) {
       connection = new Promise((resolve, reject) => {
         const request = indexedDB.open(name, 1);
         request.onupgradeneeded = () => {
-          request.result.createObjectStore('state');
-          request.result.createObjectStore('notes', { keyPath: 'id' });
-          request.result.createObjectStore('attachments');
+          const db = request.result;
+          if (!db.objectStoreNames.contains('state')) db.createObjectStore('state');
+          if (!db.objectStoreNames.contains('notes')) db.createObjectStore('notes', { keyPath: 'id' });
+          if (!db.objectStoreNames.contains('attachments')) db.createObjectStore('attachments');
+        };
+        request.onblocked = () => {
+          reject(new Error('Archivio locale bloccato da un’altra scheda. Chiudi le altre schede e riprova.'));
         };
         request.onerror = () => reject(request.error);
         request.onsuccess = () => {
           const db = request.result;
           db.onversionchange = () => {
             db.close();
+            connection = undefined;
+          };
+          db.onclose = () => {
             connection = undefined;
           };
           resolve(db);
@@ -49,20 +42,56 @@ export function createWebNoteStore<Metadata>(name: string) {
   return {
     async read(knownGeneration?: number) {
       const db = await open();
-      const transaction = db.transaction(['state', 'notes', 'attachments'], 'readonly');
-      const state = await readRequest<ArchiveState<Metadata> | undefined>(transaction.objectStore('state').get('current'));
-      if (!state || state.generation === knownGeneration) return { state, notes: undefined };
+      const { state, rows, attachments } = await new Promise<{
+        state: ArchiveState<Metadata> | undefined;
+        rows: Note[] | undefined;
+        attachments: Map<string, Blob>;
+      }>((resolve, reject) => {
+        const transaction = db.transaction(['state', 'notes', 'attachments'], 'readonly');
+        let resolvedState: ArchiveState<Metadata> | undefined;
+        let resolvedRows: Note[] | undefined;
+        const resolvedAttachments = new Map<string, Blob>();
 
-      const rows = await readRequest<Note[]>(transaction.objectStore('notes').getAll());
-      const ids = new Set(rows.flatMap((note) => noteImageIds(note.contentHtml)));
-      const attachments = new Map(await Promise.all(Array.from(ids, async (id) => {
-        const blob = await readRequest<Blob | undefined>(transaction.objectStore('attachments').get(id));
-        if (!blob) throw new Error('Un allegato locale non è leggibile. Le note originali sono state conservate.');
-        return [id, blob] as const;
-      })));
+        transaction.onabort = () => reject(transaction.error ?? new Error('Lettura IndexedDB interrotta.'));
+        transaction.onerror = () => reject(transaction.error ?? new Error('Errore durante la lettura IndexedDB.'));
+        transaction.oncomplete = () => resolve({ state: resolvedState, rows: resolvedRows, attachments: resolvedAttachments });
+
+        const stateReq = transaction.objectStore('state').get('current');
+        stateReq.onsuccess = () => {
+          resolvedState = stateReq.result as ArchiveState<Metadata> | undefined;
+          if (!resolvedState || resolvedState.generation === knownGeneration) return;
+
+          const notesReq = transaction.objectStore('notes').getAll();
+          notesReq.onsuccess = () => {
+            resolvedRows = (notesReq.result as Note[]) ?? [];
+            const ids = new Set(resolvedRows.flatMap((note) => noteImageIds(note.contentHtml)));
+            if (!ids.size) return;
+            const attachmentStore = transaction.objectStore('attachments');
+            for (const id of ids) {
+              const blobReq = attachmentStore.get(id);
+              blobReq.onsuccess = () => {
+                const blob = blobReq.result as Blob | undefined;
+                if (blob) {
+                  resolvedAttachments.set(id, blob);
+                } else {
+                  console.warn('[myLife] Allegato locale mancante in IndexedDB:', id);
+                }
+              };
+            }
+          };
+        };
+      });
+
+      if (!state || !rows) return { state, notes: undefined };
+
+      const dataUrlCache = new Map<string, Promise<string>>();
       const notes = await Promise.all(rows.map(async (note) => ({
         ...note,
-        contentHtml: await restoreNoteImages(note.contentHtml, (id) => Promise.resolve(attachments.get(id)!)),
+        contentHtml: await restoreNoteImages(
+          note.contentHtml,
+          (id) => Promise.resolve(attachments.get(id)),
+          dataUrlCache
+        ),
       })));
       return { state, notes };
     },
@@ -74,40 +103,57 @@ export function createWebNoteStore<Metadata>(name: string) {
         contentHtml: await separateNoteImages(note.contentHtml, attachments),
       })));
       const db = await open();
-      const transaction = db.transaction(['state', 'notes', 'attachments'], 'readwrite', { durability: 'strict' });
-      const completion = committed(transaction);
-      void completion.catch(() => {});
-      const stateStore = transaction.objectStore('state');
-      const current = await readRequest<ArchiveState<Metadata> | undefined>(stateStore.get('current'));
-      if ((current?.generation ?? 0) !== previousGeneration) {
-        await completion;
-        return false;
-      }
-      try {
-        const noteStore = transaction.objectStore('notes');
-        const attachmentStore = transaction.objectStore('attachments');
-        if (clear) {
-          noteStore.clear();
-          attachmentStore.clear();
-          stateStore.clear();
-        }
-        for (const row of rows) noteStore.put(row);
-        for (const id of removed) noteStore.delete(id);
-        // Add only missing blobs. Text edits generally keep the same attachment references.
-        for (const [id, blob] of attachments) {
-          const request = attachmentStore.getKey(id);
-          request.onsuccess = () => {
-            if (request.result === undefined) attachmentStore.put(blob, id);
-          };
-        }
-        stateStore.put({ generation: previousGeneration + 1, metadata }, 'current');
-      } catch (error) {
-        transaction.abort();
-        await completion.catch(() => {});
-        throw error;
-      }
-      await completion;
-      return true;
+      return new Promise<boolean>((resolve, reject) => {
+        const transaction = db.transaction(['state', 'notes', 'attachments'], 'readwrite', { durability: 'strict' });
+        let wrote = false;
+        let failed: unknown = null;
+
+        transaction.oncomplete = () => resolve(wrote);
+        transaction.onabort = () => reject(failed ?? transaction.error ?? new Error('Transazione IndexedDB interrotta.'));
+        transaction.onerror = () => {
+          if (!failed) failed = transaction.error;
+        };
+
+        const stateStore = transaction.objectStore('state');
+        const currentReq = stateStore.get('current');
+        currentReq.onsuccess = () => {
+          const current = currentReq.result as ArchiveState<Metadata> | undefined;
+          if ((current?.generation ?? 0) !== previousGeneration) {
+            wrote = false;
+            return;
+          }
+          try {
+            const noteStore = transaction.objectStore('notes');
+            const attachmentStore = transaction.objectStore('attachments');
+            if (clear) {
+              noteStore.clear();
+              attachmentStore.clear();
+              stateStore.clear();
+            }
+            for (const row of rows) noteStore.put(row);
+            for (const id of removed) noteStore.delete(id);
+            // Add only missing blobs. Text edits generally keep the same attachment references.
+            for (const [id, blob] of attachments) {
+              const keyReq = attachmentStore.getKey(id);
+              keyReq.onsuccess = () => {
+                if (keyReq.result === undefined) {
+                  try {
+                    attachmentStore.put(blob, id);
+                  } catch (err) {
+                    failed = err;
+                    try { transaction.abort(); } catch { /* ignore */ }
+                  }
+                }
+              };
+            }
+            stateStore.put({ generation: previousGeneration + 1, metadata }, 'current');
+            wrote = true;
+          } catch (error) {
+            failed = error;
+            try { transaction.abort(); } catch { /* ignore */ }
+          }
+        };
+      });
     },
   };
 }

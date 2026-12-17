@@ -19,6 +19,7 @@ const formatRevisionTime = new Intl.DateTimeFormat('it-IT', {
 
 export function NoteHistoryDialog({ initialNoteId, onClose, onRestore }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const mountedRef = useRef(true);
   const [noteId, setNoteId] = useState(initialNoteId ?? '');
   const [revisionList, setRevisionList] = useState<HistoryEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -26,7 +27,28 @@ export function NoteHistoryDialog({ initialNoteId, onClose, onRestore }: Props) 
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
 
-  useEffect(() => { dialog.current?.showModal(); }, []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setNoteId(initialNoteId ?? '');
+  }, [initialNoteId]);
+
+  useEffect(() => {
+    const el = dialog.current;
+    if (el && !el.open) {
+      el.showModal();
+    }
+    return () => {
+      if (el?.open) {
+        el.close();
+      }
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -46,6 +68,7 @@ export function NoteHistoryDialog({ initialNoteId, onClose, onRestore }: Props) 
   }, [noteId, reload]);
 
   async function restore(entry: HistoryEntry) {
+    if (restoring) return;
     setRestoring(entry);
     setError('');
     try {
@@ -55,8 +78,13 @@ export function NoteHistoryDialog({ initialNoteId, onClose, onRestore }: Props) 
       );
       await onRestore(note);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure));
-      setRestoring(null);
+      if (mountedRef.current) {
+        setError(failure instanceof Error ? failure.message : String(failure));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setRestoring(null);
+      }
     }
   }
 
@@ -65,6 +93,11 @@ export function NoteHistoryDialog({ initialNoteId, onClose, onRestore }: Props) 
       ref={dialog}
       className="modal-card note-history-dialog"
       aria-labelledby="note-history-title"
+      onClick={(event) => {
+        if (event.target === event.currentTarget && !restoring) {
+          onClose();
+        }
+      }}
       onCancel={(event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -115,7 +148,7 @@ export function NoteHistoryDialog({ initialNoteId, onClose, onRestore }: Props) 
                 : formatRevisionTime.format(timestamp);
               const active = restoring === item;
               return (
-                <li key={`${item.noteId}:${item.updatedAt}`} className="note-history-row">
+                <li key={`${item.fileId}:${item.noteId}:${item.updatedAt}`} className="note-history-row">
                   <div className="note-history-row-detail">
                     <span className="note-history-row-title">{title}</span>
                     <time dateTime={item.updatedAt}>

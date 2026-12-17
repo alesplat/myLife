@@ -3,12 +3,17 @@ import { it } from 'date-fns/locale';
 import { SECTION_PALETTES } from '../theme';
 import type { Note, Section } from '../types';
 
+const WINDOWS_RESERVED_FILENAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
 function sanitizeFilename(name: string): string {
-  return (name || 'nota')
+  const cleaned = (name || 'nota')
     .trim()
     .replace(/[<>:"/\\|?*\x00-\x1F]/g, '')
     .replace(/\s+/g, '_')
-    .slice(0, 60) || 'nota';
+    .replace(/[. ]+$/g, '')
+    .slice(0, 60);
+  if (!cleaned) return 'nota';
+  return WINDOWS_RESERVED_FILENAME_RE.test(cleaned) ? `_${cleaned}` : cleaned;
 }
 
 function triggerDownload(filename: string, content: string, mime = 'text/plain;charset=utf-8') {
@@ -20,7 +25,7 @@ function triggerDownload(filename: string, content: string, mime = 'text/plain;c
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setTimeout(() => URL.revokeObjectURL(url), 15_000);
 }
 
 function formatDateHeadingIt(iso: string): string {
@@ -42,6 +47,32 @@ function escapeHtml(raw: string): string {
     .replace(/"/g, '&quot;');
 }
 
+function formatEventTimeRange(startTime?: string | null, endTime?: string | null, spaced = false): string {
+  const start = (startTime || '').trim();
+  const end = (endTime || '').trim();
+  if (!start) return end;
+  if (!end) return start;
+  return spaced ? `${start} – ${end}` : `${start}–${end}`;
+}
+
+function isSafeExportUrl(raw: string, allowDataImage: boolean): boolean {
+  const cleaned = raw.replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
+  if (!cleaned) return false;
+  if (
+    cleaned.startsWith('http://') ||
+    cleaned.startsWith('https://') ||
+    cleaned.startsWith('mailto:') ||
+    cleaned.startsWith('#')
+  ) {
+    return true;
+  }
+  if (allowDataImage) {
+    if (cleaned.startsWith('blob:')) return true;
+    if (/^data:image\/(png|jpe?g|gif|webp|bmp|avif);base64,/i.test(cleaned)) return true;
+  }
+  return false;
+}
+
 function hasBlockChildren(el: HTMLElement): boolean {
   return Array.from(el.children).some((child) => {
     const t = child.tagName.toLowerCase();
@@ -53,7 +84,12 @@ function hasBlockChildren(el: HTMLElement): boolean {
       t === 'h1' ||
       t === 'h2' ||
       t === 'h3' ||
+      t === 'h4' ||
+      t === 'h5' ||
+      t === 'h6' ||
       t === 'blockquote' ||
+      t === 'pre' ||
+      t === 'table' ||
       t === 'hr'
     );
   });
@@ -73,13 +109,111 @@ function buildDateBlockHeaderText(el: HTMLElement): string {
   return title || meta || 'Blocco data';
 }
 
+function extractCodeBoxText(el: HTMLElement): string {
+  const parts: string[] = [];
+  const collect = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      parts.push((node.textContent || '').replace(/\u00a0/g, ' '));
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const childEl = node as HTMLElement;
+    const tag = childEl.tagName.toLowerCase();
+    if (tag === 'br') {
+      parts.push('\n');
+      return;
+    }
+    if (tag === 'p' || tag === 'div') {
+      if (parts.length > 0 && !parts[parts.length - 1].endsWith('\n')) {
+        parts.push('\n');
+      }
+      Array.from(childEl.childNodes).forEach(collect);
+      parts.push('\n');
+      return;
+    }
+    Array.from(childEl.childNodes).forEach(collect);
+  };
+  Array.from(el.childNodes).forEach(collect);
+  return parts.join('').replace(/\u200B/g, '').replace(/\n+$/, '');
+}
+
 export function htmlToPlainText(html: string): string {
   const doc = new DOMParser().parseFromString(html || '', 'text/html');
+  doc.querySelectorAll('script, style').forEach((el) => el.remove());
   const lines: string[] = [];
+
+  const inlinePlain = (node: Node): string => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      return (node.textContent || '').replace(/\u200B/g, '');
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return '';
+    const el = node as HTMLElement;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'img') {
+      const alt = (el.getAttribute('alt') || '').trim();
+      return alt ? `[Immagine: ${alt}]` : '[Immagine]';
+    }
+    if (tag === 'br') return '\n';
+    if (tag === 'a') {
+      const text = Array.from(el.childNodes).map(inlinePlain).join('').trim();
+      const href = (el.getAttribute('href') || '').trim();
+      if (href && isSafeExportUrl(href, false) && href !== text) {
+        return text ? `${text} (${href})` : href;
+      }
+      return text || href;
+    }
+    return Array.from(el.childNodes).map(inlinePlain).join('');
+  };
+
+  const walkList = (listEl: HTMLElement, kind: 'ul' | 'ol' | 'task', depth: number) => {
+    const indent = '  '.repeat(depth);
+    Array.from(listEl.children).forEach((child, idx) => {
+      if (child.tagName.toLowerCase() !== 'li') return;
+      const li = child as HTMLElement;
+      const checked = li.getAttribute('data-checked') === 'true';
+      const prefix =
+        kind === 'task'
+          ? `${checked ? '[x]' : '[ ]'} `
+          : kind === 'ol'
+            ? `${idx + 1}. `
+            : li.hasAttribute('data-bullet-hidden')
+              ? ''
+              : '- ';
+      const contentHost =
+        kind === 'task'
+          ? (Array.from(li.children).find((c) => c.tagName.toLowerCase() === 'div') as HTMLElement | undefined) || li
+          : li;
+      const nestedLists: HTMLElement[] = [];
+      const textParts: string[] = [];
+      for (const n of Array.from(contentHost.childNodes)) {
+        if (n.nodeType === Node.ELEMENT_NODE) {
+          const t = (n as HTMLElement).tagName.toLowerCase();
+          if (t === 'ul' || t === 'ol') {
+            nestedLists.push(n as HTMLElement);
+            continue;
+          }
+          if (t === 'label') continue;
+        }
+        const chunk = inlinePlain(n).trim();
+        if (chunk) textParts.push(chunk);
+      }
+      const itemText = textParts.join(' ').trim();
+      if (itemText) {
+        lines.push(`${indent}${prefix}${itemText}`);
+      }
+      for (const nested of nestedLists) {
+        const nTag = nested.tagName.toLowerCase();
+        const nKind =
+          nTag === 'ol' ? 'ol' : nested.getAttribute('data-type') === 'taskList' ? 'task' : 'ul';
+        walkList(nested, nKind, depth + 1);
+      }
+    });
+    if (depth === 0) lines.push('');
+  };
 
   const walk = (node: Node) => {
     if (node.nodeType === Node.TEXT_NODE) {
-      const t = (node.textContent || '').trim();
+      const t = (node.textContent || '').replace(/\u200B/g, '').trim();
       if (t) lines.push(t);
       return;
     }
@@ -100,31 +234,65 @@ export function htmlToPlainText(html: string): string {
       return;
     }
 
-    if (tag === 'ul' && el.getAttribute('data-type') === 'taskList') {
-      Array.from(el.children).forEach((li) => {
-        const checked = li.getAttribute('data-checked') === 'true';
-        const text = (li.textContent || '').trim();
-        if (text) lines.push(`${checked ? '[x]' : '[ ]'} ${text}`);
-      });
+    if (
+      tag === 'pre' ||
+      (tag === 'div' &&
+        el.hasAttribute('data-note-textbox') &&
+        (el.getAttribute('data-code-box') === 'true' || el.getAttribute('data-code') === 'true'))
+    ) {
+      const codeText = tag === 'pre' ? (el.textContent || '').replace(/\u200B/g, '') : extractCodeBoxText(el);
+      if (codeText.trim()) {
+        lines.push(codeText);
+        lines.push('');
+      }
+      return;
+    }
+
+    if (tag === 'table') {
+      const rows = Array.from(el.querySelectorAll('tr'));
+      for (const row of rows) {
+        if (row.closest('table') !== el) continue;
+        const cells = Array.from(row.children)
+          .filter((c) => {
+            const ct = c.tagName.toLowerCase();
+            return ct === 'th' || ct === 'td';
+          })
+          .map((cell) => inlinePlain(cell).replace(/\s+/g, ' ').trim());
+        if (cells.length > 0) {
+          lines.push(cells.join(' | '));
+        }
+      }
       lines.push('');
+      return;
+    }
+
+    if (tag === 'blockquote') {
+      const inner = htmlToPlainText(el.innerHTML);
+      if (inner) {
+        inner.split('\n').forEach((line) => lines.push(`> ${line}`));
+        lines.push('');
+      }
+      return;
+    }
+
+    if (tag === 'hr') {
+      lines.push('---');
+      lines.push('');
+      return;
+    }
+
+    if (tag === 'ul' && el.getAttribute('data-type') === 'taskList') {
+      walkList(el, 'task', 0);
       return;
     }
 
     if (tag === 'ul') {
-      Array.from(el.children).forEach((li) => {
-        const text = (li.textContent || '').trim();
-        if (text) lines.push(li.hasAttribute('data-bullet-hidden') ? text : `- ${text}`);
-      });
-      lines.push('');
+      walkList(el, 'ul', 0);
       return;
     }
 
     if (tag === 'ol') {
-      Array.from(el.children).forEach((li, idx) => {
-        const text = (li.textContent || '').trim();
-        if (text) lines.push(`${idx + 1}. ${text}`);
-      });
-      lines.push('');
+      walkList(el, 'ol', 0);
       return;
     }
 
@@ -139,8 +307,17 @@ export function htmlToPlainText(html: string): string {
       return;
     }
 
-    if (tag === 'p' || tag === 'div' || tag === 'h1' || tag === 'h2' || tag === 'h3') {
-      const text = (el.textContent || '').trim();
+    if (
+      tag === 'p' ||
+      tag === 'div' ||
+      tag === 'h1' ||
+      tag === 'h2' ||
+      tag === 'h3' ||
+      tag === 'h4' ||
+      tag === 'h5' ||
+      tag === 'h6'
+    ) {
+      const text = inlinePlain(el).trim();
       lines.push(text);
       return;
     }
@@ -162,30 +339,94 @@ export function htmlToPlainText(html: string): string {
 
 export function htmlToMarkdown(html: string): string {
   const doc = new DOMParser().parseFromString(html || '', 'text/html');
+  doc.querySelectorAll('script, style').forEach((el) => el.remove());
   const lines: string[] = [];
 
   const inlineMd = (node: Node): string => {
-    if (node.nodeType === Node.TEXT_NODE) return node.textContent || '';
+    if (node.nodeType === Node.TEXT_NODE) {
+      return (node.textContent || '').replace(/\u200B/g, '');
+    }
     if (node.nodeType !== Node.ELEMENT_NODE) return '';
     const el = node as HTMLElement;
     const tag = el.tagName.toLowerCase();
     if (tag === 'img') {
       const src = el.getAttribute('src') || '';
-      const alt = el.getAttribute('alt') || 'immagine';
-      return src ? `![${alt}](${src})` : '';
+      const alt = (el.getAttribute('alt') || 'immagine').replace(/[\[\]]/g, '');
+      return src && isSafeExportUrl(src, true) ? `![${alt}](${src})` : '';
+    }
+    if (tag === 'code') {
+      const code = (el.textContent || '').replace(/\u200B/g, '');
+      if (!code) return '';
+      const fence = code.includes('`') ? '``' : '`';
+      const pad = code.startsWith('`') || code.endsWith('`') ? ' ' : '';
+      return `${fence}${pad}${code}${pad}${fence}`;
     }
     const inner = Array.from(el.childNodes).map(inlineMd).join('');
-    if (tag === 'strong' || tag === 'b') return `**${inner}**`;
-    if (tag === 'em' || tag === 'i') return `*${inner}*`;
-    if (tag === 's' || tag === 'del' || tag === 'strike') return `~~${inner}~~`;
-    if (tag === 'u') return `<u>${inner}</u>`;
+    if (tag === 'a') {
+      const href = (el.getAttribute('href') || '').trim();
+      const label = inner.trim();
+      if (href && isSafeExportUrl(href, false)) {
+        return `[${label || href}](${href})`;
+      }
+      return label;
+    }
+    if (tag === 'strong' || tag === 'b') return inner ? `**${inner}**` : '';
+    if (tag === 'em' || tag === 'i') return inner ? `*${inner}*` : '';
+    if (tag === 's' || tag === 'del' || tag === 'strike') return inner ? `~~${inner}~~` : '';
+    if (tag === 'u') return inner ? `<u>${inner}</u>` : '';
     if (tag === 'br') return '  \n';
     return inner;
   };
 
+  const walkListMd = (listEl: HTMLElement, kind: 'ul' | 'ol' | 'task', depth: number) => {
+    const indent = '  '.repeat(depth);
+    Array.from(listEl.children).forEach((child, idx) => {
+      if (child.tagName.toLowerCase() !== 'li') return;
+      const li = child as HTMLElement;
+      const checked = li.getAttribute('data-checked') === 'true';
+      const contentHost =
+        kind === 'task'
+          ? (Array.from(li.children).find((c) => c.tagName.toLowerCase() === 'div') as HTMLElement | undefined) || li
+          : li;
+      const nestedLists: HTMLElement[] = [];
+      const textParts: string[] = [];
+      for (const n of Array.from(contentHost.childNodes)) {
+        if (n.nodeType === Node.ELEMENT_NODE) {
+          const t = (n as HTMLElement).tagName.toLowerCase();
+          if (t === 'ul' || t === 'ol') {
+            nestedLists.push(n as HTMLElement);
+            continue;
+          }
+          if (t === 'label') continue;
+        }
+        const chunk = inlineMd(n).trim();
+        if (chunk) textParts.push(chunk);
+      }
+      const text = textParts.join(' ').trim();
+      if (text) {
+        if (kind === 'task') {
+          lines.push(`${indent}- [${checked ? 'x' : ' '}] ${text}`);
+        } else if (kind === 'ol') {
+          lines.push(`${indent}${idx + 1}. ${text}`);
+        } else if (li.hasAttribute('data-bullet-hidden') && depth === 0) {
+          lines.push('', text, '');
+        } else {
+          lines.push(`${indent}- ${text}`);
+        }
+      }
+      for (const nested of nestedLists) {
+        const nTag = nested.tagName.toLowerCase();
+        const nKind =
+          nTag === 'ol' ? 'ol' : nested.getAttribute('data-type') === 'taskList' ? 'task' : 'ul';
+        walkListMd(nested, nKind, depth + 1);
+      }
+    });
+    if (depth === 0) lines.push('');
+  };
+
   const walkBlock = (node: Node) => {
     if (node.nodeType !== Node.ELEMENT_NODE) {
-      const t = (node.textContent || '').trim();
+      const t = (node.textContent || '').replace(/\u200B/g, '').trim();
       if (t) lines.push(t);
       return;
     }
@@ -206,42 +447,96 @@ export function htmlToMarkdown(html: string): string {
       return;
     }
 
-    if (tag === 'ul' && el.getAttribute('data-type') === 'taskList') {
-      Array.from(el.children).forEach((li) => {
-        const checked = li.getAttribute('data-checked') === 'true';
-        const div = li.querySelector('div') || li;
-        const text = Array.from(div.childNodes).map(inlineMd).join('').trim();
-        if (text) lines.push(`- [${checked ? 'x' : ' '}] ${text}`);
-      });
+    if (
+      tag === 'pre' ||
+      (tag === 'div' &&
+        el.hasAttribute('data-note-textbox') &&
+        (el.getAttribute('data-code-box') === 'true' || el.getAttribute('data-code') === 'true'))
+    ) {
+      const rawLang = (el.getAttribute('data-code-lang') || el.getAttribute('data-language') || '').trim();
+      const lang = rawLang && rawLang !== 'plain' ? rawLang : '';
+      const codeText = tag === 'pre' ? (el.textContent || '').replace(/\u200B/g, '') : extractCodeBoxText(el);
+      const fence = codeText.includes('```') ? '~~~~' : '```';
+      lines.push(`${fence}${lang}`);
+      lines.push(codeText);
+      lines.push(fence);
       lines.push('');
+      return;
+    }
+
+    if (tag === 'table') {
+      const directRows = Array.from(el.querySelectorAll('tr')).filter(
+        (r) => r.closest('table') === el
+      );
+      const matrix = directRows
+        .map((row) =>
+          Array.from(row.children)
+            .filter((c) => {
+              const ct = c.tagName.toLowerCase();
+              return ct === 'th' || ct === 'td';
+            })
+            .map((cell) =>
+              Array.from(cell.childNodes)
+                .map(inlineMd)
+                .join(' ')
+                .replace(/\s+/g, ' ')
+                .replace(/\|/g, '\\|')
+                .trim()
+            )
+        )
+        .filter((r) => r.length > 0);
+      if (matrix.length > 0) {
+        const colCount = Math.max(...matrix.map((r) => r.length));
+        const padRow = (r: string[]) => {
+          const padded = [...r];
+          while (padded.length < colCount) padded.push('');
+          return `| ${padded.join(' | ')} |`;
+        };
+        lines.push(padRow(matrix[0]));
+        lines.push(`| ${Array(colCount).fill('---').join(' | ')} |`);
+        for (let i = 1; i < matrix.length; i++) {
+          lines.push(padRow(matrix[i]));
+        }
+        lines.push('');
+      }
+      return;
+    }
+
+    if (tag === 'blockquote') {
+      const innerMd = htmlToMarkdown(el.innerHTML);
+      if (innerMd) {
+        innerMd.split('\n').forEach((line) => lines.push(line ? `> ${line}` : '>'));
+        lines.push('');
+      }
+      return;
+    }
+
+    if (tag === 'hr') {
+      lines.push('---');
+      lines.push('');
+      return;
+    }
+
+    if (tag === 'ul' && el.getAttribute('data-type') === 'taskList') {
+      walkListMd(el, 'task', 0);
       return;
     }
 
     if (tag === 'ul') {
-      Array.from(el.children).forEach((li) => {
-        const text = Array.from(li.childNodes).map(inlineMd).join('').trim();
-        if (!text) return;
-        if (li.hasAttribute('data-bullet-hidden')) lines.push('', text, '');
-        else lines.push(`- ${text}`);
-      });
-      lines.push('');
+      walkListMd(el, 'ul', 0);
       return;
     }
 
     if (tag === 'ol') {
-      Array.from(el.children).forEach((li, idx) => {
-        const text = Array.from(li.childNodes).map(inlineMd).join('').trim();
-        if (text) lines.push(`${idx + 1}. ${text}`);
-      });
-      lines.push('');
+      walkListMd(el, 'ol', 0);
       return;
     }
 
-    if (tag === 'h1' || tag === 'h2' || tag === 'h3') {
-      const level = tag === 'h1' ? '#' : tag === 'h2' ? '##' : '###';
+    if (/^h[1-6]$/.test(tag)) {
+      const hashes = '#'.repeat(Number(tag[1]));
       const text = inlineMd(el).trim();
       if (text) {
-        lines.push(`${level} ${text}`);
+        lines.push(`${hashes} ${text}`);
         lines.push('');
       }
       return;
@@ -267,17 +562,43 @@ export function htmlToMarkdown(html: string): string {
     .trim();
 }
 
+function sanitizeExportDom(root: HTMLElement): void {
+  root
+    .querySelectorAll('script, style, iframe, object, embed, meta, link, base, form, svg, math')
+    .forEach((el) => el.remove());
+
+  root.querySelectorAll('*').forEach((el) => {
+    const tag = el.tagName.toLowerCase();
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase();
+      if (name.startsWith('on') || name === 'srcdoc' || name === 'formaction') {
+        el.removeAttribute(attr.name);
+        continue;
+      }
+      if (name === 'href' && !isSafeExportUrl(attr.value, false)) {
+        el.removeAttribute(attr.name);
+      } else if (name === 'src' && (tag !== 'img' || !isSafeExportUrl(attr.value, true))) {
+        el.removeAttribute(attr.name);
+      } else if (name === 'style' && /expression\s*\(|url\s*\(|@import|behavior\s*:/i.test(attr.value)) {
+        el.removeAttribute(attr.name);
+      }
+    }
+  });
+}
+
 function renderNoteContentHtml(html: string, accentColor: string, accentSubtle: string): string {
   const doc = new DOMParser().parseFromString(html || '', 'text/html');
+  sanitizeExportDom(doc.body);
 
   // Transform TipTap task lists into Word-friendly clean checklists
   doc.querySelectorAll<HTMLElement>('ul[data-type="taskList"]').forEach((ul) => {
     const table = doc.createElement('table');
+    table.className = 'export-layout';
     table.setAttribute('cellpadding', '0');
     table.setAttribute('cellspacing', '0');
     table.setAttribute(
       'style',
-      'border-collapse:collapse;margin:4px 0 8px 0;width:100%;'
+      'border-collapse:collapse;margin:4px 0 8px 0;width:100%;border:none;'
     );
     Array.from(ul.children).forEach((li) => {
       const checked = li.getAttribute('data-checked') === 'true';
@@ -287,7 +608,7 @@ function renderNoteContentHtml(html: string, accentColor: string, accentSubtle: 
       const tdBox = doc.createElement('td');
       tdBox.setAttribute(
         'style',
-        `width:22px;vertical-align:top;padding:2px 6px 2px 0;font-size:13pt;line-height:1.3;color:${
+        `width:22px;vertical-align:top;padding:2px 6px 2px 0;font-size:13pt;line-height:1.3;border:none;color:${
           checked ? accentColor : '#757b84'
         };`
       );
@@ -296,7 +617,7 @@ function renderNoteContentHtml(html: string, accentColor: string, accentSubtle: 
       const tdText = doc.createElement('td');
       tdText.setAttribute(
         'style',
-        `vertical-align:top;padding:2px 0;font-size:10.5pt;line-height:1.45;color:${
+        `vertical-align:top;padding:2px 0;font-size:10.5pt;line-height:1.45;border:none;color:${
           checked ? '#6b7280' : '#1b1d20'
         };${checked ? 'text-decoration:line-through;' : ''}`
       );
@@ -323,6 +644,7 @@ function renderNoteContentHtml(html: string, accentColor: string, accentSubtle: 
     const timeLabel = startTime ? (endTime ? `${startTime} – ${endTime}` : startTime) : '';
 
     const wrapper = doc.createElement('table');
+    wrapper.className = 'export-layout';
     wrapper.setAttribute('cellpadding', '0');
     wrapper.setAttribute('cellspacing', '0');
     wrapper.setAttribute(
@@ -334,7 +656,7 @@ function renderNoteContentHtml(html: string, accentColor: string, accentSubtle: 
     const tdHead = doc.createElement('td');
     tdHead.setAttribute(
       'style',
-      `padding:8px 12px 6px 12px;border-bottom:1px solid #e2e5ea;font-family:Calibri,'Segoe UI',Arial,sans-serif;`
+      `padding:8px 12px 6px 12px;border:none;border-bottom:1px solid #e2e5ea;font-family:Calibri,'Segoe UI',Arial,sans-serif;`
     );
 
     let headHtml = `<span style="font-size:10.5pt;font-weight:700;color:${accentColor};">${escapeHtml(
@@ -356,7 +678,7 @@ function renderNoteContentHtml(html: string, accentColor: string, accentSubtle: 
 
     const trBody = doc.createElement('tr');
     const tdBody = doc.createElement('td');
-    tdBody.setAttribute('style', 'padding:8px 12px 10px 12px;');
+    tdBody.setAttribute('style', 'padding:8px 12px 10px 12px;border:none;');
     tdBody.innerHTML = block.innerHTML;
     trBody.appendChild(tdBody);
     wrapper.appendChild(trBody);
@@ -388,10 +710,8 @@ export function exportSingleNoteTxt(note: Note, section: Section): void {
   ];
   if (note.linkedEvent) {
     const prov = note.linkedEvent.provider === 'google' ? 'Google Calendar' : 'Microsoft Teams';
-    const timeStr = note.linkedEvent.endTime
-      ? `${note.linkedEvent.startTime}–${note.linkedEvent.endTime}`
-      : note.linkedEvent.startTime;
-    headerLines.push(`Evento: ${note.linkedEvent.title} (${prov}, ${timeStr})`);
+    const timeStr = formatEventTimeRange(note.linkedEvent.startTime, note.linkedEvent.endTime);
+    headerLines.push(`Evento: ${note.linkedEvent.title} (${prov}${timeStr ? `, ${timeStr}` : ''})`);
   }
   const body = htmlToPlainText(note.contentHtml);
   const full = `${headerLines.join('\n')}\n${'-'.repeat(48)}\n\n${body}\n`;
@@ -409,10 +729,8 @@ export function exportSingleNoteMarkdown(note: Note, section: Section): void {
   ];
   if (note.linkedEvent) {
     const prov = note.linkedEvent.provider === 'google' ? 'Google Calendar' : 'Microsoft Teams';
-    const timeStr = note.linkedEvent.endTime
-      ? `${note.linkedEvent.startTime}–${note.linkedEvent.endTime}`
-      : note.linkedEvent.startTime;
-    chunks.push(`**Evento:** ${note.linkedEvent.title} (${prov}, ${timeStr})`);
+    const timeStr = formatEventTimeRange(note.linkedEvent.startTime, note.linkedEvent.endTime);
+    chunks.push(`**Evento:** ${note.linkedEvent.title} (${prov}${timeStr ? `, ${timeStr}` : ''})`);
   }
   chunks.push('');
   chunks.push('---');
@@ -435,12 +753,10 @@ function renderNoteDocument(note: Note, section: Section, format: 'word' | 'pdf'
   let eventHtml = '';
   if (note.linkedEvent) {
     const prov = note.linkedEvent.provider === 'google' ? 'Google Calendar' : 'Microsoft Teams';
-    const timeStr = note.linkedEvent.endTime
-      ? `${note.linkedEvent.startTime} – ${note.linkedEvent.endTime}`
-      : note.linkedEvent.startTime;
+    const timeStr = formatEventTimeRange(note.linkedEvent.startTime, note.linkedEvent.endTime, true);
     eventHtml = `<p style="margin:4px 0 0 0;font-size:9.5pt;color:${accent};font-weight:600;">${escapeHtml(
       prov
-    )} · ${escapeHtml(note.linkedEvent.title)} (${escapeHtml(timeStr)})</p>`;
+    )} · ${escapeHtml(note.linkedEvent.title)}${timeStr ? ` (${escapeHtml(timeStr)})` : ''}</p>`;
   }
 
   const isPdf = format === 'pdf';
@@ -473,8 +789,15 @@ function renderNoteDocument(note: Note, section: Section, format: 'word' | 'pdf'
   h1, h2, h3, header { break-after: avoid; }
   p { orphans: 3; widows: 3; }
   img { max-height: 245mm; object-fit: contain; break-inside: avoid; }
-  table { width: 100%; table-layout: fixed; border-collapse: collapse; }
-  th, td { border: 1px solid #d9dce1; padding: 4px; vertical-align: top; }
+  table:not(.export-layout) { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 8px 0; }
+  table:not(.export-layout) > thead > tr > th,
+  table:not(.export-layout) > thead > tr > td,
+  table:not(.export-layout) > tbody > tr > th,
+  table:not(.export-layout) > tbody > tr > td,
+  table:not(.export-layout) > tfoot > tr > th,
+  table:not(.export-layout) > tfoot > tr > td,
+  table:not(.export-layout) > tr > th,
+  table:not(.export-layout) > tr > td { border: 1px solid #d9dce1; padding: 4px; vertical-align: top; }
   pre { white-space: pre-wrap; }
 `;
 
@@ -528,16 +851,31 @@ export function exportSingleNotePdf(note: Note, section: Section): void {
   frame.setAttribute('aria-hidden', 'true');
   frame.setAttribute('sandbox', 'allow-same-origin allow-modals');
   frame.style.cssText = 'position:fixed;left:-10000px;top:0;width:210mm;height:297mm;border:0';
+
+  let cleanupTimer: number | null = null;
+  const cleanup = () => {
+    if (cleanupTimer !== null) {
+      window.clearTimeout(cleanupTimer);
+      cleanupTimer = null;
+    }
+    if (frame.isConnected) frame.remove();
+  };
+
   frame.srcdoc = renderNoteDocument(note, section, 'pdf');
   frame.addEventListener('load', () => {
     const printWindow = frame.contentWindow;
     if (!printWindow) {
-      frame.remove();
+      cleanup();
       return;
     }
 
-    printWindow.addEventListener('afterprint', () => frame.remove(), { once: true });
-    printWindow.print();
+    printWindow.addEventListener('afterprint', cleanup, { once: true });
+    cleanupTimer = window.setTimeout(cleanup, 60_000);
+    try {
+      printWindow.print();
+    } catch {
+      cleanup();
+    }
   }, { once: true });
   document.body.appendChild(frame);
 }
@@ -560,8 +898,9 @@ export function exportSectionMarkdown(section: Section, notes: Note[]): void {
     chunks.push(`**Data:** ${dateLabel}`);
     if (n.linkedEvent) {
       const prov = n.linkedEvent.provider === 'google' ? 'Google Calendar' : 'Microsoft Teams';
+      const timeStr = formatEventTimeRange(n.linkedEvent.startTime, n.linkedEvent.endTime);
       chunks.push(
-        `**Evento:** ${n.linkedEvent.title} (${prov}, ${n.linkedEvent.startTime}–${n.linkedEvent.endTime})`
+        `**Evento:** ${n.linkedEvent.title} (${prov}${timeStr ? `, ${timeStr}` : ''})`
       );
     }
     chunks.push('');
@@ -590,7 +929,8 @@ export function exportSectionTxt(section: Section, notes: Note[]): void {
     chunks.push(`[${dateLabel}] ${n.title.trim() || 'Nota senza titolo'}`);
     if (n.linkedEvent) {
       const prov = n.linkedEvent.provider === 'google' ? 'Google Calendar' : 'Microsoft Teams';
-      chunks.push(`Evento: ${n.linkedEvent.title} (${prov}, ${n.linkedEvent.startTime}–${n.linkedEvent.endTime})`);
+      const timeStr = formatEventTimeRange(n.linkedEvent.startTime, n.linkedEvent.endTime);
+      chunks.push(`Evento: ${n.linkedEvent.title} (${prov}${timeStr ? `, ${timeStr}` : ''})`);
     }
     chunks.push('-'.repeat(48));
     chunks.push(htmlToPlainText(n.contentHtml) || '(Nota vuota)');

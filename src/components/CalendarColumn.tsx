@@ -63,21 +63,40 @@ export const CalendarColumn: React.FC<CalendarColumnProps> = ({
 
   useEffect(() => {
     if (!showSortMenu) return;
-    const handleClickOutside = (e: MouseEvent) => {
+    const handleClickOutside = (e: MouseEvent | TouchEvent) => {
       if (sortMenuRef.current && !sortMenuRef.current.contains(e.target as Node)) {
         setShowSortMenu(false);
       }
     };
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShowSortMenu(false);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setShowSortMenu(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
-    document.addEventListener('keydown', handleKey);
+    document.addEventListener('touchstart', handleClickOutside);
+    document.addEventListener('keydown', handleKey, true);
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
-      document.removeEventListener('keydown', handleKey);
+      document.removeEventListener('touchstart', handleClickOutside);
+      document.removeEventListener('keydown', handleKey, true);
     };
   }, [showSortMenu]);
+
+  const formatNoteDateIso = (iso: string): string => {
+    if (!iso) return '';
+    try {
+      const parsed = parseISO(iso);
+      if (!Number.isNaN(parsed.getTime())) {
+        return format(parsed, 'd MMM yyyy', { locale: it });
+      }
+    } catch {
+      // ignore
+    }
+    return iso;
+  };
 
   return (
     <section className="calendar-col">
@@ -228,7 +247,8 @@ export const CalendarColumn: React.FC<CalendarColumnProps> = ({
                         : { id: note.id, position }
                     );
                   }}
-                  onDragLeave={() => {
+                  onDragLeave={(e) => {
+                    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
                     setDropTarget((prev) => (prev?.id === note.id ? null : prev));
                   }}
                   onDrop={(e) => {
@@ -246,7 +266,11 @@ export const CalendarColumn: React.FC<CalendarColumnProps> = ({
                   }}
                   onClick={() => onSelectNote(note.id)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') onSelectNote(note.id);
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onSelectNote(note.id);
+                    }
                   }}
                   title="Trascina per riordinare, oppure su una sezione a sinistra per spostare (Alt/Ctrl per copiare)"
                   className={`day-card note-sortable-card ${isPinned ? 'pinned' : ''} ${isSelected ? 'selected' : ''} ${
@@ -290,7 +314,7 @@ export const CalendarColumn: React.FC<CalendarColumnProps> = ({
                   </div>
                   <div className="day-card-meta" style={{ paddingLeft: 18 }}>
                     <span className="day-card-time" style={{ textTransform: 'capitalize' }}>
-                      {format(parseISO(note.dateIso), 'd MMM yyyy', { locale: it })}
+                      {formatNoteDateIso(note.dateIso)}
                     </span>
                     {note.linkedEvent && (() => {
                       const badge = resolveCalendarBadge(note.linkedEvent, availableGoogleCalendars);

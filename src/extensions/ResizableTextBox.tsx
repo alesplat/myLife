@@ -74,41 +74,42 @@ export function insertTextBoxIntoEditor(
     pType.create()
   );
 
-  editor.chain().focus().insertContent(textBoxNode.toJSON()).run();
+  editor
+    .chain()
+    .focus()
+    .insertContent(textBoxNode.toJSON())
+    .command(({ tr }) => {
+      const { $from } = tr.selection;
+      for (let d = $from.depth; d > 0; d--) {
+        const node = $from.node(d);
+        if (node.type.name === 'resizableTextBox') {
+          const boxPos = $from.before(d);
+          const parentDepth = d - 1;
+          const parent = $from.node(parentDepth);
+          const indexInParent = $from.index(parentDepth);
 
-  // Ensure a writable paragraph below (and above if first element in note/date block)
-  // and place cursor inside the new text box so the user can type immediately.
-  const nextState = editor.state;
-  const { $from } = nextState.selection;
-  for (let d = $from.depth; d > 0; d--) {
-    const node = $from.node(d);
-    if (node.type.name === 'resizableTextBox') {
-      const boxPos = $from.before(d);
-      const parentDepth = d - 1;
-      const parent = $from.node(parentDepth);
-      const indexInParent = $from.index(parentDepth);
+          const needsBelow =
+            indexInParent + 1 >= parent.childCount ||
+            parent.child(indexInParent + 1).type.name !== 'paragraph';
+          const needsAbove = indexInParent === 0;
 
-      const needsBelow =
-        indexInParent + 1 >= parent.childCount ||
-        parent.child(indexInParent + 1).type.name !== 'paragraph';
-      const needsAbove = indexInParent === 0;
-
-      if (needsBelow || needsAbove) {
-        let tr = nextState.tr;
-        if (needsBelow) {
-          tr = tr.insert(boxPos + node.nodeSize, pType.create());
+          if (needsBelow || needsAbove) {
+            if (needsBelow) {
+              tr.insert(boxPos + node.nodeSize, pType.create());
+            }
+            if (needsAbove) {
+              tr.insert(boxPos, pType.create());
+            }
+            const shiftedBoxPos = needsAbove ? boxPos + 2 : boxPos;
+            const innerPos = Math.min(shiftedBoxPos + 2, tr.doc.content.size);
+            tr.setSelection(TextSelection.near(tr.doc.resolve(innerPos)));
+          }
+          break;
         }
-        if (needsAbove) {
-          tr = tr.insert(boxPos, pType.create());
-        }
-        const shiftedBoxPos = needsAbove ? boxPos + 2 : boxPos;
-        const innerPos = Math.min(shiftedBoxPos + 2, tr.doc.content.size);
-        tr = tr.setSelection(TextSelection.near(tr.doc.resolve(innerPos)));
-        editor.view.dispatch(tr);
       }
-      break;
-    }
-  }
+      return true;
+    })
+    .run();
 }
 
 export function insertCodeBoxIntoEditor(
@@ -140,6 +141,9 @@ const ResizableTextBoxNodeView: React.FC<NodeViewProps> = ({
   const storedY = typeof node.attrs.y === 'number' ? node.attrs.y : 0;
 
   const frameRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+  const copyTimerRef = useRef<number | null>(null);
+  const activePointerCleanupRef = useRef<(() => void) | null>(null);
 
   const [liveWidth, setLiveWidth] = useState<number>(storedWidth);
   const [liveHeight, setLiveHeight] = useState<number | null>(storedHeight);
@@ -149,25 +153,50 @@ const ResizableTextBoxNodeView: React.FC<NodeViewProps> = ({
   const [isFocusedInside, setIsFocusedInside] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      activePointerCleanupRef.current?.();
+      activePointerCleanupRef.current = null;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const handleCopyCode = () => {
     const lines: string[] = [];
     node.forEach((child) => {
-      lines.push(child.textContent);
+      lines.push(child.textContent.replace(/\u00a0/g, ' '));
     });
     const raw = lines.join('\n');
-    if (!raw) return;
-    void navigator.clipboard?.writeText(raw).then(() => {
-      setCopiedCode(true);
-      window.setTimeout(() => setCopiedCode(false), 1500);
-    });
+    if (!raw || !navigator.clipboard?.writeText) return;
+    void navigator.clipboard
+      .writeText(raw)
+      .then(() => {
+        if (!mountedRef.current) return;
+        setCopiedCode(true);
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current);
+        }
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null;
+          if (mountedRef.current) setCopiedCode(false);
+        }, 1500);
+      })
+      .catch(() => {
+        // ignore clipboard errors
+      });
   };
 
   useEffect(() => {
-    if (!isResizing) {
+    if (!isResizing && !isMovingFree) {
       setLiveWidth(storedWidth);
       setLiveHeight(storedHeight);
     }
-  }, [storedWidth, storedHeight, isResizing]);
+  }, [storedWidth, storedHeight, isResizing, isMovingFree]);
 
   useEffect(() => {
     if (!isMovingFree && !isResizing) {
@@ -211,7 +240,7 @@ const ResizableTextBoxNodeView: React.FC<NodeViewProps> = ({
       cancelAnimationFrame(raf);
       requestAnimationFrame(() => syncEditorMinHeightForFreeImages(containerEl));
     };
-  }, [align, livePos.x, livePos.y, liveWidth, liveHeight, node.textContent]);
+  }, [align, isMovingFree, livePos.x, livePos.y, liveWidth, liveHeight, node.textContent]);
 
   const getContainerInnerWidth = (containerEl: HTMLElement): number => {
     const style = window.getComputedStyle(containerEl);
@@ -254,6 +283,8 @@ const ResizableTextBoxNodeView: React.FC<NodeViewProps> = ({
     const containerEl = getPositioningContainer(frameEl);
     if (!frameEl || !containerEl) return;
 
+    activePointerCleanupRef.current?.();
+
     const frameRect = frameEl.getBoundingClientRect();
     const containerRect = containerEl.getBoundingClientRect();
     const innerW = getContainerInnerWidth(containerEl);
@@ -288,24 +319,31 @@ const ResizableTextBoxNodeView: React.FC<NodeViewProps> = ({
         moved = true;
         setIsMovingFree(true);
         setLiveWidth(clampedW);
-        setLivePos({ x: initX, y: initY });
-        updateAttributes({ align: 'free', x: initX, y: initY, width: clampedW });
       }
       latestX = Math.round(Math.min(maxX, Math.max(0, initX + dx)));
       latestY = Math.round(Math.max(0, initY + dy));
       setLivePos({ x: latestX, y: latestY });
     };
 
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      if (activePointerCleanupRef.current === cleanup) {
+        activePointerCleanupRef.current = null;
+      }
+    };
+
+    const onUp = () => {
+      cleanup();
+      if (!mountedRef.current || editor.isDestroyed) return;
       setIsMovingFree(false);
       if (moved) {
         updateAttributes({ align: 'free', x: latestX, y: latestY, width: clampedW });
       }
     };
 
+    activePointerCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
@@ -323,6 +361,8 @@ const ResizableTextBoxNodeView: React.FC<NodeViewProps> = ({
     const frameEl = frameRef.current;
     const containerEl = getPositioningContainer(frameEl);
     if (!frameEl) return;
+
+    activePointerCleanupRef.current?.();
 
     const rect = frameEl.getBoundingClientRect();
     const startClientX = e.clientX;
@@ -388,10 +428,18 @@ const ResizableTextBoxNodeView: React.FC<NodeViewProps> = ({
       }
     };
 
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      if (activePointerCleanupRef.current === cleanup) {
+        activePointerCleanupRef.current = null;
+      }
+    };
+
+    const onUp = () => {
+      cleanup();
+      if (!mountedRef.current || editor.isDestroyed) return;
       setIsResizing(false);
       const attrs: Record<string, unknown> = { width: latestW };
       if (resizeS || resizeN) attrs.height = latestH;
@@ -402,21 +450,23 @@ const ResizableTextBoxNodeView: React.FC<NodeViewProps> = ({
       updateAttributes(attrs);
     };
 
+    activePointerCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
   };
 
-  const isFree = align === 'free';
+  const displayAlign: TextBoxAlign = isMovingFree ? 'free' : align;
+  const isFree = displayAlign === 'free';
   const showControls = selected || isFocusedInside || isResizing || isMovingFree;
   const activeAlignBtn = (target: TextBoxAlign) =>
-    `note-img-tb-btn ${align === target ? 'active' : ''}`;
+    `note-img-tb-btn ${displayAlign === target ? 'active' : ''}`;
 
   const { placement: toolbarPlacement, recalc: recalcToolbar } = useFloatingToolbarPlacement(
     frameRef,
     showControls,
     240,
-    [align, livePos.x, livePos.y, liveWidth, liveHeight]
+    [displayAlign, livePos.x, livePos.y, liveWidth, liveHeight]
   );
 
   const wrapperStyle: React.CSSProperties | undefined = isFree
@@ -437,11 +487,11 @@ const ResizableTextBoxNodeView: React.FC<NodeViewProps> = ({
 
   return (
     <NodeViewWrapper
-      className={`note-textbox-node align-${align} ${showControls ? 'is-selected' : ''} ${
+      className={`note-textbox-node align-${displayAlign} ${showControls ? 'is-selected' : ''} ${
         isResizing ? 'is-resizing' : ''
       } ${isMovingFree ? 'is-moving-free' : ''}`}
       style={wrapperStyle}
-      data-align={align}
+      data-align={displayAlign}
     >
       <div
         ref={frameRef}
@@ -738,7 +788,7 @@ export const ResizableTextBox = Node.create({
         if (!this.editor.isActive('resizableTextBox', { isCode: true })) {
           return false;
         }
-        return this.editor.commands.insertContent('    ');
+        return this.editor.commands.insertContent({ type: 'text', text: '\u00a0'.repeat(4) });
       },
     };
   },
@@ -754,6 +804,27 @@ export const ResizableTextBox = Node.create({
         props: {
           decorations(state) {
             return codeHighlightPluginKey.getState(state);
+          },
+          handleDOMEvents: {
+            copy(view, event) {
+              const { selection } = view.state;
+              if (selection.empty || !event.clipboardData) return false;
+              const { $from } = selection;
+              let insideCode = false;
+              for (let d = $from.depth; d > 0; d--) {
+                const n = $from.node(d);
+                if (n.type.name === 'resizableTextBox' && n.attrs?.isCode) {
+                  insideCode = true;
+                  break;
+                }
+              }
+              if (!insideCode) return false;
+              const raw = view.state.doc.textBetween(selection.from, selection.to, '\n');
+              if (!raw.includes('\u00a0')) return false;
+              event.preventDefault();
+              event.clipboardData.setData('text/plain', raw.replace(/\u00a0/g, ' '));
+              return true;
+            },
           },
         },
       }),

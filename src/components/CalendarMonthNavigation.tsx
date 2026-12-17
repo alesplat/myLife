@@ -1,4 +1,4 @@
-import { addMonths, format } from 'date-fns';
+import { addMonths, format, isValid, startOfMonth } from 'date-fns';
 import { it } from 'date-fns/locale';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { M3Select } from './M3Select';
@@ -14,8 +14,9 @@ interface CalendarMonthNavigationProps {
 }
 
 export function CalendarMonthNavigation({ date, onChange }: CalendarMonthNavigationProps) {
-  const month = date.getMonth();
-  const year = date.getFullYear();
+  const safeDate = isValid(date) ? date : new Date();
+  const month = safeDate.getMonth();
+  const year = safeDate.getFullYear();
   const currentYear = new Date().getFullYear();
   const firstYear = Math.min(currentYear - 100, year);
   const lastYear = Math.max(currentYear + 100, year);
@@ -24,15 +25,13 @@ export function CalendarMonthNavigation({ date, onChange }: CalendarMonthNavigat
     return { value, label: String(value) };
   });
   const select = (nextYear: number, nextMonth: number) => {
-    const next = new Date(date);
-    next.setFullYear(nextYear, nextMonth, 1);
-    onChange(next);
+    onChange(new Date(nextYear, nextMonth, 1));
   };
 
   return (
     <div className="calendar-month-navigation">
       <button type="button" className="icon-btn-sm" title="Mese precedente" aria-label="Mese precedente"
-        onMouseDown={(event) => event.preventDefault()} onClick={() => onChange(addMonths(date, -1))}>
+        onMouseDown={(event) => event.preventDefault()} onClick={() => onChange(startOfMonth(addMonths(safeDate, -1)))}>
         <ChevronLeft size={15} />
       </button>
       <div className="calendar-month-selectors">
@@ -40,7 +39,7 @@ export function CalendarMonthNavigation({ date, onChange }: CalendarMonthNavigat
         <M3Select label="Anno" value={year} options={years} onChange={(value) => select(value, month)} />
       </div>
       <button type="button" className="icon-btn-sm" title="Mese successivo" aria-label="Mese successivo"
-        onMouseDown={(event) => event.preventDefault()} onClick={() => onChange(addMonths(date, 1))}>
+        onMouseDown={(event) => event.preventDefault()} onClick={() => onChange(startOfMonth(addMonths(safeDate, 1)))}>
         <ChevronRight size={15} />
       </button>
     </div>

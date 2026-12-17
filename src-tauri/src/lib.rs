@@ -138,6 +138,11 @@ fn logout_provider(state: State<'_, AppState>, provider: String) -> Result<AuthS
 }
 
 #[tauri::command]
+fn clear_local_account_data(state: State<'_, AppState>) -> Result<(), String> {
+    state.db.clear_local_account_data()
+}
+
+#[tauri::command]
 async fn check_remote_drive_modified_time(
     state: State<'_, AppState>,
 ) -> Result<Option<String>, String> {
@@ -198,6 +203,11 @@ async fn fetch_calendar_events(
     all_events.sort_by(|a, b| {
         a.date_iso
             .cmp(&b.date_iso)
+            .then_with(|| {
+                let a_all_day = a.start_time == "Tutto il giorno";
+                let b_all_day = b.start_time == "Tutto il giorno";
+                b_all_day.cmp(&a_all_day)
+            })
             .then_with(|| a.start_time.cmp(&b.start_time))
     });
     Ok(CalendarFetchResult { events: all_events, succeeded_google_calendar_ids, succeeded_teams })
@@ -206,10 +216,11 @@ async fn fetch_calendar_events(
 #[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
     let trimmed = url.trim();
-    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
-        return Err("URL non valido.".to_string());
+    let parsed = url::Url::parse(trimmed).map_err(|_| "URL non valido.".to_string())?;
+    if !matches!(parsed.scheme(), "https" | "http" | "mailto" | "msteams") {
+        return Err("Protocollo URL non consentito.".to_string());
     }
-    opener::open(trimmed).map_err(|e| format!("Impossibile aprire il link nel browser: {e}"))
+    opener::open(parsed.as_str()).map_err(|e| format!("Impossibile aprire il link nel browser: {e}"))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -249,6 +260,7 @@ pub fn run() {
             login_google,
             login_microsoft,
             logout_provider,
+            clear_local_account_data,
             check_remote_drive_modified_time,
             sync_google_drive,
             has_pending_drive_changes,

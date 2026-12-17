@@ -7,6 +7,7 @@ import {
   endOfWeek,
   format,
   isSameMonth,
+  isValid,
   parseISO,
   startOfMonth,
   startOfWeek,
@@ -89,6 +90,18 @@ import type {
 /* ==================== COMMAND PALETTE & ADVANCED SEARCH (Ctrl+K) ==================== */
 const SEARCH_WEEKDAYS_IT = ['L', 'M', 'M', 'G', 'V', 'S', 'D'];
 
+function safeParseIso(iso: string | null | undefined): Date | null {
+  if (!iso) return null;
+  const parsed = parseISO(iso);
+  return isValid(parsed) ? parsed : null;
+}
+
+function safeFormatIso(iso: string | null | undefined, pattern: string): string {
+  const parsed = safeParseIso(iso);
+  if (!parsed) return iso || '';
+  return format(parsed, pattern, { locale: it });
+}
+
 type OpenSearchFilterMenu =
   | 'env'
   | 'section'
@@ -152,11 +165,15 @@ function hasRealNoteContent(html: string | undefined | null): boolean {
 }
 
 function extractEmbeddedDateIsos(html: string): string[] {
-  if (!html || !html.includes('data-date-iso')) return [];
-  const matches = html.matchAll(/data-date-iso="(\d{4}-\d{2}-\d{2})"/g);
+  if (!html || !html.includes('data-date')) return [];
+  const matches = html.matchAll(/data-date(?:-iso)?="(\d{4}-\d{2}-\d{2})"/g);
+  const seen = new Set<string>();
   const out: string[] = [];
   for (const m of matches) {
-    if (m[1]) out.push(m[1]);
+    if (m[1] && !seen.has(m[1])) {
+      seen.add(m[1]);
+      out.push(m[1]);
+    }
   }
   return out;
 }
@@ -241,30 +258,48 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const [peopleMatchMode, setPeopleMatchMode] = useState<'all' | 'any'>('all');
 
   const todayIso = useMemo(() => format(new Date(), 'yyyy-MM-dd'), []);
+  const datePresetRanges = useMemo(() => {
+    const now = new Date();
+    const to = format(now, 'yyyy-MM-dd');
+    return {
+      today: { from: to, to },
+      '7d': { from: format(subDays(now, 6), 'yyyy-MM-dd'), to },
+      month: { from: format(startOfMonth(now), 'yyyy-MM-dd'), to },
+      '30d': { from: format(subDays(now, 29), 'yyyy-MM-dd'), to },
+    };
+  }, []);
 
-  // Close open M3 dropdown / mini calendar on outside click or Escape
+  // Close open M3 dropdown / mini calendar on outside click or Escape, or modal on Escape
   useEffect(() => {
-    if (!openMenu) return;
     const onOutside = (e: MouseEvent | TouchEvent) => {
+      if (!openMenu) return;
       if (filtersPanelRef.current && !filtersPanelRef.current.contains(e.target as Node)) {
         setOpenMenu(null);
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (openMenu) {
+        e.preventDefault();
         e.stopPropagation();
         setOpenMenu(null);
+      } else {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
       }
     };
-    document.addEventListener('mousedown', onOutside);
-    document.addEventListener('touchstart', onOutside);
+    if (openMenu) {
+      document.addEventListener('mousedown', onOutside);
+      document.addEventListener('touchstart', onOutside);
+    }
     document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('mousedown', onOutside);
       document.removeEventListener('touchstart', onOutside);
       document.removeEventListener('keydown', onKey);
     };
-  }, [openMenu]);
+  }, [openMenu, onClose]);
 
   const envMap = useMemo(() => {
     const m = new Map<string, WorkspaceEnvironment>();
@@ -337,8 +372,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         if (sectionFilter !== '__all__' && n.sectionId !== sectionFilter) return false;
         return true;
       })
-      .sort((a, b) => b.dateIso.localeCompare(a.dateIso) || a.title.localeCompare(b.title, 'it'))
-      .slice(0, 120);
+      .sort((a, b) => b.dateIso.localeCompare(a.dateIso) || a.title.localeCompare(b.title, 'it'));
   }, [notes, envFilter, sectionFilter, sectionMap, defaultEnvironmentId]);
 
   useEffect(() => {
@@ -484,8 +518,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
   // Custom M3 Mini-Calendar days grid
   const calMonthDays = useMemo(() => {
-    const start = startOfWeek(startOfMonth(calMonthDate), { weekStartsOn: 1 });
-    const end = endOfWeek(endOfMonth(calMonthDate), { weekStartsOn: 1 });
+    const safeMonth = isValid(calMonthDate) ? calMonthDate : new Date();
+    const start = startOfWeek(startOfMonth(safeMonth), { weekStartsOn: 1 });
+    const end = endOfWeek(endOfMonth(safeMonth), { weekStartsOn: 1 });
     return eachDayOfInterval({ start, end });
   }, [calMonthDate]);
 
@@ -495,7 +530,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       return;
     }
     const seedIso = which === 'dateFrom' ? dateFrom || dateTo : dateTo || dateFrom;
-    setCalMonthDate(seedIso ? parseISO(seedIso) : new Date());
+    setCalMonthDate(safeParseIso(seedIso) ?? new Date());
     setOpenMenu(which);
   };
 
@@ -545,12 +580,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   };
 
   const applyDatePreset = (preset: 'today' | '7d' | 'month' | '30d') => {
-    const now = new Date();
-    const to = format(now, 'yyyy-MM-dd');
-    let from = to;
-    if (preset === '7d') from = format(subDays(now, 6), 'yyyy-MM-dd');
-    else if (preset === 'month') from = format(startOfMonth(now), 'yyyy-MM-dd');
-    else if (preset === '30d') from = format(subDays(now, 29), 'yyyy-MM-dd');
+    const { from, to } = datePresetRanges[preset];
 
     if (dateFrom === from && dateTo === to) {
       setDateFrom('');
@@ -609,9 +639,12 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     // 1. Search Notes
     for (const n of notes) {
       if (n.deleted) continue;
-      if (n.linkedEvent?.id) linkedEventIdsInNotes.add(n.linkedEvent.id);
 
       const nEnvId = getNoteEnvironmentId(n);
+      if (n.linkedEvent?.id && nEnvId === activeEnvironmentId) {
+        linkedEventIdsInNotes.add(n.linkedEvent.id);
+      }
+
       if (envFilter !== '__all__' && nEnvId !== envFilter) continue;
       if (sectionFilter !== '__all__' && n.sectionId !== sectionFilter) continue;
       if (noteFilter !== '__all__' && n.id !== noteFilter) continue;
@@ -730,6 +763,18 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       const activeEnvObj = envMap.get(activeEnvironmentId);
       for (const ev of events) {
         if (linkedEventIdsInNotes.has(ev.id)) continue;
+        if (activeEnvObj?.hiddenEventIds?.includes(ev.id)) continue;
+        if (
+          !isCalendarEventEnabledInEnvironment(
+            ev,
+            activeEnvObj,
+            defaultEnvironmentId,
+            globalGoogleCalendars,
+            availableGoogleCalendars
+          )
+        ) {
+          continue;
+        }
         if (!matchesSelectedCalendars(ev)) continue;
         if (!matchesDateRange(ev.dateIso)) continue;
 
@@ -936,6 +981,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         className={`modal-card cmd-modal-card cmd-advanced-modal ${
           showFilters ? 'filters-open' : ''
         }`}
+        role="dialog"
+        aria-modal="true"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Search Input Row */}
@@ -1060,10 +1107,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 <Calendar size={11} />
                 <span>
                   {dateFrom && dateTo
-                    ? `${format(parseISO(dateFrom), 'd MMM', { locale: it })} – ${format(parseISO(dateTo), 'd MMM yy', { locale: it })}`
+                    ? `${safeFormatIso(dateFrom, 'd MMM')} – ${safeFormatIso(dateTo, 'd MMM yy')}`
                     : dateFrom
-                      ? `Dal ${format(parseISO(dateFrom), 'd MMM yy', { locale: it })}`
-                      : `Fino al ${format(parseISO(dateTo), 'd MMM yy', { locale: it })}`}
+                      ? `Dal ${safeFormatIso(dateFrom, 'd MMM yy')}`
+                      : `Fino al ${safeFormatIso(dateTo, 'd MMM yy')}`}
                 </span>
                 <X size={11} />
               </button>
@@ -1448,28 +1495,48 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                   <div className="cmd-date-presets">
                     <button
                       type="button"
-                      className={`cmd-preset-btn ${dateFrom === todayIso && dateTo === todayIso ? 'active' : ''}`}
+                      className={`cmd-preset-btn ${
+                        dateFrom === datePresetRanges.today.from &&
+                        dateTo === datePresetRanges.today.to
+                          ? 'active'
+                          : ''
+                      }`}
                       onClick={() => applyDatePreset('today')}
                     >
                       Oggi
                     </button>
                     <button
                       type="button"
-                      className="cmd-preset-btn"
+                      className={`cmd-preset-btn ${
+                        dateFrom === datePresetRanges['7d'].from &&
+                        dateTo === datePresetRanges['7d'].to
+                          ? 'active'
+                          : ''
+                      }`}
                       onClick={() => applyDatePreset('7d')}
                     >
                       7g
                     </button>
                     <button
                       type="button"
-                      className="cmd-preset-btn"
+                      className={`cmd-preset-btn ${
+                        dateFrom === datePresetRanges.month.from &&
+                        dateTo === datePresetRanges.month.to
+                          ? 'active'
+                          : ''
+                      }`}
                       onClick={() => applyDatePreset('month')}
                     >
                       Mese
                     </button>
                     <button
                       type="button"
-                      className="cmd-preset-btn"
+                      className={`cmd-preset-btn ${
+                        dateFrom === datePresetRanges['30d'].from &&
+                        dateTo === datePresetRanges['30d'].to
+                          ? 'active'
+                          : ''
+                      }`}
                       onClick={() => applyDatePreset('30d')}
                     >
                       30g
@@ -1492,9 +1559,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                             color: dateFrom ? 'var(--text-primary)' : 'var(--text-muted)',
                           }}
                         >
-                          {dateFrom
-                            ? format(parseISO(dateFrom), 'd MMM yyyy', { locale: it })
-                            : 'Dal...'}
+                          {dateFrom ? safeFormatIso(dateFrom, 'd MMM yyyy') : 'Dal...'}
                         </span>
                       </span>
                       <ChevronDown
@@ -1520,9 +1585,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                             color: dateTo ? 'var(--text-primary)' : 'var(--text-muted)',
                           }}
                         >
-                          {dateTo
-                            ? format(parseISO(dateTo), 'd MMM yyyy', { locale: it })
-                            : 'Al...'}
+                          {dateTo ? safeFormatIso(dateTo, 'd MMM yyyy') : 'Al...'}
                         </span>
                       </span>
                       <ChevronDown
@@ -1679,7 +1742,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                       <span>{item.sectionName}</span>
                       <span>·</span>
                       <span style={{ textTransform: 'capitalize' }}>
-                        {format(parseISO(item.dateIso), 'd MMM yyyy', { locale: it })}
+                        {safeFormatIso(item.dateIso, 'd MMM yyyy')}
                       </span>
                       {item.isCalendarEvent && (
                         <>
@@ -1741,6 +1804,18 @@ export const NewSectionModal: React.FC<NewSectionModalProps> = ({ onClose, onCre
   const [name, setName] = useState('');
   const [color, setColor] = useState<SectionColorKey>('blue');
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
@@ -1750,7 +1825,13 @@ export const NewSectionModal: React.FC<NewSectionModalProps> = ({ onClose, onCre
 
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <form className="modal-card" onClick={(e) => e.stopPropagation()} onSubmit={handleSubmit}>
+      <form
+        className="modal-card"
+        role="dialog"
+        aria-modal="true"
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={handleSubmit}
+      >
         <div className="modal-header">
           <h2 className="modal-title">Nuova sezione personalizzata</h2>
           <button type="button" className="icon-btn-sm" onClick={onClose}>
@@ -1916,6 +1997,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [oauthWorkerUrl, setOauthWorkerUrl] = useState(oauthConfig.oauthWorkerUrl || '');
   const [saved, setSaved] = useState(false);
 
+  const mountedRef = useRef(true);
+  const savedTimerRef = useRef<number | null>(null);
+  const updateCheckIdRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      updateCheckIdRef.current += 1;
+      if (savedTimerRef.current !== null) {
+        window.clearTimeout(savedTimerRef.current);
+        savedTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
+
+  useEffect(() => {
+    setGoogleClientId(oauthConfig.googleClientId);
+    setMicrosoftClientId(oauthConfig.microsoftClientId);
+    setOauthWorkerUrl(oauthConfig.oauthWorkerUrl || '');
+  }, [oauthConfig.googleClientId, oauthConfig.microsoftClientId, oauthConfig.oauthWorkerUrl]);
+
   const isDesktopApp = isTauriRuntime();
   const runtimeChannel = useMemo(() => getAppRuntimeChannel(), []);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
@@ -1924,49 +2031,56 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const checkDesktopUpdates = async () => {
     if (!isDesktopApp) return;
+    const reqId = ++updateCheckIdRef.current;
     setCheckingUpdates(true);
     setUpdateError(null);
     try {
       const info = await fetchLatestDesktopRelease();
+      if (!mountedRef.current || reqId !== updateCheckIdRef.current) return;
       setLatestRelease(info);
     } catch (err) {
+      if (!mountedRef.current || reqId !== updateCheckIdRef.current) return;
       setUpdateError(
         err instanceof Error ? err.message : 'Impossibile controllare gli aggiornamenti.'
       );
     } finally {
-      setCheckingUpdates(false);
+      if (mountedRef.current && reqId === updateCheckIdRef.current) {
+        setCheckingUpdates(false);
+      }
     }
   };
 
   useEffect(() => {
     if (!isDesktopApp) return;
-    let cancelled = false;
+    const reqId = ++updateCheckIdRef.current;
     setCheckingUpdates(true);
     fetchLatestDesktopRelease()
       .then((info) => {
-        if (!cancelled) {
+        if (mountedRef.current && reqId === updateCheckIdRef.current) {
           setLatestRelease(info);
           setUpdateError(null);
         }
       })
       .catch((err) => {
-        if (!cancelled) {
+        if (mountedRef.current && reqId === updateCheckIdRef.current) {
           setUpdateError(
             err instanceof Error ? err.message : 'Impossibile controllare gli aggiornamenti.'
           );
         }
       })
       .finally(() => {
-        if (!cancelled) setCheckingUpdates(false);
+        if (mountedRef.current && reqId === updateCheckIdRef.current) {
+          setCheckingUpdates(false);
+        }
       });
     return () => {
-      cancelled = true;
+      updateCheckIdRef.current += 1;
     };
   }, [isDesktopApp]);
 
   useEffect(() => {
-    if (!openPrefMenu) return;
-    const onOutside = (e: MouseEvent) => {
+    const onOutside = (e: MouseEvent | TouchEvent) => {
+      if (!openPrefMenu) return;
       const target = e.target;
       if (
         target instanceof Element &&
@@ -1977,18 +2091,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setOpenPrefMenu(null);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (openPrefMenu) {
+        e.preventDefault();
         e.stopPropagation();
         setOpenPrefMenu(null);
+      } else {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
       }
     };
-    document.addEventListener('mousedown', onOutside);
+    if (openPrefMenu) {
+      document.addEventListener('mousedown', onOutside);
+      document.addEventListener('touchstart', onOutside);
+    }
     document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('mousedown', onOutside);
+      document.removeEventListener('touchstart', onOutside);
       document.removeEventListener('keydown', onKey);
     };
-  }, [openPrefMenu]);
+  }, [openPrefMenu, onClose]);
 
   const persistConfig = async () => {
     await onSaveOAuthConfig({
@@ -1997,8 +2121,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       microsoftClientId: microsoftClientId.trim(),
       oauthWorkerUrl: oauthWorkerUrl.trim().replace(/\/+$/, ''),
     });
+    if (!mountedRef.current) return;
     setSaved(true);
-    setTimeout(() => setSaved(false), 1800);
+    if (savedTimerRef.current !== null) {
+      window.clearTimeout(savedTimerRef.current);
+    }
+    savedTimerRef.current = window.setTimeout(() => {
+      savedTimerRef.current = null;
+      if (mountedRef.current) setSaved(false);
+    }, 1800);
   };
 
   const hasNonDefaultPrefs =
@@ -2043,6 +2174,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     <div className="modal-overlay" onClick={onClose}>
       <div
         className="modal-card settings-modal-card"
+        role="dialog"
+        aria-modal="true"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Sticky M3 Expressive Top Shell */}
@@ -2968,16 +3101,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   ) : (
                     <div className="gcal-selector-list">
                       {availableGoogleCalendars.map((cal) => {
-                        const sel = selectedGoogleCalendars.find((c) => c.id === cal.id);
-                        const isEnabled = Boolean(sel);
+                        const matchesCal = (c: SelectedGoogleCalendar) =>
+                          c.id === cal.id || (Boolean(cal.primary) && c.id === 'primary');
+                        const isEnabled = selectedGoogleCalendars.some(matchesCal);
                         const toggleCal = () => {
                           if (isEnabled) {
                             onChangeGoogleCalendars(
-                              selectedGoogleCalendars.filter((c) => c.id !== cal.id)
+                              selectedGoogleCalendars.filter((c) => !matchesCal(c))
                             );
                           } else {
                             onChangeGoogleCalendars([
-                              ...selectedGoogleCalendars,
+                              ...selectedGoogleCalendars.filter((c) => !matchesCal(c)),
                               { id: cal.id, provider: 'google' },
                             ]);
                           }
@@ -3156,12 +3290,30 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   onConfirm,
   onSecondary,
 }) => {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        onCancel();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onCancel]);
+
   return (
     <div className="modal-overlay" onClick={onCancel}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 460 }}>
+      <div
+        className="modal-card"
+        role="dialog"
+        aria-modal="true"
+        onClick={(e) => e.stopPropagation()}
+        style={{ maxWidth: 460 }}
+      >
         <div className="modal-header">
           <h2 className="modal-title">{title}</h2>
-          <button type="button" className="icon-btn-sm" onClick={onCancel}>
+          <button type="button" className="icon-btn-sm" aria-label="Chiudi" onClick={onCancel}>
             <X size={16} />
           </button>
         </div>
@@ -3185,8 +3337,8 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
               type="button"
               className="pill-btn tonal"
               onClick={() => {
-                onSecondary();
                 onCancel();
+                onSecondary();
               }}
             >
               {secondaryLabel}

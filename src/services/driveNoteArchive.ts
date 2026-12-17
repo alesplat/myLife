@@ -1,4 +1,5 @@
 import type { Note } from '../types';
+import { createId } from '../utils/createId';
 import { restoreNoteImages, separateNoteImages } from './noteAttachments';
 
 type DriveRequest = (url: string, operation: string, init?: RequestInit) => Promise<Response>;
@@ -33,22 +34,30 @@ export async function listArchiveFiles(request: DriveRequest, filter: string): P
   return files;
 }
 
+let fallbackDeviceId: string | null = null;
+
 export function getArchiveDeviceId(): string {
   const key = 'giorno_dev_archive_device';
-  let id = localStorage.getItem(key);
-  if (!id) {
-    id = crypto.randomUUID();
-    localStorage.setItem(key, id);
+  try {
+    let id = localStorage.getItem(key);
+    if (!id) {
+      id = createId('dev');
+      localStorage.setItem(key, id);
+    }
+    return id;
+  } catch {
+    if (!fallbackDeviceId) fallbackDeviceId = createId('dev');
+    return fallbackDeviceId;
   }
-  return id;
 }
 
 export async function createArchiveFile(request: DriveRequest, name: string, media: Blob, operation: string) {
-  const boundary = `mylife-${crypto.randomUUID()}`;
-  const metadata = JSON.stringify({ name, parents: ['appDataFolder'], mimeType: media.type });
+  const boundary = `mylife-${createId('part')}`;
+  const mimeType = media.type || 'application/octet-stream';
+  const metadata = JSON.stringify({ name, parents: ['appDataFolder'], mimeType });
   const body = new Blob([
     `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n`,
-    `--${boundary}\r\nContent-Type: ${media.type}\r\n\r\n`,
+    `--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`,
     media,
     `\r\n--${boundary}--\r\n`,
   ]);
@@ -63,7 +72,7 @@ export async function createArchiveFile(request: DriveRequest, name: string, med
 export function createDriveAttachmentStore(request: DriveRequest, prefix: string) {
   const attachmentPrefix = `${prefix}image-`;
   const available = new Map<string, Promise<DriveArchiveFile | undefined>>();
-  const media = new Map<string, Promise<Blob>>();
+  const media = new Map<string, Promise<Blob | undefined>>();
   const find = (id: string) => {
     let pending = available.get(id);
     if (!pending) {
@@ -90,6 +99,7 @@ export function createDriveAttachmentStore(request: DriveRequest, prefix: string
     },
 
     async decode(notes: Note[]): Promise<Note[]> {
+      const dataUrlCache = new Map<string, Promise<string>>();
       return Promise.all(notes.map(async (note) => ({
         ...note,
         contentHtml: await restoreNoteImages(note.contentHtml, (id) => {
@@ -97,14 +107,17 @@ export function createDriveAttachmentStore(request: DriveRequest, prefix: string
           if (!pending) {
             pending = (async () => {
               const entry = await find(id);
-              if (!entry) throw new Error('Un allegato su Google Drive non è ancora disponibile.');
+              if (!entry) {
+                console.warn('[myLife] Allegato mancante su Google Drive:', id);
+                return undefined;
+              }
               const response = await request(`${DRIVE_FILES}/${entry.id}?alt=media`, 'Download immagine myLife');
               return response.blob();
             })();
             media.set(id, pending);
           }
           return pending;
-        }),
+        }, dataUrlCache),
       })));
     },
   };
