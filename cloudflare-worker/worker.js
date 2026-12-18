@@ -30,6 +30,68 @@ const DEFAULT_ALLOWED_ORIGINS = [
   'https://tauri.localhost',
 ];
 
+const DESKTOP_LOOPBACK_REDIRECT_URIS = new Set([
+  'http://127.0.0.1:14285/callback',
+  'http://localhost:14285/callback',
+]);
+
+const ALLOWED_AUDIO_MIME_TYPES = new Set([
+  'audio/wav',
+  'audio/x-wav',
+  'audio/wave',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/mp4',
+  'audio/m4a',
+  'audio/x-m4a',
+  'audio/ogg',
+  'audio/webm',
+  'audio/flac',
+  'audio/aac',
+  'audio/opus',
+]);
+
+const GEMINI_MODEL_RE = /^gemini-[a-z0-9._-]{1,60}$/i;
+const GEMMA_TEXT_MODEL_RE = /^gemma-[a-z0-9._-]{1,60}$/i;
+const GROQ_CHAT_MODEL_RE = /^[a-z0-9][a-z0-9._/-]{1,78}$/i;
+const GROQ_AUDIO_MODEL_RE = /^whisper-[a-z0-9._-]{1,60}$/i;
+
+// Sliding-window in-isolate rate limiter (bounded Map so memory stays flat)
+const RATE_LIMIT_BUCKETS = new Map();
+const RATE_LIMIT_MAX_KEYS = 2000;
+
+function checkRateLimit(key, maxRequests, windowMs) {
+  const now = Date.now();
+  const cutoff = now - windowMs;
+  let timestamps = RATE_LIMIT_BUCKETS.get(key);
+  if (timestamps) {
+    timestamps = timestamps.filter((t) => t > cutoff);
+  } else {
+    timestamps = [];
+  }
+  if (timestamps.length >= maxRequests) {
+    const oldest = timestamps[0] || now;
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+    RATE_LIMIT_BUCKETS.set(key, timestamps);
+    return { allowed: false, retryAfterSec };
+  }
+  timestamps.push(now);
+  RATE_LIMIT_BUCKETS.set(key, timestamps);
+  if (RATE_LIMIT_BUCKETS.size > RATE_LIMIT_MAX_KEYS) {
+    const firstKey = RATE_LIMIT_BUCKETS.keys().next().value;
+    if (firstKey !== undefined) RATE_LIMIT_BUCKETS.delete(firstKey);
+  }
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+function getClientIp(request) {
+  return (
+    request.headers.get('CF-Connecting-IP') ||
+    request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
+    'unknown'
+  );
+}
+
 function getAllowedOrigins(env) {
   if (env.ALLOWED_ORIGINS && typeof env.ALLOWED_ORIGINS === 'string') {
     const custom = env.ALLOWED_ORIGINS.split(',')
@@ -40,10 +102,56 @@ function getAllowedOrigins(env) {
   return DEFAULT_ALLOWED_ORIGINS;
 }
 
-function isOriginAllowed(request, env) {
-  const origin = request.headers.get('Origin') || '';
-  if (!origin) return true; // Non-browser / Desktop native requests
+function isOriginAllowed(request, env, allowNativeDesktop = false) {
+  const origin = (request.headers.get('Origin') || '').trim();
+  if (!origin) {
+    // Native desktop Rust HTTP clients send no Origin; require explicit desktop marker header
+    return allowNativeDesktop && request.headers.get('X-MyLife-Client') === 'desktop';
+  }
   return getAllowedOrigins(env).includes(origin);
+}
+
+function isJsonRequest(request) {
+  const ct = (request.headers.get('Content-Type') || '').toLowerCase();
+  return ct.startsWith('application/json');
+}
+
+function isRedirectUriAllowed(redirectUri, env) {
+  if (!redirectUri) return false;
+  if (DESKTOP_LOOPBACK_REDIRECT_URIS.has(redirectUri)) return true;
+  try {
+    const parsed = new URL(redirectUri);
+    return getAllowedOrigins(env).includes(parsed.origin);
+  } catch {
+    return false;
+  }
+}
+
+function isModelAllowed(provider, model, mode = 'text') {
+  if (!model) return true;
+  if (model.includes('..') || /[\s?#%]/.test(model)) return false;
+  if (provider === 'gemini') {
+    if (mode === 'audio') {
+      return GEMINI_MODEL_RE.test(model);
+    }
+    return GEMINI_MODEL_RE.test(model) || GEMMA_TEXT_MODEL_RE.test(model);
+  }
+  if (provider === 'groq') {
+    if (mode === 'audio') {
+      return GROQ_AUDIO_MODEL_RE.test(model);
+    }
+    if (!GROQ_CHAT_MODEL_RE.test(model)) return false;
+    const lower = model.toLowerCase();
+    return !lower.includes('whisper') && !lower.includes('tts');
+  }
+  return false;
+}
+
+function normalizeAudioMimeType(raw) {
+  const base = String(raw || '').split(';')[0].trim().toLowerCase();
+  if (!base || base === 'application/octet-stream') return 'audio/wav';
+  if (ALLOWED_AUDIO_MIME_TYPES.has(base)) return base;
+  return null;
 }
 
 function buildCorsHeaders(request, env) {
@@ -53,7 +161,8 @@ function buildCorsHeaders(request, env) {
   return {
     'Access-Control-Allow-Origin': allowOrigin,
     'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Headers': 'Content-Type, X-MyLife-Session, X-MyLife-Client',
+    'Access-Control-Expose-Headers': 'Retry-After',
     'Access-Control-Allow-Credentials': 'true',
     Vary: 'Origin',
   };
@@ -123,6 +232,34 @@ function readCookie(request, name) {
   return null;
 }
 
+async function authenticateAiRequest(request, env) {
+  if (!env.TOKEN_ENCRYPTION_KEY || env.ALLOW_UNAUTHENTICATED_AI === 'true') {
+    return { ok: true, subjectKey: getClientIp(request) };
+  }
+  const sessionToken =
+    (request.headers.get('X-MyLife-Session') || '').trim() ||
+    readCookie(request, 'giorno_rt') ||
+    '';
+  if (!sessionToken) {
+    return {
+      ok: false,
+      error:
+        'Accedi con Google per usare il servizio AI condiviso, oppure inserisci la tua API Key nelle Impostazioni → AI.',
+    };
+  }
+  try {
+    const decrypted = await decryptPayload(sessionToken, env.TOKEN_ENCRYPTION_KEY);
+    if (!decrypted?.rt || typeof decrypted.rt !== 'string') {
+      return { ok: false, error: 'Sessione AI non valida. Riconnetti Google o inserisci la tua API Key.' };
+    }
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(decrypted.rt));
+    const subjectKey = base64UrlEncode(new Uint8Array(digest).subarray(0, 12));
+    return { ok: true, subjectKey };
+  } catch {
+    return { ok: false, error: 'Sessione AI scaduta o non valida. Riconnetti Google o inserisci la tua API Key.' };
+  }
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -167,8 +304,22 @@ export default {
 
     // Shared AI models discovery using developer secrets
     if (url.pathname === '/ai/models' && request.method === 'GET') {
-      if (!isOriginAllowed(request, env)) {
+      if (!isOriginAllowed(request, env, false)) {
         return jsonResponse({ error: 'Origine non autorizzata.' }, 403, request, env);
+      }
+      const auth = await authenticateAiRequest(request, env);
+      if (!auth.ok) {
+        return jsonResponse({ error: auth.error }, 401, request, env);
+      }
+      const limit = checkRateLimit(`ai-models:${auth.subjectKey}`, 60, 60_000);
+      if (!limit.allowed) {
+        return jsonResponse(
+          { error: `Troppe richieste modelli AI. Riprova tra ${limit.retryAfterSec}s.` },
+          429,
+          request,
+          env,
+          { 'Retry-After': String(limit.retryAfterSec) }
+        );
       }
       const provider = (url.searchParams.get('provider') || '').toLowerCase();
       try {
@@ -177,9 +328,12 @@ export default {
             return jsonResponse({ error: 'Chiave Gemini condivisa non configurata sul Worker.' }, 503, request, env);
           }
           const res = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=${encodeURIComponent(env.GEMINI_API_KEY)}`
+            'https://generativelanguage.googleapis.com/v1beta/models?pageSize=100',
+            {
+              headers: { 'x-goog-api-key': env.GEMINI_API_KEY },
+            }
           );
-          const data = await res.json();
+          const data = await res.json().catch(() => ({}));
           if (!res.ok) {
             return jsonResponse(
               { error: data?.error?.message || `Errore Gemini (HTTP ${res.status})` },
@@ -197,7 +351,7 @@ export default {
           const res = await fetch('https://api.groq.com/openai/v1/models', {
             headers: { Authorization: `Bearer ${env.GROQ_API_KEY}` },
           });
-          const data = await res.json();
+          const data = await res.json().catch(() => ({}));
           if (!res.ok) {
             return jsonResponse(
               { error: data?.error?.message || `Errore Groq (HTTP ${res.status})` },
@@ -216,8 +370,25 @@ export default {
 
     // Shared AI generation proxy (Groq / Gemini) using Cloudflare Secrets
     if (url.pathname === '/ai/generate' && request.method === 'POST') {
-      if (!isOriginAllowed(request, env)) {
+      if (!isOriginAllowed(request, env, false)) {
         return jsonResponse({ error: 'Origine non autorizzata.' }, 403, request, env);
+      }
+      if (!isJsonRequest(request)) {
+        return jsonResponse({ error: 'Content-Type application/json richiesto.' }, 415, request, env);
+      }
+      const auth = await authenticateAiRequest(request, env);
+      if (!auth.ok) {
+        return jsonResponse({ error: auth.error }, 401, request, env);
+      }
+      const limit = checkRateLimit(`ai-gen:${auth.subjectKey}`, 25, 60_000);
+      if (!limit.allowed) {
+        return jsonResponse(
+          { error: `Limite richieste AI raggiunto. Riprova tra ${limit.retryAfterSec}s.` },
+          429,
+          request,
+          env,
+          { 'Retry-After': String(limit.retryAfterSec) }
+        );
       }
       try {
         const body = await request.json();
@@ -237,6 +408,9 @@ export default {
             request,
             env
           );
+        }
+        if (model && !isModelAllowed(provider, model, 'text')) {
+          return jsonResponse({ error: 'Modello AI non consentito.' }, 400, request, env);
         }
 
         if (provider === 'groq') {
@@ -302,10 +476,11 @@ export default {
               env
             );
           }
-          const targetModelRaw = model || 'gemini-3.8-flash';
+          const targetModelRaw = model || 'gemini-2.5-flash';
           const targetModel = encodeURIComponent(targetModelRaw);
+          const isGemma = targetModelRaw.toLowerCase().startsWith('gemma-');
           let thinkingConfig;
-          if (thinkingLevel === 'low' || thinkingLevel === 'medium' || thinkingLevel === 'high') {
+          if (!isGemma && (thinkingLevel === 'low' || thinkingLevel === 'medium' || thinkingLevel === 'high')) {
             if (targetModelRaw.toLowerCase().includes('gemini-2.5')) {
               const budget = thinkingLevel === 'low' ? 1024 : thinkingLevel === 'medium' ? 8192 : 24576;
               thinkingConfig = { thinkingBudget: budget };
@@ -314,17 +489,22 @@ export default {
             }
           }
 
-          const sendGemini = (withThinking) =>
-            fetch(
-              `https://generativelanguage.googleapis.com/v1beta/models/${targetModel}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`,
+          const sendGemini = (withThinking, inlineSystem = false) => {
+            const mergedUserMessage =
+              inlineSystem && systemPrompt ? `${systemPrompt}\n\n${userMessage}` : userMessage;
+            return fetch(
+              `https://generativelanguage.googleapis.com/v1beta/models/${targetModel}:generateContent`,
               {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                  'Content-Type': 'application/json',
+                  'x-goog-api-key': env.GEMINI_API_KEY,
+                },
                 body: JSON.stringify({
-                  ...(systemPrompt
+                  ...(!inlineSystem && systemPrompt
                     ? { systemInstruction: { parts: [{ text: systemPrompt }] } }
                     : {}),
-                  contents: [{ role: 'user', parts: [{ text: userMessage }] }],
+                  contents: [{ role: 'user', parts: [{ text: mergedUserMessage }] }],
                   generationConfig: {
                     temperature: 0.35,
                     ...(withThinking && thinkingConfig ? { thinkingConfig } : {}),
@@ -332,12 +512,20 @@ export default {
                 }),
               }
             );
+          };
 
-          let res = await sendGemini(true);
+          let res = await sendGemini(true, false);
           let data = await res.json().catch(() => ({}));
-          if (res.status === 400 && thinkingConfig && /thinking/i.test(data?.error?.message || '')) {
-            res = await sendGemini(false);
-            data = await res.json().catch(() => ({}));
+          if (res.status === 400) {
+            const errMsg = data?.error?.message || '';
+            const unsupportedThinking = Boolean(thinkingConfig && /thinking/i.test(errMsg));
+            const unsupportedSystem = Boolean(
+              systemPrompt && /developer instruction|system.?instruction/i.test(errMsg)
+            );
+            if (unsupportedThinking || unsupportedSystem) {
+              res = await sendGemini(!unsupportedThinking, unsupportedSystem);
+              data = await res.json().catch(() => ({}));
+            }
           }
           if (!res.ok) {
             return jsonResponse(
@@ -366,8 +554,22 @@ export default {
 
     // Shared AI audio/video transcription proxy (Groq Whisper / Gemini Audio) using Cloudflare Secrets
     if (url.pathname === '/ai/transcribe' && request.method === 'POST') {
-      if (!isOriginAllowed(request, env)) {
+      if (!isOriginAllowed(request, env, false)) {
         return jsonResponse({ error: 'Origine non autorizzata.' }, 403, request, env);
+      }
+      const auth = await authenticateAiRequest(request, env);
+      if (!auth.ok) {
+        return jsonResponse({ error: auth.error }, 401, request, env);
+      }
+      const limit = checkRateLimit(`ai-transcribe:${auth.subjectKey}`, 20, 60_000);
+      if (!limit.allowed) {
+        return jsonResponse(
+          { error: `Limite trascrizioni AI raggiunto. Riprova tra ${limit.retryAfterSec}s.` },
+          429,
+          request,
+          env,
+          { 'Retry-After': String(limit.retryAfterSec) }
+        );
       }
       try {
         const form = await request.formData();
@@ -387,6 +589,9 @@ export default {
             request,
             env
           );
+        }
+        if (model && !isModelAllowed(provider, model, 'audio')) {
+          return jsonResponse({ error: 'Modello di trascrizione non consentito.' }, 400, request, env);
         }
 
         if (provider === 'groq') {
@@ -446,6 +651,29 @@ export default {
             );
           }
 
+          const mimeType = normalizeAudioMimeType(file.type);
+          if (!mimeType) {
+            return jsonResponse(
+              { error: `Formato MIME audio non consentito: ${file.type || 'sconosciuto'}.` },
+              400,
+              request,
+              env
+            );
+          }
+
+          const MAX_GEMINI_INLINE_BYTES = 14 * 1024 * 1024;
+          if (file.size > MAX_GEMINI_INLINE_BYTES) {
+            return jsonResponse(
+              {
+                error:
+                  'Blocco audio troppo grande per Gemini (max 14 MB per blocco inline). Riduci il blocco o usa Groq Whisper.',
+              },
+              413,
+              request,
+              env
+            );
+          }
+
           const bytes = new Uint8Array(await file.arrayBuffer());
           const chunkSize = 0x8000;
           let binary = '';
@@ -454,7 +682,6 @@ export default {
             binary += String.fromCharCode.apply(null, sub);
           }
           const base64Audio = btoa(binary);
-          const mimeType = file.type || 'audio/wav';
           const targetModelRaw = model || 'gemini-2.5-flash';
           const targetModel = encodeURIComponent(targetModelRaw);
           const instruction =
@@ -470,10 +697,13 @@ export default {
 
           const sendGeminiAudio = (withThinking) =>
             fetch(
-              `https://generativelanguage.googleapis.com/v1beta/models/${targetModel}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`,
+              `https://generativelanguage.googleapis.com/v1beta/models/${targetModel}:generateContent`,
               {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                  'Content-Type': 'application/json',
+                  'x-goog-api-key': env.GEMINI_API_KEY,
+                },
                 body: JSON.stringify({
                   contents: [
                     {
@@ -534,15 +764,39 @@ export default {
       );
     }
 
-    // 1. Exchange authorization code (+ PKCE verifier) for access_token + encrypted refresh_token
+    // 1. Exchange authorization code (+ mandatory PKCE verifier) for access_token + encrypted refresh_token
     if (url.pathname === '/oauth/exchange' && request.method === 'POST') {
+      if (!isOriginAllowed(request, env, true)) {
+        return jsonResponse({ error: 'Origine non autorizzata.' }, 403, request, env);
+      }
+      if (!isJsonRequest(request)) {
+        return jsonResponse({ error: 'Content-Type application/json richiesto.' }, 415, request, env);
+      }
+      const limit = checkRateLimit(`oauth-exchange:${getClientIp(request)}`, 30, 60_000);
+      if (!limit.allowed) {
+        return jsonResponse(
+          { error: `Troppe richieste OAuth. Riprova tra ${limit.retryAfterSec}s.` },
+          429,
+          request,
+          env,
+          { 'Retry-After': String(limit.retryAfterSec) }
+        );
+      }
       try {
         const body = await request.json();
         const code = String(body.code || '').trim();
         const redirectUri = String(body.redirect_uri || '').trim();
         const codeVerifier = String(body.code_verifier || '').trim();
-        if (!code || !redirectUri) {
-          return jsonResponse({ error: 'Parametri code o redirect_uri mancanti.' }, 400, request, env);
+        if (!code || !redirectUri || !codeVerifier) {
+          return jsonResponse(
+            { error: 'Parametri code, redirect_uri o code_verifier PKCE mancanti.' },
+            400,
+            request,
+            env
+          );
+        }
+        if (!isRedirectUriAllowed(redirectUri, env)) {
+          return jsonResponse({ error: 'redirect_uri non consentito.' }, 400, request, env);
         }
 
         const params = new URLSearchParams({
@@ -551,23 +805,21 @@ export default {
           code,
           redirect_uri: redirectUri,
           grant_type: 'authorization_code',
+          code_verifier: codeVerifier,
         });
-        if (codeVerifier) {
-          params.set('code_verifier', codeVerifier);
-        }
 
         const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: params,
         });
-        const tokenData = await tokenRes.json();
+        const tokenData = await tokenRes.json().catch(() => ({}));
         if (!tokenRes.ok || !tokenData.access_token) {
           return jsonResponse(
             {
               error: tokenData.error_description || tokenData.error || 'Scambio codice Google fallito.',
             },
-            tokenRes.status || 400,
+            tokenRes.ok ? 502 : tokenRes.status || 400,
             request,
             env
           );
@@ -602,6 +854,22 @@ export default {
 
     // 2. Silently refresh access_token using encrypted refresh_token (body or HttpOnly cookie)
     if (url.pathname === '/oauth/refresh' && request.method === 'POST') {
+      if (!isOriginAllowed(request, env, true)) {
+        return jsonResponse({ error: 'Origine non autorizzata.' }, 403, request, env);
+      }
+      if (!isJsonRequest(request)) {
+        return jsonResponse({ error: 'Content-Type application/json richiesto.' }, 415, request, env);
+      }
+      const limit = checkRateLimit(`oauth-refresh:${getClientIp(request)}`, 60, 60_000);
+      if (!limit.allowed) {
+        return jsonResponse(
+          { error: `Troppe richieste di rinnovo. Riprova tra ${limit.retryAfterSec}s.` },
+          429,
+          request,
+          env,
+          { 'Retry-After': String(limit.retryAfterSec) }
+        );
+      }
       try {
         let body = {};
         try {
@@ -682,8 +950,14 @@ export default {
       }
     }
 
-    // 3. Logout: revoke refresh token and clear cookie
+    // 3. Logout: revoke refresh token (via POST body, never URL query) and clear cookie
     if (url.pathname === '/oauth/logout' && request.method === 'POST') {
+      if (!isOriginAllowed(request, env, true)) {
+        return jsonResponse({ error: 'Origine non autorizzata.' }, 403, request, env);
+      }
+      if (!isJsonRequest(request)) {
+        return jsonResponse({ error: 'Content-Type application/json richiesto.' }, 415, request, env);
+      }
       try {
         let body = {};
         try {
@@ -699,10 +973,11 @@ export default {
           try {
             const decrypted = await decryptPayload(encryptedToken, env.TOKEN_ENCRYPTION_KEY);
             if (decrypted?.rt) {
-              await fetch(
-                `https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(decrypted.rt)}`,
-                { method: 'POST' }
-              );
+              await fetch('https://oauth2.googleapis.com/revoke', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: new URLSearchParams({ token: decrypted.rt }),
+              });
             }
           } catch {
             // ignore revoke errors

@@ -1,3 +1,4 @@
+import { BulkItemCheckbox, BulkSelectionBar, BulkSelectionToggle, type BulkSelectionControls } from './BulkSelection';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   CalendarDays,
@@ -13,6 +14,7 @@ import {
   MoreVertical,
   ChevronDown,
   Layers,
+  Menu,
   Palette,
   Pencil,
   Settings,
@@ -33,6 +35,7 @@ import type {
 const SECTION_DRAG_MIME = 'application/x-giorno-section-id';
 
 interface SidebarProps {
+  bulk: BulkSelectionControls;
   environments: WorkspaceEnvironment[];
   activeEnvironmentId: string;
   onSwitchEnvironment: (envId: string) => void;
@@ -58,11 +61,14 @@ interface SidebarProps {
   onRequestDeleteSection: (section: Section) => void;
   auth: AuthStatus;
   onOpenSettings: (tab?: 'preferences' | 'account') => void;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
+  bulk,
   environments,
   activeEnvironmentId,
   onSwitchEnvironment,
@@ -88,6 +94,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onRequestDeleteSection,
   auth,
   onOpenSettings,
+  collapsed = false,
+  onToggleCollapse,
   mobileOpen = false,
   onCloseMobile,
 }) => {
@@ -131,7 +139,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
         !colorMenuRef.current.contains(target) &&
         !(
           target instanceof Element &&
-          target.closest(`[data-section-menu-trigger="${colorMenuSectionId}"]`)
+          target.closest(
+            `[data-section-menu-trigger="${
+              typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+                ? CSS.escape(colorMenuSectionId)
+                : colorMenuSectionId.replace(/["\\]/g, '\\$&')
+            }"]`
+          )
         )
       ) {
         setColorMenuSectionId(null);
@@ -141,7 +155,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
       }
     };
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
         setShowEnvMenu(false);
         setRenamingEnvId(null);
         setCreatingEnv(false);
@@ -197,22 +213,51 @@ export const Sidebar: React.FC<SidebarProps> = ({
           aria-hidden="true"
         />
       )}
-      <aside className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`}>
+      {collapsed && onToggleCollapse && (
+        <button
+          type="button"
+          className="collapsed-pane-rail collapsed-sidebar-rail"
+          onClick={onToggleCollapse}
+          title="Mostra colonna Sezioni"
+          aria-label="Mostra colonna Sezioni"
+          aria-expanded={false}
+        >
+          <span className="collapsed-pane-icon" aria-hidden="true">
+            <Menu size={16} />
+          </span>
+          <span className="collapsed-pane-label">Sezioni</span>
+        </button>
+      )}
+      <aside className={`sidebar ${mobileOpen ? 'mobile-open' : ''} ${collapsed ? 'desktop-collapsed' : ''}`}>
         {/* Ambiente selector (above Sezioni) */}
         <div className="sidebar-env-section" ref={envMenuRef}>
           <div className="sidebar-env-header">
             <div className="sidebar-label">Ambiente</div>
-            {onCloseMobile && (
-              <button
-                type="button"
-                className="icon-btn-sm sidebar-close-btn"
-                title="Chiudi menu"
-                aria-label="Chiudi menu"
-                onClick={onCloseMobile}
-              >
-                <X size={15} />
-              </button>
-            )}
+            <div className="pane-header-actions">
+              {onToggleCollapse && (
+                <button
+                  type="button"
+                  className="icon-btn-sm pane-collapse-btn sidebar-collapse-btn"
+                  title="Chiudi colonna sezioni"
+                  aria-label="Chiudi colonna sezioni"
+                  aria-expanded={!collapsed}
+                  onClick={onToggleCollapse}
+                >
+                  <Menu size={14} />
+                </button>
+              )}
+              {onCloseMobile && (
+                <button
+                  type="button"
+                  className="icon-btn-sm sidebar-close-btn"
+                  title="Chiudi menu"
+                  aria-label="Chiudi menu"
+                  onClick={onCloseMobile}
+                >
+                  <X size={15} />
+                </button>
+              )}
+            </div>
           </div>
           <div className="m3-dropdown-anchor" style={{ width: '100%' }}>
             <button
@@ -258,7 +303,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               e.preventDefault();
                               commitEnvRename();
                             } else if (e.key === 'Escape') {
+                              e.preventDefault();
                               e.stopPropagation();
+                              e.nativeEvent.stopImmediatePropagation();
                               setRenamingEnvId(null);
                             }
                           }}
@@ -329,7 +376,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           e.preventDefault();
                           commitNewEnv();
                         } else if (e.key === 'Escape') {
+                          e.preventDefault();
                           e.stopPropagation();
+                          e.nativeEvent.stopImmediatePropagation();
                           setCreatingEnv(false);
                           setNewEnvDraft('');
                         }
@@ -360,6 +409,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="sidebar-header-row" ref={sortMenuRef}>
           <div className="sidebar-label">Sezioni</div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+            {!isTrashView && <BulkSelectionToggle kind="section" controls={bulk} />}
             <button
               type="button"
               className={`icon-btn-sm sidebar-sort-btn ${showSortMenu || sortMode !== 'manual' ? 'active' : ''}`}
@@ -441,6 +491,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
+      <BulkSelectionBar controls={bulk} />
       <div className="section-list">
         {sections.map((section) => {
           const isPinned = section.isDefault || section.id === 'giornata';
@@ -455,8 +506,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           return (
             <div
               key={section.id}
-              draggable={!isPinned}
-              className={`section-item ${isActive ? 'active' : ''} ${!isPinned ? 'draggable' : ''} ${
+              draggable={!isPinned && !bulk.selected}
+              className={`section-item ${bulk.selected?.has(section.id) ? 'bulk-item-selected' : ''} ${isActive ? 'active' : ''} ${!isPinned ? 'draggable' : ''} ${
                 isDragging ? 'dragging' : ''
               } ${isDropBefore ? 'drop-before' : ''} ${isDropAfter ? 'drop-after' : ''} ${
                 isNoteDropTarget ? 'note-drop-target' : ''
@@ -496,7 +547,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     : { id: section.id, position }
                 );
               }}
-              onDragLeave={() => {
+              onDragLeave={(e) => {
+                if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
                 setDropTarget((prev) => (prev?.id === section.id ? null : prev));
                 setNoteDropSectionId((prev) => (prev === section.id ? null : prev));
               }}
@@ -533,20 +585,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 setNoteDropSectionId(null);
               }}
               onClick={() => {
+                if (bulk.selected && !isPinned) {
+                  bulk.toggleItem(section.id);
+                  return;
+                }
                 onSelectSection(section.id);
                 setShowExportMenu(false);
               }}
               role="button"
               tabIndex={0}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') onSelectSection(section.id);
+                if (e.target !== e.currentTarget) return;
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  if (bulk.selected && !isPinned) bulk.toggleItem(section.id);
+                  else onSelectSection(section.id);
+                }
               }}
             >
+              {!isPinned && <BulkItemCheckbox id={section.id} label={section.name} controls={bulk} />}
               {isPinned ? (
                 <CalendarDays size={15} style={{ flexShrink: 0, color: palette.dot }} />
               ) : (
                 <>
-                  <GripVertical size={12} className="section-drag-handle" aria-hidden="true" />
+                  {!bulk.selected && <GripVertical size={12} className="section-drag-handle" aria-hidden="true" />}
                   <span className="section-dot" style={{ background: palette.dot }} />
                 </>
               )}
@@ -578,6 +640,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       setRenamingSectionId(null);
                     } else if (e.key === 'Escape') {
                       e.preventDefault();
+                      e.nativeEvent.stopImmediatePropagation();
                       setRenamingSectionId(null);
                     }
                   }}
@@ -586,7 +649,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <span className="section-name">{section.name}</span>
               )}
 
-              {isPinned ? (
+              {bulk.selected && !isPinned ? null : isPinned ? (
                 <button
                   type="button"
                   data-section-menu-trigger={section.id}
@@ -788,7 +851,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           role="button"
           tabIndex={0}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') onSelectTrash();
+            if (e.target !== e.currentTarget) return;
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onSelectTrash();
+            }
           }}
           style={{ marginBottom: 4 }}
         >
@@ -807,7 +874,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           role="button"
           tabIndex={0}
           onKeyDown={(e) => {
+            if (e.target !== e.currentTarget) return;
             if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
               onOpenSettings('preferences');
               onCloseMobile?.();
             }

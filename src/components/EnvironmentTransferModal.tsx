@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { X } from 'lucide-react';
 import { M3Select } from './M3Select';
 import type { Note, Section, WorkspaceEnvironment } from '../types';
@@ -29,29 +29,70 @@ export function EnvironmentTransferModal({
 }: Props) {
   const [mode, setMode] = useState<'move' | 'copy'>('move');
   const [environmentId, setEnvironmentId] = useState(environments[0]?.id || '');
-  const otherSections = sections.filter((section) => section.id !== 'giornata' && !section.isDefault);
+  const activeSections = useMemo(
+    () => sections.filter((section) => !section.deleted),
+    [sections]
+  );
+  const otherSections = useMemo(
+    () => activeSections.filter((section) => section.id !== 'giornata' && !section.isDefault),
+    [activeSections]
+  );
   const [sectionId, setSectionId] = useState(() => source.kind === 'block'
     ? otherSections.find((section) => section.environmentId === environmentId)?.id || ''
     : 'giornata');
   const [noteId, setNoteId] = useState('');
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
-  const targets = source.kind === 'block'
-    ? otherSections.filter((section) => section.environmentId === environmentId)
-    : sections.filter((section) => section.id === 'giornata' || section.environmentId === environmentId);
+  const targets = useMemo(
+    () =>
+      source.kind === 'block'
+        ? otherSections.filter((section) => section.environmentId === environmentId)
+        : activeSections.filter((section) => section.id === 'giornata' || section.environmentId === environmentId),
+    [source.kind, otherSections, activeSections, environmentId]
+  );
   const canTransfer = Boolean(environmentId && (source.kind === 'section' || targets.some((section) => section.id === sectionId)));
-  const targetNotes = sectionId === 'giornata' ? [] : notes.filter((note) => note.sectionId === sectionId);
+  const targetNotes = useMemo(
+    () => (sectionId === 'giornata' ? [] : notes.filter((note) => !note.deleted && note.sectionId === sectionId)),
+    [notes, sectionId]
+  );
+
+  // Reconcile selected target IDs if environments/sections/notes change while modal is open
+  useEffect(() => {
+    if (!environments.some((env) => env.id === environmentId)) {
+      setEnvironmentId(environments[0]?.id || '');
+    }
+  }, [environments, environmentId]);
+
+  useEffect(() => {
+    if (source.kind === 'section') return;
+    if (!targets.some((section) => section.id === sectionId)) {
+      setSectionId(source.kind === 'block' ? targets[0]?.id || '' : 'giornata');
+      setNoteId('');
+    }
+  }, [source.kind, targets, sectionId]);
+
+  useEffect(() => {
+    if (noteId && !targetNotes.some((note) => note.id === noteId)) {
+      setNoteId('');
+    }
+  }, [targetNotes, noteId]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !working && !event.defaultPrevented) {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [working, onClose]);
 
   return (
     <div className="modal-overlay" onClick={working ? undefined : onClose}>
       <form className="modal-card" role="dialog" aria-modal="true" aria-labelledby="environment-transfer-title"
         onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape' && !working) {
-            event.stopPropagation();
-            onClose();
-          }
-        }}
         onSubmit={async (event) => {
           event.preventDefault();
           if (working || !canTransfer) return;

@@ -9,6 +9,19 @@ declare module '@tiptap/core' {
   }
 }
 
+function sanitizeHighlightColor(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim();
+  if (!cleaned || cleaned.length > 64) return null;
+  if (/[;{}\r\n]|url\s*\(|expression\s*\(|@import/i.test(cleaned)) return null;
+  if (typeof CSS !== 'undefined' && typeof CSS.supports === 'function') {
+    return CSS.supports('background-color', cleaned) ? cleaned : null;
+  }
+  return /^(#[0-9a-f]{3,8}|(?:rgb|hsl)a?\([0-9.,%\s/]+\)|[a-z]{3,24})$/i.test(cleaned)
+    ? cleaned
+    : null;
+}
+
 export const TextHighlight = Mark.create({
   name: 'textHighlight',
 
@@ -17,12 +30,15 @@ export const TextHighlight = Mark.create({
       color: {
         default: null,
         parseHTML: (element) =>
-          element.getAttribute('data-highlight-color') || element.style.backgroundColor || null,
+          sanitizeHighlightColor(
+            element.getAttribute('data-highlight-color') || element.style.backgroundColor
+          ),
         renderHTML: (attributes) => {
-          if (!attributes.color) return {};
+          const safe = sanitizeHighlightColor(attributes.color);
+          if (!safe) return {};
           return {
-            'data-highlight-color': attributes.color,
-            style: `background-color: ${attributes.color}`,
+            'data-highlight-color': safe,
+            style: `background-color: ${safe}`,
           };
         },
       },
@@ -36,7 +52,9 @@ export const TextHighlight = Mark.create({
         getAttrs: (element) => {
           const el = element as HTMLElement;
           const color =
-            el.getAttribute('data-highlight-color') || el.style?.backgroundColor || '#fef08a';
+            sanitizeHighlightColor(
+              el.getAttribute('data-highlight-color') || el.style?.backgroundColor
+            ) || '#fef08a';
           return { color };
         },
       },
@@ -51,8 +69,11 @@ export const TextHighlight = Mark.create({
     return {
       setTextHighlight:
         (color: string) =>
-        ({ commands }) =>
-          commands.setMark(this.name, { color }),
+        ({ commands }) => {
+          const safe = sanitizeHighlightColor(color);
+          if (!safe) return false;
+          return commands.setMark(this.name, { color: safe });
+        },
       unsetTextHighlight:
         () =>
         ({ commands }) =>

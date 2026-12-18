@@ -36,6 +36,12 @@ export function M3Select<Value extends string | number>({
   }, [open, selectedIndex]);
 
   useEffect(() => {
+    if (open && (disabled || options.length === 0)) {
+      setOpen(false);
+    }
+  }, [open, disabled, options.length]);
+
+  useEffect(() => {
     if (!open) return;
     const closeOutside = (event: PointerEvent) => {
       if (event.target instanceof Node && !rootRef.current?.contains(event.target)) setOpen(false);
@@ -67,9 +73,14 @@ export function M3Select<Value extends string | number>({
       ref={rootRef}
       className={`m3-option-picker${inline ? ' inline' : ''}`}
       onMouseDown={(event) => {
-        // Keep the surrounding editor from reclaiming focus inside a date block.
+        // Keep the surrounding editor from reclaiming focus inside a date block or on menu scrollbar drags.
         event.stopPropagation();
-        if (event.target instanceof Element && event.target.closest('button')) event.preventDefault();
+        if (
+          event.target instanceof Element &&
+          (event.target.closest('button') || event.target.closest('.m3-dropdown-menu'))
+        ) {
+          event.preventDefault();
+        }
       }}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
@@ -78,6 +89,7 @@ export function M3Select<Value extends string | number>({
         if (event.key !== 'Escape' || !open) return;
         event.preventDefault();
         event.stopPropagation();
+        event.nativeEvent.stopImmediatePropagation();
         closeAndRestoreFocus();
       }}
     >

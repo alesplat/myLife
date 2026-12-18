@@ -83,9 +83,20 @@ function readLocalAiConfig(): Record<string, unknown> {
   }
 }
 
+const LEGACY_PREF_KEYS: ReadonlyArray<keyof AiPreferences> = [
+  'provider',
+  'audioProvider',
+  'groqModel',
+  'groqAudioModel',
+  'groqThinkingLevel',
+  'geminiModel',
+  'geminiAudioModel',
+  'geminiThinkingLevel',
+];
+
 export function readLegacyAiPreferences(): AiPreferences | undefined {
   const saved = readLocalAiConfig();
-  return 'provider' in saved || 'groqModel' in saved || 'geminiModel' in saved
+  return LEGACY_PREF_KEYS.some((key) => key in saved)
     ? normalizeAiPreferences(saved)
     : undefined;
 }
@@ -99,8 +110,12 @@ export function readLocalAiKeys(): { groqApiKey: string; geminiApiKey: string } 
 }
 
 export function saveLocalAiKeys(keys: { groqApiKey: string; geminiApiKey: string }): void {
-  localStorage.setItem(LEGACY_AI_KEY, JSON.stringify({
-    groqApiKey: keys.groqApiKey.trim(),
-    geminiApiKey: keys.geminiApiKey.trim(),
-  }));
+  try {
+    localStorage.setItem(LEGACY_AI_KEY, JSON.stringify({
+      groqApiKey: keys.groqApiKey.trim(),
+      geminiApiKey: keys.geminiApiKey.trim(),
+    }));
+  } catch {
+    // ignore storage quota or private-mode errors
+  }
 }

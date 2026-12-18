@@ -292,6 +292,10 @@ function isIdentPart(ch: string): boolean {
   return isIdentStart(ch) || (ch >= '0' && ch <= '9');
 }
 
+function isHorizWs(ch: string): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\u00a0';
+}
+
 function isDigit(ch: string): boolean {
   return ch >= '0' && ch <= '9';
 }
@@ -300,32 +304,50 @@ function isHexDigit(ch: string): boolean {
   return isDigit(ch) || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
 }
 
-function readNumber(code: string, start: number): number {
+interface ReadNumberOptions {
+  allowUnderscore?: boolean;
+  allowQuoteSep?: boolean;
+  suffixRegex?: RegExp;
+}
+
+function readNumber(code: string, start: number, opts: ReadNumberOptions = {}): number {
   let i = start;
   const len = code.length;
+  const allowUnderscore = Boolean(opts.allowUnderscore);
+  const allowQuoteSep = Boolean(opts.allowQuoteSep);
+
+  const isSep = (pos: number, isValidNext: (ch: string) => boolean): boolean => {
+    const c = code[pos];
+    if (allowUnderscore && c === '_') return true;
+    if (allowQuoteSep && c === "'" && pos + 1 < len && isValidNext(code[pos + 1])) return true;
+    return false;
+  };
+
   if (code[i] === '0' && i + 1 < len && (code[i + 1] === 'x' || code[i + 1] === 'X')) {
     i += 2;
-    while (i < len && (isHexDigit(code[i]) || code[i] === '_' || code[i] === "'")) i++;
+    while (i < len && (isHexDigit(code[i]) || isSep(i, isHexDigit))) i++;
   } else if (code[i] === '0' && i + 1 < len && (code[i + 1] === 'b' || code[i + 1] === 'B')) {
     i += 2;
-    while (i < len && (code[i] === '0' || code[i] === '1' || code[i] === '_' || code[i] === "'")) i++;
+    const isBin = (c: string) => c === '0' || c === '1';
+    while (i < len && (isBin(code[i]) || isSep(i, isBin))) i++;
   } else {
-    while (i < len && (isDigit(code[i]) || code[i] === '_' || code[i] === "'")) i++;
+    while (i < len && (isDigit(code[i]) || isSep(i, isDigit))) i++;
     if (i < len && code[i] === '.' && i + 1 < len && isDigit(code[i + 1])) {
       i++;
-      while (i < len && (isDigit(code[i]) || code[i] === '_' || code[i] === "'")) i++;
+      while (i < len && (isDigit(code[i]) || isSep(i, isDigit))) i++;
     }
     if (i < len && (code[i] === 'e' || code[i] === 'E')) {
       let j = i + 1;
       if (j < len && (code[j] === '+' || code[j] === '-')) j++;
       if (j < len && isDigit(code[j])) {
         i = j;
-        while (i < len && isDigit(code[i])) i++;
+        while (i < len && (isDigit(code[i]) || isSep(i, isDigit))) i++;
       }
     }
   }
-  // C/C++ integer/float suffixes (u, ul, ull, f, l) or Python j
-  while (i < len && /[uUlLfFjJ]/.test(code[i])) i++;
+  if (opts.suffixRegex) {
+    while (i < len && opts.suffixRegex.test(code[i])) i++;
+  }
   return i;
 }
 
@@ -382,21 +404,27 @@ function tokenizePython(code: string): CodeToken[] {
       continue;
     }
 
-    // Decorator
-    if (ch === '@' && (i === 0 || code[i - 1] === '\n' || /[ \t]/.test(code[i - 1]))) {
-      let j = i + 1;
-      if (j < len && isIdentStart(code[j])) {
-        while (j < len && (isIdentPart(code[j]) || code[j] === '.')) j++;
-        tokens.push({ start: i, end: j, type: 'decorator' });
-        i = j;
-        continue;
+    // Decorator (only valid after optional leading indentation at start of line)
+    if (ch === '@') {
+      let lineStart = i - 1;
+      while (lineStart >= 0 && isHorizWs(code[lineStart])) {
+        lineStart--;
+      }
+      if (lineStart < 0 || code[lineStart] === '\n') {
+        let j = i + 1;
+        if (j < len && isIdentStart(code[j])) {
+          while (j < len && (isIdentPart(code[j]) || code[j] === '.')) j++;
+          tokens.push({ start: i, end: j, type: 'decorator' });
+          i = j;
+          continue;
+        }
       }
     }
 
     // Number
     if (isDigit(ch) || (ch === '.' && i + 1 < len && isDigit(code[i + 1]))) {
       const start = i;
-      i = readNumber(code, i);
+      i = readNumber(code, i, { allowUnderscore: true, suffixRegex: /^[jJ]$/ });
       tokens.push({ start, end: i, type: 'number' });
       continue;
     }
@@ -413,7 +441,7 @@ function tokenizePython(code: string): CodeToken[] {
       } else {
         // Check if followed by '(' -> function call / definition name
         let k = i;
-        while (k < len && (code[k] === ' ' || code[k] === '\t')) k++;
+        while (k < len && isHorizWs(code[k])) k++;
         if (k < len && code[k] === '(') {
           tokens.push({ start, end: i, type: 'function' });
         }
@@ -462,13 +490,13 @@ function tokenizeCLike(code: string, isCpp: boolean): CodeToken[] {
     if (ch === '#') {
       // Check only whitespace since start of line
       let lineStart = i - 1;
-      while (lineStart >= 0 && (code[lineStart] === ' ' || code[lineStart] === '\t')) {
+      while (lineStart >= 0 && isHorizWs(code[lineStart])) {
         lineStart--;
       }
       if (lineStart < 0 || code[lineStart] === '\n') {
         const start = i;
         i++;
-        while (i < len && (code[i] === ' ' || code[i] === '\t')) i++;
+        while (i < len && isHorizWs(code[i])) i++;
         const wordStart = i;
         while (i < len && isIdentPart(code[i])) i++;
         const directive = code.slice(wordStart, i);
@@ -477,7 +505,7 @@ function tokenizeCLike(code: string, isCpp: boolean): CodeToken[] {
         // Highlight <header.h> after #include
         if (directive === 'include') {
           let k = i;
-          while (k < len && (code[k] === ' ' || code[k] === '\t')) k++;
+          while (k < len && isHorizWs(code[k])) k++;
           if (k < len && code[k] === '<') {
             const hStart = k;
             k++;
@@ -514,7 +542,7 @@ function tokenizeCLike(code: string, isCpp: boolean): CodeToken[] {
     // Number
     if (isDigit(ch) || (ch === '.' && i + 1 < len && isDigit(code[i + 1]))) {
       const start = i;
-      i = readNumber(code, i);
+      i = readNumber(code, i, { allowQuoteSep: isCpp, suffixRegex: /^[uUlLfF]$/ });
       tokens.push({ start, end: i, type: 'number' });
       continue;
     }
@@ -532,7 +560,7 @@ function tokenizeCLike(code: string, isCpp: boolean): CodeToken[] {
         tokens.push({ start, end: i, type: 'builtin' });
       } else {
         let k = i;
-        while (k < len && (code[k] === ' ' || code[k] === '\t')) k++;
+        while (k < len && isHorizWs(code[k])) k++;
         if (k < len && code[k] === '(') {
           tokens.push({ start, end: i, type: 'function' });
         }
@@ -779,16 +807,12 @@ function tokenizeSql(code: string): CodeToken[] {
       continue;
     }
 
-    // Single-quoted SQL string ('...' with '' escape)
+    // Single-quoted SQL string ('...' with ANSI '' escape)
     if (ch === "'") {
       const start = i;
       i++;
       while (i < len) {
         if (code[i] === "'" && i + 1 < len && code[i + 1] === "'") {
-          i += 2;
-          continue;
-        }
-        if (code[i] === '\\') {
           i += 2;
           continue;
         }
@@ -816,7 +840,7 @@ function tokenizeSql(code: string): CodeToken[] {
     // Number
     if (isDigit(ch) || (ch === '.' && i + 1 < len && isDigit(code[i + 1]))) {
       const start = i;
-      i = readNumber(code, i);
+      i = readNumber(code, i, {});
       tokens.push({ start, end: i, type: 'number' });
       continue;
     }
@@ -856,6 +880,16 @@ export function tokenizeCode(code: string, lang: CodeLanguage): CodeToken[] {
   return tokenizeCLike(code, true);
 }
 
+type CachedCodeTokenSpan = {
+  relFrom: number;
+  relTo: number;
+  className: string;
+};
+
+// ProseMirror nodes are immutable persistent tree nodes, so unchanged code boxes
+// keep the same object identity across transactions and can reuse their token spans.
+const codeBoxTokenCache = new WeakMap<PMNode, CachedCodeTokenSpan[]>();
+
 /**
  * Builds ProseMirror inline syntax-highlighting decorations for every `resizableTextBox`
  * node with `isCode: true` in the document.
@@ -872,62 +906,74 @@ export function buildCodeBoxDecorations(doc: PMNode): DecorationSet {
     const lang = normalizeCodeLanguage(node.attrs.codeLang);
     if (lang === 'plain') return false;
 
-    // Collect text segments inside this code box along with their exact PM positions
-    const segments: Array<{ textStart: number; textEnd: number; pmStart: number }> = [];
-    let fullText = '';
-    let isFirstBlock = true;
+    let cachedSpans = codeBoxTokenCache.get(node);
+    if (!cachedSpans) {
+      // Collect text segments inside this code box with offsets relative to the box node start
+      const segments: Array<{ textStart: number; textEnd: number; relStart: number }> = [];
+      let fullText = '';
+      let isFirstBlock = true;
 
-    node.descendants((child, childRelPos) => {
-      if (child.isTextblock) {
-        if (!isFirstBlock) {
+      node.descendants((child, childRelPos) => {
+        if (child.isTextblock) {
+          if (!isFirstBlock) {
+            fullText += '\n';
+          }
+          isFirstBlock = false;
+          return true;
+        }
+        if (child.isText && child.text) {
+          const textStart = fullText.length;
+          fullText += child.text;
+          const relStart = 1 + childRelPos;
+          segments.push({ textStart, textEnd: fullText.length, relStart });
+          return false;
+        }
+        if (child.type.name === 'hardBreak') {
           fullText += '\n';
+          return false;
         }
-        isFirstBlock = false;
         return true;
-      }
-      if (child.isText && child.text) {
-        const textStart = fullText.length;
-        fullText += child.text;
-        const pmStart = pos + 1 + childRelPos;
-        segments.push({ textStart, textEnd: fullText.length, pmStart });
-        return false;
-      }
-      if (child.type.name === 'hardBreak') {
-        fullText += '\n';
-        return false;
-      }
-      return true;
-    });
+      });
 
-    if (!fullText || segments.length === 0) return false;
-
-    const tokens = tokenizeCode(fullText, lang);
-    if (tokens.length === 0) return false;
-
-    let segIdx = 0;
-    for (const tok of tokens) {
-      while (segIdx < segments.length && segments[segIdx].textEnd <= tok.start) {
-        segIdx++;
-      }
-      for (let j = segIdx; j < segments.length; j++) {
-        const seg = segments[j];
-        if (seg.textStart >= tok.end) break;
-        const overlapStart = Math.max(tok.start, seg.textStart);
-        const overlapEnd = Math.min(tok.end, seg.textEnd);
-        if (overlapEnd > overlapStart) {
-          const from = seg.pmStart + (overlapStart - seg.textStart);
-          const to = seg.pmStart + (overlapEnd - seg.textStart);
-          decorations.push(
-            Decoration.inline(from, to, {
-              class: `code-tok code-tok-${tok.type}`,
-            })
-          );
+      cachedSpans = [];
+      if (fullText && segments.length > 0) {
+        const tokens = tokenizeCode(fullText, lang);
+        let segIdx = 0;
+        for (const tok of tokens) {
+          while (segIdx < segments.length && segments[segIdx].textEnd <= tok.start) {
+            segIdx++;
+          }
+          const className = `code-tok code-tok-${tok.type}`;
+          for (let j = segIdx; j < segments.length; j++) {
+            const seg = segments[j];
+            if (seg.textStart >= tok.end) break;
+            const overlapStart = Math.max(tok.start, seg.textStart);
+            const overlapEnd = Math.min(tok.end, seg.textEnd);
+            if (overlapEnd > overlapStart) {
+              cachedSpans.push({
+                relFrom: seg.relStart + (overlapStart - seg.textStart),
+                relTo: seg.relStart + (overlapEnd - seg.textStart),
+                className,
+              });
+            }
+          }
         }
       }
+
+      codeBoxTokenCache.set(node, cachedSpans);
+    }
+
+    for (let i = 0; i < cachedSpans.length; i++) {
+      const span = cachedSpans[i];
+      decorations.push(
+        Decoration.inline(pos + span.relFrom, pos + span.relTo, {
+          class: span.className,
+        })
+      );
     }
 
     return false;
   });
 
-  return DecorationSet.create(doc, decorations);
+  return decorations.length > 0 ? DecorationSet.create(doc, decorations) : DecorationSet.empty;
 }

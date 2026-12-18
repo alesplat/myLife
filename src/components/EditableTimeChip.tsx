@@ -52,7 +52,9 @@ export const EditableTimeChip: React.FC<EditableTimeChipProps> = ({
   }, [startTime, endTime, editing]);
 
   const commit = () => {
-    const nextStart = draftStart.trim() || startTime;
+    const normalizedInitialStart = normalizeTimeForInput(startTime) || startTime;
+    const normalizedInitialEnd = normalizeTimeForInput(endTime) || endTime.trim();
+    const nextStart = draftStart.trim() || normalizedInitialStart;
     const nextEnd = draftEnd.trim();
     if (nextEnd && isStartAfterEnd(nextStart, nextEnd)) {
       setTimeError(
@@ -64,35 +66,43 @@ export const EditableTimeChip: React.FC<EditableTimeChipProps> = ({
       return;
     }
     setTimeError(null);
-    if (nextStart !== startTime || nextEnd !== endTime) {
+    if (nextStart !== normalizedInitialStart || nextEnd !== normalizedInitialEnd) {
       onChangeTime?.(nextStart, nextEnd);
     }
     setEditing(false);
   };
 
+  const commitRef = useRef(commit);
+  commitRef.current = commit;
+
   useEffect(() => {
     if (!editing) return;
-    const onOutside = (e: MouseEvent) => {
+    const onOutside = (e: MouseEvent | TouchEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        commit();
+        commitRef.current();
       }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
         setTimeError(null);
         setEditing(false);
       } else if (e.key === 'Enter') {
         e.preventDefault();
-        commit();
+        e.stopPropagation();
+        commitRef.current();
       }
     };
     document.addEventListener('mousedown', onOutside);
-    document.addEventListener('keydown', onKey);
+    document.addEventListener('touchstart', onOutside);
+    document.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('mousedown', onOutside);
-      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('touchstart', onOutside);
+      document.removeEventListener('keydown', onKey, true);
     };
-  });
+  }, [editing]);
 
   if (readOnly) {
     return (

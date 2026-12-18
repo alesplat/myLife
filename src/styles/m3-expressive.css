@@ -9,6 +9,8 @@
   --surface-container-low: #F8F9FA;
   --surface-container-high: #E2E5EA;
   --surface-sheet: #FFFFFF;
+  --surface-2: var(--surface-container-low);
+  --surface-hover: var(--surface-container);
   --outline: #D2D6DC;
   --outline-subtle: #E3E6EB;
 
@@ -37,9 +39,15 @@
   --danger: #B84A42;
   --danger-bg: #F9E3E1;
 
+  --shadow-sm: 0 1px 3px rgba(20, 24, 30, 0.08), 0 1px 2px rgba(20, 24, 30, 0.05);
+  --shadow-md: 0 4px 12px rgba(20, 24, 30, 0.1), 0 2px 4px rgba(20, 24, 30, 0.06);
+  --shadow-lg: 0 12px 32px rgba(15, 18, 22, 0.14), 0 4px 10px rgba(15, 18, 22, 0.08);
   --shadow-sheet: 0 1px 3px rgba(20, 24, 30, 0.04), 0 6px 20px rgba(20, 24, 30, 0.04);
   --shadow-toolbar: 0 2px 10px rgba(20, 24, 30, 0.06), 0 1px 2px rgba(20, 24, 30, 0.05);
   --shadow-modal: 0 20px 56px rgba(15, 18, 22, 0.18);
+
+  --z-modal: 500;
+  --z-toast: 600;
 }
 
 [data-theme='dark'] {
@@ -50,6 +58,8 @@
   --surface-container-low: #1B1E22;
   --surface-container-high: #282D32;
   --surface-sheet: #202428;
+  --surface-2: var(--surface-container-low);
+  --surface-hover: var(--surface-container-high);
   --outline: #383F46;
   --outline-subtle: #2C3238;
 
@@ -65,6 +75,9 @@
   --danger: #E58C86;
   --danger-bg: #3D2220;
 
+  --shadow-sm: 0 1px 4px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.55);
   --shadow-sheet: 0 2px 12px rgba(0, 0, 0, 0.25);
   --shadow-toolbar: 0 4px 16px rgba(0, 0, 0, 0.35);
   --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.55);
@@ -547,10 +560,14 @@ button {
   height: 56px;
 }
 
-body.is-resizing-pane,
-body.is-resizing-pane * {
+body.is-resizing-pane {
   cursor: col-resize !important;
   user-select: none !important;
+}
+
+body.is-resizing-pane .ProseMirror,
+body.is-resizing-pane iframe {
+  pointer-events: none;
 }
 
 /* ==================== LEFT SIDEBAR ==================== */
@@ -2034,7 +2051,7 @@ body.is-resizing-pane * {
 .modal-overlay {
   position: fixed;
   inset: 0;
-  z-index: 50;
+  z-index: var(--z-modal, 500);
   background: rgba(15, 22, 18, 0.36);
   backdrop-filter: blur(4px);
   display: flex;
@@ -2213,7 +2230,7 @@ body.is-resizing-pane * {
   bottom: 18px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 60;
+  z-index: var(--z-toast, 600);
   display: inline-flex;
   align-items: center;
   gap: 10px;
@@ -2751,6 +2768,37 @@ body.is-resizing-pane * {
   caret-color: var(--accent);
 }
 
+.giornata-static-preview {
+  cursor: text;
+  outline: none;
+}
+
+.giornata-static-preview img.giorno-note-img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 10px;
+  margin: 8px 0;
+}
+
+.giornata-static-preview img.giorno-note-img[data-align='center'] {
+  margin-inline: auto;
+}
+
+.giornata-static-preview img.giorno-note-img[data-align='right'] {
+  margin-left: auto;
+}
+
+.giornata-static-preview img.giorno-note-img[data-align='float-left'] {
+  float: left;
+  margin: 4px 14px 8px 0;
+}
+
+.giornata-static-preview img.giorno-note-img[data-align='float-right'] {
+  float: right;
+  margin: 4px 0 8px 14px;
+}
+
 .giornata-empty-day-btn {
   display: inline-flex;
   align-items: center;
@@ -2876,8 +2924,7 @@ body.is-resizing-pane * {
   position: fixed;
   inset: 0;
   z-index: 55;
-  background: rgba(15, 18, 22, 0.42);
-  backdrop-filter: blur(5px);
+  background: rgba(15, 18, 22, 0.56);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2888,8 +2935,7 @@ body.is-resizing-pane * {
   position: fixed;
   inset: 0;
   z-index: 54;
-  background: rgba(15, 18, 22, 0.42);
-  backdrop-filter: blur(5px);
+  background: rgba(15, 18, 22, 0.56);
 }
 
 .editor-sheet.editor-sheet-fullscreen {
@@ -3945,8 +3991,7 @@ body.is-resizing-pane * {
 .note-date-fs-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(15, 18, 22, 0.45);
-  backdrop-filter: blur(4px);
+  background: rgba(15, 18, 22, 0.56);
   z-index: -1;
 }
 
@@ -7452,7 +7497,7 @@ body.is-resizing-pane * {
   .note-date-title-input,
   .giornata-event-title-input,
   .giornata-note-title-input {
-    font-size: 0.9375rem !important;
+    font-size: max(16px, 0.9375rem) !important;
   }
 
   .giornata-date-btn,
@@ -7595,7 +7640,7 @@ body.is-resizing-pane * {
 /* ==================== MOBILE BREATHING ROOM & AUTO-HIDE TOPBAR ==================== */
 @media (max-width: 768px) {
   .top-bar {
-    transition: height 0.2s ease, opacity 0.16s ease, padding 0.2s ease;
+    transition: opacity 0.16s ease;
   }
 
   .app-shell.mobile-topbar-hidden .top-bar {
@@ -7790,7 +7835,6 @@ body.is-resizing-pane * {
 
   /* ==================== BUTTERY GPU-ACCELERATED MOBILE SCROLLING ==================== */
   .giornata-feed-scroll,
-  .editor-body-scroll,
   .day-items-scroll,
   .section-list {
     -webkit-overflow-scrolling: touch;
@@ -7800,17 +7844,18 @@ body.is-resizing-pane * {
     scroll-behavior: auto;
   }
 
+  /* Keep .editor-body-scroll free of transform so fixed fullscreen DateSectionBlock is not trapped inside */
+  .editor-body-scroll {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
+    scroll-behavior: auto;
+  }
+
   .giornata-day-block,
   .giornata-event-card,
   .giornata-note-card,
   .day-card {
     contain: layout style;
-    -webkit-transform: translateZ(0);
-  }
-
-  .giornata-day-header {
-    will-change: transform;
-    -webkit-transform: translateZ(0);
   }
 }
 
@@ -7865,8 +7910,7 @@ body.is-resizing-pane * {
     bottom: auto;
     height: var(--vvh, 100dvh);
     transform: translateY(var(--vvt, 0px));
-    transition: height 0.18s cubic-bezier(0.22, 1, 0.36, 1);
-    will-change: transform, height;
+    will-change: transform;
   }
 
   /* When virtual keyboard is open on iPhone, keep app below Dynamic Island/status bar and keep Giornata & NoteEditor headers visible */
@@ -7883,7 +7927,7 @@ body.is-resizing-pane * {
     overflow: hidden;
     border: none;
     pointer-events: none;
-    transition: height 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease;
+    transition: opacity 0.16s ease;
   }
 
   /* Extra bottom scroll space while keyboard is open so even the very last note scrolls cleanly above keyboard */
@@ -7997,6 +8041,11 @@ body.is-resizing-pane * {
     align-items: flex-start;
     padding: calc(12px + env(safe-area-inset-top)) 12px 12px;
     overflow-y: auto;
+  }
+
+  /* Modals inside .app-shell inherit its translateY(var(--vvt)) containing block; avoid double offset */
+  .app-shell .modal-overlay {
+    top: 0;
   }
 
   .modal-card {
@@ -9354,8 +9403,7 @@ body.is-resizing-pane * {
   text-underline-offset: 2px;
   cursor: pointer;
 }
-[data-theme='dark'] .ProseMirror a,
-.dark .ProseMirror a {
+[data-theme='dark'] .ProseMirror a {
   color: #8ab4f8;
 }
 
@@ -9484,4 +9532,175 @@ body.is-resizing-pane * {
   margin-bottom: 10px;
   color: var(--text-primary);
   font-size: 0.8125rem;
+}
+
+/* ==================== COLLAPSIBLE DESKTOP COLUMNS (SEZIONI & NOTE) ==================== */
+.pane-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.pane-collapse-btn {
+  color: var(--text-secondary);
+}
+
+.pane-collapse-btn:hover {
+  background: var(--surface-container-high);
+  color: var(--text-primary);
+}
+
+.collapsed-pane-rail {
+  width: 34px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 8px 0 12px;
+  gap: 10px;
+  margin-right: 6px;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.collapsed-pane-rail:hover {
+  background: var(--surface-container-low);
+  border-color: var(--outline-subtle);
+  color: var(--text-primary);
+}
+
+.collapsed-pane-rail:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.collapsed-pane-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-primary);
+  transition: background 0.15s ease;
+}
+
+.collapsed-pane-rail:hover .collapsed-pane-icon {
+  background: var(--surface-container-high);
+}
+
+.collapsed-pane-label {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  font-size: 0.65625rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  user-select: none;
+  opacity: 0.72;
+  transition: opacity 0.15s ease, color 0.15s ease;
+}
+
+.collapsed-pane-rail:hover .collapsed-pane-label {
+  opacity: 1;
+  color: var(--text-primary);
+}
+
+@media (min-width: 1025px) {
+  .sidebar.desktop-collapsed {
+    display: none;
+  }
+}
+
+@media (max-width: 1024px) {
+  .sidebar-collapse-btn,
+  .collapsed-sidebar-rail {
+    display: none;
+  }
+}
+
+@media (min-width: 769px) {
+  .calendar-col.desktop-collapsed {
+    display: none;
+  }
+}
+
+@media (max-width: 768px) {
+  .notes-collapse-btn,
+  .collapsed-notes-rail {
+    display: none;
+  }
+}
+
+.bulk-selection-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  margin: 4px 8px 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--outline-subtle);
+  border-radius: 12px;
+  background: var(--surface-container-low);
+}
+
+.bulk-selection-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.bulk-item-checkbox {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  margin: 0 3px 0 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.bulk-item-selected {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.bulk-selecting :is(.giornata-event-head, .giornata-note-head, .giornata-event-title-input, .giornata-note-title-input) {
+  cursor: pointer;
+}
+
+.bulk-action-dialog {
+  position: fixed;
+  inset: 0;
+  width: min(460px, calc(100vw - 24px));
+  margin: auto;
+  color: var(--text-primary);
+}
+
+.bulk-action-dialog:not([open]) {
+  display: none;
+}
+
+.bulk-action-dialog::backdrop {
+  background: rgba(15, 22, 18, 0.36);
+  backdrop-filter: blur(4px);
+}
+
+.bulk-action-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.bulk-action-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }

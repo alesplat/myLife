@@ -30,6 +30,7 @@ pub struct CalendarEvent {
     pub join_url: Option<String>,
     #[serde(default)]
     pub organizer: Option<String>,
+    #[serde(default)]
     pub attendees: Vec<String>,
     #[serde(default)]
     pub optional_attendees: Vec<String>,

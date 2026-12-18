@@ -197,9 +197,12 @@ export function fileToCompressedDataUrl(file: File): Promise<string> {
         ctx.drawImage(img, 0, 0, targetW, targetH);
 
         // Preserve PNG transparency when needed, otherwise use compact WebP/JPEG
-        const outputType = file.type === 'image/png' ? 'image/png' : 'image/webp';
+        const isPng = file.type === 'image/png';
         try {
-          const compressed = canvas.toDataURL(outputType, 0.84);
+          let compressed = canvas.toDataURL(isPng ? 'image/png' : 'image/webp', 0.84);
+          if (!isPng && !compressed.startsWith('data:image/webp')) {
+            compressed = canvas.toDataURL('image/jpeg', 0.84);
+          }
           resolve(compressed.length < rawDataUrl.length ? compressed : rawDataUrl);
         } catch {
           resolve(rawDataUrl);
@@ -216,6 +219,7 @@ export async function insertImageFileIntoEditor(editor: Editor, file: File): Pro
   if (!editor || editor.isDestroyed) return;
   try {
     const src = await fileToCompressedDataUrl(file);
+    if (editor.isDestroyed) return;
     editor
       .chain()
       .focus()
@@ -263,6 +267,8 @@ const ResizableImageNodeView: React.FC<NodeViewProps> = ({
 
   const imgRef = useRef<HTMLImageElement | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
+  const activePointerCleanupRef = useRef<(() => void) | null>(null);
+  const mountedRef = useRef(true);
 
   const [liveWidth, setLiveWidth] = useState<number | null>(storedWidth);
   const [livePos, setLivePos] = useState<{ x: number; y: number }>({ x: storedX, y: storedY });
@@ -271,6 +277,15 @@ const ResizableImageNodeView: React.FC<NodeViewProps> = ({
   const [isCropping, setIsCropping] = useState(false);
   const [cropRect, setCropRect] = useState<CropRect>({ x: 5, y: 5, w: 90, h: 90 });
   const [cropError, setCropError] = useState<string | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      activePointerCleanupRef.current?.();
+      activePointerCleanupRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (!isResizing) {
@@ -295,6 +310,7 @@ const ResizableImageNodeView: React.FC<NodeViewProps> = ({
   }, [align, livePos.x, livePos.y, liveWidth]);
 
   const selectThisNode = useCallback(() => {
+    if (editor.isDestroyed) return;
     if (typeof getPos === 'function') {
       const pos = getPos();
       if (typeof pos === 'number') {
@@ -334,6 +350,8 @@ const ResizableImageNodeView: React.FC<NodeViewProps> = ({
     const containerEl = getPositioningContainer(frameEl);
     if (!frameEl || !containerEl) return;
 
+    activePointerCleanupRef.current?.();
+
     const startClientX = e.clientX;
     const startClientY = e.clientY;
     const initX = livePos.x;
@@ -352,14 +370,23 @@ const ResizableImageNodeView: React.FC<NodeViewProps> = ({
       setLivePos({ x: latestX, y: latestY });
     };
 
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      if (activePointerCleanupRef.current === cleanup) {
+        activePointerCleanupRef.current = null;
+      }
+    };
+
+    const onUp = () => {
+      cleanup();
+      if (!mountedRef.current || editor.isDestroyed) return;
       setIsMovingFree(false);
       updateAttributes({ x: latestX, y: latestY });
     };
 
+    activePointerCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
@@ -372,6 +399,8 @@ const ResizableImageNodeView: React.FC<NodeViewProps> = ({
 
     const imgEl = imgRef.current;
     if (!imgEl) return;
+    activePointerCleanupRef.current?.();
+
     const startX = e.clientX;
     const startWidth = imgEl.getBoundingClientRect().width;
     const parentWidth =
@@ -390,14 +419,23 @@ const ResizableImageNodeView: React.FC<NodeViewProps> = ({
       setLiveWidth(latestWidth);
     };
 
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      if (activePointerCleanupRef.current === cleanup) {
+        activePointerCleanupRef.current = null;
+      }
+    };
+
+    const onUp = () => {
+      cleanup();
+      if (!mountedRef.current || editor.isDestroyed) return;
       setIsResizing(false);
       updateAttributes({ width: latestWidth });
     };
 
+    activePointerCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
@@ -416,11 +454,16 @@ const ResizableImageNodeView: React.FC<NodeViewProps> = ({
     };
 
     try {
-      const html = `<img src="${src}" alt="${alt.replace(/"/g, '&quot;')}"${
-        liveWidth ? ` data-width="${liveWidth}"` : ''
-      } data-align="${align}"${
-        align === 'free' ? ` data-x="${livePos.x}" data-y="${livePos.y}"` : ''
-      } />`;
+      const tmpImg = document.createElement('img');
+      tmpImg.setAttribute('src', src);
+      tmpImg.setAttribute('alt', alt);
+      if (liveWidth) tmpImg.setAttribute('data-width', String(liveWidth));
+      tmpImg.setAttribute('data-align', align);
+      if (align === 'free') {
+        tmpImg.setAttribute('data-x', String(livePos.x));
+        tmpImg.setAttribute('data-y', String(livePos.y));
+      }
+      const html = tmpImg.outerHTML;
       if (
         navigator.clipboard &&
         'write' in navigator.clipboard &&
@@ -446,7 +489,9 @@ const ResizableImageNodeView: React.FC<NodeViewProps> = ({
       // Fallback: internalCutImage will be used on paste
     }
 
-    deleteNode();
+    if (mountedRef.current && !editor.isDestroyed) {
+      deleteNode();
+    }
   };
 
   const startCropDrag = (
@@ -457,6 +502,8 @@ const ResizableImageNodeView: React.FC<NodeViewProps> = ({
     e.stopPropagation();
     const box = frameRef.current?.getBoundingClientRect();
     if (!box || box.width <= 0 || box.height <= 0) return;
+
+    activePointerCleanupRef.current?.();
 
     const startX = e.clientX;
     const startY = e.clientY;
@@ -495,12 +542,20 @@ const ResizableImageNodeView: React.FC<NodeViewProps> = ({
       setCropRect({ x, y, w, h });
     };
 
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      if (activePointerCleanupRef.current === cleanup) {
+        activePointerCleanupRef.current = null;
+      }
     };
 
+    const onUp = () => {
+      cleanup();
+    };
+
+    activePointerCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
@@ -530,7 +585,10 @@ const ResizableImageNodeView: React.FC<NodeViewProps> = ({
     try {
       ctx.drawImage(imgEl, sx, sy, sw, sh, 0, 0, sw, sh);
       const isPng = src.startsWith('data:image/png');
-      const nextSrc = canvas.toDataURL(isPng ? 'image/png' : 'image/webp', 0.88);
+      let nextSrc = canvas.toDataURL(isPng ? 'image/png' : 'image/webp', 0.88);
+      if (!isPng && !nextSrc.startsWith('data:image/webp')) {
+        nextSrc = canvas.toDataURL('image/jpeg', 0.88);
+      }
       const currentRenderedW = liveWidth || imgEl.getBoundingClientRect().width;
       const nextWidth = Math.max(
         MIN_IMAGE_WIDTH,
@@ -932,7 +990,8 @@ export const ResizableImage = Node.create({
         // 1) before a leading image (so the user can place the cursor above the first image)
         // 2) after a trailing image (so clicking below an image shows a crisp vertical cursor)
         // Works identically at root doc level (Giornata / custom notes) AND inside every dateSectionBlock
-        appendTransaction(_transactions, _oldState, newState) {
+        appendTransaction(transactions, _oldState, newState) {
+          if (!transactions.some((t) => t.docChanged)) return null;
           const paragraphType = newState.schema.nodes.paragraph;
           if (!paragraphType) return null;
 
@@ -960,13 +1019,21 @@ export const ResizableImage = Node.create({
 
           if (insertPositions.length === 0) return null;
 
+          const allPreventUpdate = transactions
+            .filter((t) => t.docChanged)
+            .every((t) => Boolean(t.getMeta('preventUpdate')));
+
           // Sort descending and deduplicate so earlier positions stay exact during insertion
           const uniqueDesc = Array.from(new Set(insertPositions)).sort((a, b) => b - a);
           let tr = newState.tr;
           for (const pos of uniqueDesc) {
             tr = tr.insert(pos, paragraphType.create());
           }
-          return tr.setMeta('addToHistory', false);
+          tr = tr.setMeta('addToHistory', false);
+          if (allPreventUpdate) {
+            tr = tr.setMeta('preventUpdate', true);
+          }
+          return tr;
         },
       }),
       new Plugin({
@@ -988,6 +1055,7 @@ export const ResizableImage = Node.create({
               event.preventDefault();
               void (async () => {
                 for (const file of imageFiles) {
+                  if (editorInstance.isDestroyed) break;
                   await insertImageFileIntoEditor(editorInstance, file);
                 }
               })();
@@ -1028,22 +1096,25 @@ export const ResizableImage = Node.create({
               for (const file of imageFiles) {
                 try {
                   const src = await fileToCompressedDataUrl(file);
-                  const node = view.state.schema.nodes.resizableImage?.create({
-                    src,
-                    alt: file.name || '',
-                    width: null,
-                    align: 'left',
-                    x: null,
-                    y: null,
-                  });
-                  if (node && !editorInstance.isDestroyed) {
-                    const tr = view.state.tr.insert(
-                      Math.min(insertPos, view.state.doc.content.size),
-                      node
-                    );
-                    view.dispatch(tr);
-                    insertPos += node.nodeSize;
-                  }
+                  if (editorInstance.isDestroyed || view.isDestroyed) break;
+                  const liveSize = editorInstance.state.doc.content.size;
+                  const clampedPos = Math.max(0, Math.min(insertPos, liveSize));
+                  editorInstance
+                    .chain()
+                    .focus()
+                    .insertContentAt(clampedPos, {
+                      type: 'resizableImage',
+                      attrs: {
+                        src,
+                        alt: file.name || '',
+                        width: null,
+                        align: 'left',
+                        x: null,
+                        y: null,
+                      },
+                    })
+                    .run();
+                  insertPos = editorInstance.state.selection.to;
                 } catch (err) {
                   console.warn('Drop immagine fallito:', err);
                 }

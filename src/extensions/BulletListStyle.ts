@@ -144,10 +144,10 @@ export const BulletListStyle = Extension.create({
       exitBulletList:
         (allLevels = false) =>
         ({ state, tr, dispatch }) => {
-          const { $from, $to } = state.selection;
+          const { $from, $to } = tr.selection;
           if (!bulletListDepth($from)) return false;
 
-          const scratch = EditorState.create({ doc: state.doc, selection: state.selection });
+          const scratch = EditorState.create({ doc: tr.doc, selection: tr.selection });
           const change = scratch.tr;
           if (isBulletParagraph($from) && $from.sameParent($to) && $from.index(-1) > 0) {
             // Recover a paragraph that an older Backspace action joined to the preceding item.
@@ -252,8 +252,7 @@ export const BulletListStyle = Extension.create({
           // Keep the spacing when the note is serialized and opened again.
           return this.editor.commands.insertContent({ type: 'text', text: '\u00a0'.repeat(4) });
         }
-        this.editor.commands.indentBulletList();
-        return true;
+        return this.editor.commands.indentBulletList();
       },
     };
   },

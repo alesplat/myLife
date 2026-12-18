@@ -28,15 +28,19 @@ export const EventPeopleBadge: React.FC<EventPeopleBadgeProps> = ({
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+      }
     };
     document.addEventListener('mousedown', onOutside);
     document.addEventListener('touchstart', onOutside);
-    document.addEventListener('keydown', onKey);
+    document.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('mousedown', onOutside);
       document.removeEventListener('touchstart', onOutside);
-      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('keydown', onKey, true);
     };
   }, [open]);
 
@@ -44,14 +48,12 @@ export const EventPeopleBadge: React.FC<EventPeopleBadgeProps> = ({
 
   const toggle = (e: React.MouseEvent) => {
     e.stopPropagation();
-    setOpen((prev) => {
-      const next = !prev;
-      if (next && wrapRef.current) {
-        const rect = wrapRef.current.getBoundingClientRect();
-        setAlignRight(rect.left + 260 > window.innerWidth - 12);
-      }
-      return next;
-    });
+    const next = !open;
+    if (next && wrapRef.current) {
+      const rect = wrapRef.current.getBoundingClientRect();
+      setAlignRight(rect.left + 260 > window.innerWidth - 12);
+    }
+    setOpen(next);
   };
 
   const titleParts: string[] = [];
@@ -77,6 +79,8 @@ export const EventPeopleBadge: React.FC<EventPeopleBadgeProps> = ({
       {open && (
         <div
           className={`m3-dropdown-menu event-people-popover ${alignRight ? 'right-aligned' : ''}`}
+          role="dialog"
+          aria-label="Partecipanti riunione"
           onClick={(e) => e.stopPropagation()}
           onMouseDown={(e) => e.stopPropagation()}
         >

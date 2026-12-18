@@ -67,24 +67,26 @@ export const SymbolPickerButton: React.FC<SymbolPickerButtonProps> = ({ editor }
         align="end"
         className="m3-dropdown-menu symbol-picker-menu"
       >
-        {SYMBOL_GROUPS.map((grp) => (
-          <div key={grp.title} className="symbol-picker-group">
-            <div className="m3-dropdown-header">{grp.title}</div>
-            <div className="symbol-picker-grid">
-              {grp.symbols.map((sym) => (
-                <button
-                  key={sym}
-                  type="button"
-                  className="symbol-picker-cell"
-                  title={`Inserisci ${sym}`}
-                  onClick={() => insertSymbol(sym)}
-                >
-                  {sym}
-                </button>
-              ))}
+        {() =>
+          SYMBOL_GROUPS.map((grp) => (
+            <div key={grp.title} className="symbol-picker-group">
+              <div className="m3-dropdown-header">{grp.title}</div>
+              <div className="symbol-picker-grid">
+                {grp.symbols.map((sym) => (
+                  <button
+                    key={sym}
+                    type="button"
+                    className="symbol-picker-cell"
+                    title={`Inserisci ${sym}`}
+                    onClick={() => insertSymbol(sym)}
+                  >
+                    {sym}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
-        ))}
+          ))
+        }
       </ToolbarPopover>
     </div>
   );

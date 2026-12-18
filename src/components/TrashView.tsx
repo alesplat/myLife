@@ -21,7 +21,25 @@ function daysRemaining(item: { deletedAt?: string | null; updatedAt: string }): 
   const ts = Date.parse(item.deletedAt || item.updatedAt);
   if (Number.isNaN(ts)) return 30;
   const elapsedDays = Math.floor((Date.now() - ts) / (24 * 60 * 60 * 1000));
-  return Math.max(1, 30 - elapsedDays);
+  return Math.max(0, Math.min(30, 30 - elapsedDays));
+}
+
+function formatDaysRemaining(rem: number): string {
+  if (rem <= 0) return 'a breve';
+  return `tra ${rem} ${rem === 1 ? 'giorno' : 'giorni'}`;
+}
+
+function safeFormatNoteDate(iso: string): string {
+  if (!iso) return '';
+  try {
+    const d = parseISO(iso);
+    if (!Number.isNaN(d.getTime())) {
+      return format(d, 'd MMM yyyy', { locale: it });
+    }
+  } catch {
+    // ignore
+  }
+  return iso;
 }
 
 function getTrashedTimestamp(item: { deletedAt?: string | null; updatedAt: string }): number {
@@ -156,7 +174,7 @@ export const TrashView: React.FC<TrashViewProps> = ({
                           <div style={{ fontWeight: 700, fontSize: 13.5 }}>{sec.name}</div>
                           <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
                             {trashedAt ? `Cestinata il ${trashedAt} · ` : ''}
-                            Eliminazione automatica tra {rem} {rem === 1 ? 'giorno' : 'giorni'}
+                            Eliminazione automatica {formatDaysRemaining(rem)}
                           </div>
                         </div>
                       </div>
@@ -174,6 +192,7 @@ export const TrashView: React.FC<TrashViewProps> = ({
                           style={{ background: 'var(--danger-bg)', color: 'var(--danger)' }}
                           onClick={() => onPermanentDeleteSection(sec)}
                           title="Elimina definitivamente"
+                          aria-label={`Elimina definitivamente la sezione ${sec.name}`}
                         >
                           <Trash2 size={12} />
                         </button>
@@ -192,8 +211,9 @@ export const TrashView: React.FC<TrashViewProps> = ({
                 {sortedTrashedNotes.map((note) => {
                   const sec = sectionMap.get(note.sectionId);
                   const rem = daysRemaining(note);
-                  const dateLabel = format(parseISO(note.dateIso), 'd MMM yyyy', { locale: it });
+                  const dateLabel = safeFormatNoteDate(note.dateIso);
                   const trashedAt = formatTrashedDateTime(note);
+                  const noteTitle = note.title.trim() || 'Nota senza titolo';
                   return (
                     <div key={note.id} className="account-row">
                       <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
@@ -208,12 +228,13 @@ export const TrashView: React.FC<TrashViewProps> = ({
                               textOverflow: 'ellipsis',
                             }}
                           >
-                            {note.title.trim() || 'Nota senza titolo'}
+                            {noteTitle}
                           </div>
                           <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                            {sec ? sec.name : 'Giornata'} · Nota del {dateLabel}
-                            {trashedAt ? ` · Cestinata il ${trashedAt}` : ''} · Eliminazione tra{' '}
-                            {rem} {rem === 1 ? 'giorno' : 'giorni'}
+                            {sec ? sec.name : 'Giornata'}
+                            {dateLabel ? ` · Nota del ${dateLabel}` : ''}
+                            {trashedAt ? ` · Cestinata il ${trashedAt}` : ''} · Eliminazione{' '}
+                            {formatDaysRemaining(rem)}
                           </div>
                         </div>
                       </div>
@@ -231,6 +252,7 @@ export const TrashView: React.FC<TrashViewProps> = ({
                           style={{ background: 'var(--danger-bg)', color: 'var(--danger)' }}
                           onClick={() => onPermanentDeleteNote(note)}
                           title="Elimina definitivamente"
+                          aria-label={`Elimina definitivamente la nota ${noteTitle}`}
                         >
                           <Trash2 size={12} />
                         </button>

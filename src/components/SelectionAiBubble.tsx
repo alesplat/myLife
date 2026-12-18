@@ -136,6 +136,31 @@ export const SelectionAiBubble: React.FC<SelectionAiBubbleProps> = ({
   const bubbleRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const isPointerSelectingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const requestIdRef = useRef(0);
+  const blurTimerRef = useRef<number | null>(null);
+  const pointerUpRafRef = useRef<number | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestIdRef.current += 1;
+      if (blurTimerRef.current !== null) {
+        window.clearTimeout(blurTimerRef.current);
+        blurTimerRef.current = null;
+      }
+      if (pointerUpRafRef.current !== null) {
+        window.cancelAnimationFrame(pointerUpRafRef.current);
+        pointerUpRafRef.current = null;
+      }
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const [liveSelection, setLiveSelection] = useState<SelectionSnapshot | null>(null);
   const [lockedSelection, setLockedSelection] = useState<SelectionSnapshot | null>(null);
@@ -187,11 +212,24 @@ export const SelectionAiBubble: React.FC<SelectionAiBubbleProps> = ({
     const trimmed = raw.trim();
     if (trimmed.length < 2) return null;
 
-    // Trim leading/trailing whitespace offsets so replacing a word never eats adjacent spaces
-    const leadTrim = raw.length - raw.trimStart().length;
-    const trailTrim = raw.length - raw.trimEnd().length;
-    const effFrom = from + leadTrim;
-    const effTo = Math.max(effFrom + 1, to - trailTrim);
+    // Trim leading/trailing whitespace via actual text nodes so multi-node ProseMirror positions stay exact
+    let effFrom: number | null = null;
+    let effTo: number | null = null;
+    editor.state.doc.nodesBetween(from, to, (node, pos) => {
+      if (!node.isText || !node.text) return;
+      const start = Math.max(from, pos);
+      const end = Math.min(to, pos + node.text.length);
+      if (end <= start) return;
+      const slice = node.text.slice(start - pos, end - pos);
+      const firstNonWs = slice.search(/\S/);
+      if (firstNonWs === -1) return;
+      const lastNonWs = slice.trimEnd().length - 1;
+      const nodeEffFrom = start + firstNonWs;
+      const nodeEffTo = start + lastNonWs + 1;
+      if (effFrom === null) effFrom = nodeEffFrom;
+      effTo = nodeEffTo;
+    });
+    if (effFrom === null || effTo === null || effTo <= effFrom) return null;
 
     const anchorRect = computeSelectionRect(editor, effFrom, effTo);
     if (!anchorRect) return null;
@@ -232,7 +270,13 @@ export const SelectionAiBubble: React.FC<SelectionAiBubbleProps> = ({
     const onPointerUp = () => {
       if (isPointerSelectingRef.current) {
         isPointerSelectingRef.current = false;
-        requestAnimationFrame(sync);
+        if (pointerUpRafRef.current !== null) {
+          window.cancelAnimationFrame(pointerUpRafRef.current);
+        }
+        pointerUpRafRef.current = window.requestAnimationFrame(() => {
+          pointerUpRafRef.current = null;
+          sync();
+        });
       }
     };
 
@@ -244,7 +288,12 @@ export const SelectionAiBubble: React.FC<SelectionAiBubbleProps> = ({
 
     const onBlur = () => {
       // Keep selection if user is interacting with the floating bubble or popover
-      window.setTimeout(() => {
+      if (blurTimerRef.current !== null) {
+        window.clearTimeout(blurTimerRef.current);
+      }
+      blurTimerRef.current = window.setTimeout(() => {
+        blurTimerRef.current = null;
+        if (!mountedRef.current) return;
         const active = document.activeElement;
         if (
           active &&
@@ -270,17 +319,35 @@ export const SelectionAiBubble: React.FC<SelectionAiBubbleProps> = ({
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('mouseup', onPointerUp);
       window.removeEventListener('scroll', onScroll, true);
+      if (blurTimerRef.current !== null) {
+        window.clearTimeout(blurTimerRef.current);
+        blurTimerRef.current = null;
+      }
+      if (pointerUpRafRef.current !== null) {
+        window.cancelAnimationFrame(pointerUpRafRef.current);
+        pointerUpRafRef.current = null;
+      }
     };
   }, [editor, menuOpen, readSelectionFromEditor]);
 
   // Reset if editor changes or is destroyed
   useEffect(() => {
     if (!editor || editor.isDestroyed) {
+      requestIdRef.current += 1;
       setMenuOpen(false);
+      setLoading(false);
       setLockedSelection(null);
       setLiveSelection(null);
     }
   }, [editor]);
+
+  // Invalidate any in-flight AI request whenever the popover closes
+  useEffect(() => {
+    if (!menuOpen) {
+      requestIdRef.current += 1;
+      setLoading(false);
+    }
+  }, [menuOpen]);
 
   // Keep the targeted text range visually highlighted in the editor even when focus moves to the custom prompt input
   useEffect(() => {
@@ -306,6 +373,7 @@ export const SelectionAiBubble: React.FC<SelectionAiBubbleProps> = ({
     const snap = readSelectionFromEditor() || liveSelection;
     if (!snap) return;
 
+    requestIdRef.current += 1;
     const freshCfg = loadAiConfig();
     setConfig(freshCfg);
     setProvider(null);
@@ -314,11 +382,14 @@ export const SelectionAiBubble: React.FC<SelectionAiBubbleProps> = ({
     setCustomPrompt('');
     setTranslatePickerOpen(false);
     setCustomTranslateLang('');
+    setLoading(false);
     setError(null);
     setResultMarkdown(null);
     setMenuOpen(true);
 
-    void fetchWorkerAiStatus().then(setWorkerAiStatus);
+    void fetchWorkerAiStatus().then((status) => {
+      if (mountedRef.current) setWorkerAiStatus(status);
+    });
   };
 
   // Position the AI popover cleanly inside the viewport (never cut off!)
@@ -422,6 +493,7 @@ export const SelectionAiBubble: React.FC<SelectionAiBubbleProps> = ({
     };
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
+        ev.preventDefault();
         ev.stopPropagation();
         setMenuOpen(false);
       }
@@ -429,12 +501,12 @@ export const SelectionAiBubble: React.FC<SelectionAiBubbleProps> = ({
     const onConfigUpdated = () => setConfig(loadAiConfig());
     document.addEventListener('mousedown', onOutside);
     document.addEventListener('touchstart', onOutside);
-    document.addEventListener('keydown', onKey);
+    document.addEventListener('keydown', onKey, true);
     window.addEventListener(AI_CONFIG_UPDATED_EVENT, onConfigUpdated);
     return () => {
       document.removeEventListener('mousedown', onOutside);
       document.removeEventListener('touchstart', onOutside);
-      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('keydown', onKey, true);
       window.removeEventListener(AI_CONFIG_UPDATED_EVENT, onConfigUpdated);
     };
   }, [menuOpen]);
@@ -451,6 +523,7 @@ export const SelectionAiBubble: React.FC<SelectionAiBubbleProps> = ({
 
   const executeAi = async (action: AiActionId, promptText?: string) => {
     if (!lockedSelection) return;
+    const reqId = ++requestIdRef.current;
     setSelectedAction(action);
     setError(null);
     setLoading(true);
@@ -466,11 +539,15 @@ export const SelectionAiBubble: React.FC<SelectionAiBubbleProps> = ({
             ? `Parola selezionata in ${contextLabel}`
             : `Testo selezionato in ${contextLabel}`,
       });
+      if (!mountedRef.current || reqId !== requestIdRef.current) return;
       setResultMarkdown(out);
     } catch (err) {
+      if (!mountedRef.current || reqId !== requestIdRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (mountedRef.current && reqId === requestIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -528,8 +605,15 @@ export const SelectionAiBubble: React.FC<SelectionAiBubbleProps> = ({
     if (!resultMarkdown) return;
     try {
       await navigator.clipboard.writeText(resultMarkdown);
+      if (!mountedRef.current) return;
       setCopiedResult(true);
-      setTimeout(() => setCopiedResult(false), 1800);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        if (mountedRef.current) setCopiedResult(false);
+      }, 1800);
     } catch {
       // ignore
     }

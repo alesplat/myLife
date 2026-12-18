@@ -4,6 +4,7 @@ import {
   getActiveAudioModelName,
   getProviderDisplayName,
   resolveAiWorkerUrl,
+  resolveWorkerAiAuthHeaders,
   type AiConfig,
   type AiProvider,
 } from './aiService';
@@ -52,8 +53,16 @@ class RateLimitError extends Error {
 function parseRetryAfterSeconds(message: string, retryAfterHeader?: string | null): number {
   const msg = message || '';
 
-  // e.g. "Please try again in 2m15.5s" or "try again in 1m 20s"
-  const minSecMatch = msg.match(/(?:try again|retry)\s+in\s+(\d+)\s*m\s*(\d+(?:\.\d+)?)?\s*s?/i);
+  // Check milliseconds BEFORE minutes+seconds so "850ms" is never matched as "850m" + "s"
+  const msMatch = msg.match(/(?:try again|retry)\s+in\s+(\d+(?:\.\d+)?)\s*ms\b/i);
+  if (msMatch) {
+    return Math.max(1, Math.ceil(parseFloat(msMatch[1]) / 1000));
+  }
+
+  // e.g. "Please try again in 2m15.5s" or "try again in 1m 20s" or "try again in 2m"
+  const minSecMatch = msg.match(
+    /(?:try again|retry)\s+in\s+(\d+)\s*m(?:in(?:ute)?s?)?(?!s)(?:\s*(\d+(?:\.\d+)?)\s*s(?:ec(?:ond)?s?)?)?\b/i
+  );
   if (minSecMatch) {
     const mins = parseInt(minSecMatch[1], 10) || 0;
     const secs = minSecMatch[2] ? parseFloat(minSecMatch[2]) : 0;
@@ -66,16 +75,19 @@ function parseRetryAfterSeconds(message: string, retryAfterHeader?: string | nul
     return Math.max(1, Math.ceil(parseFloat(secMatch[1])));
   }
 
-  // e.g. "try again in 850ms"
-  const msMatch = msg.match(/(?:try again|retry)\s+in\s+(\d+(?:\.\d+)?)\s*ms\b/i);
-  if (msMatch) {
-    return Math.max(1, Math.ceil(parseFloat(msMatch[1]) / 1000));
-  }
-
   if (retryAfterHeader) {
-    const numeric = parseFloat(retryAfterHeader.trim());
-    if (Number.isFinite(numeric) && numeric > 0) {
-      return Math.max(1, Math.ceil(numeric));
+    const trimmed = retryAfterHeader.trim();
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      const numeric = parseFloat(trimmed);
+      if (Number.isFinite(numeric) && numeric > 0) {
+        return Math.max(1, Math.ceil(numeric));
+      }
+    } else {
+      const dateMs = Date.parse(trimmed);
+      if (Number.isFinite(dateMs)) {
+        const deltaSec = Math.ceil((dateMs - Date.now()) / 1000);
+        if (deltaSec > 0) return Math.max(1, deltaSec);
+      }
     }
   }
 
@@ -109,24 +121,27 @@ function waitWithCountdown(
       return;
     }
 
-    let remaining = Math.max(1, Math.ceil(totalSeconds));
-    const emit = () => {
+    const waitMs = Math.max(1, Math.ceil(totalSeconds)) * 1000;
+    const deadlineMs = Date.now() + waitMs;
+    const emit = (remainingSec: number) => {
       onProgress?.(
         progressPct,
-        `Limite ${providerLabel} raggiunto, riprovo tra ${formatCountdown(remaining)}...`
+        `Limite ${providerLabel} raggiunto, riprovo tra ${formatCountdown(remainingSec)}...`
       );
     };
-    emit();
+    emit(Math.ceil(waitMs / 1000));
 
-    const intervalId = window.setInterval(() => {
-      remaining -= 1;
-      if (remaining <= 0) {
+    const tick = () => {
+      const remainingMs = deadlineMs - Date.now();
+      if (remainingMs <= 0) {
         cleanup();
         resolve();
       } else {
-        emit();
+        emit(Math.ceil(remainingMs / 1000));
       }
-    }, 1000);
+    };
+
+    const intervalId = window.setInterval(tick, 1000);
 
     const onAbort = () => {
       cleanup();
@@ -254,6 +269,8 @@ async function transcribeChunkWithGroq(
     form.append('provider', 'groq');
     res = await fetch(`${resolveAiWorkerUrl()}/ai/transcribe`, {
       method: 'POST',
+      credentials: 'include',
+      headers: await resolveWorkerAiAuthHeaders(),
       body: form,
       signal,
     });
@@ -308,10 +325,13 @@ async function transcribeChunkWithGemini(
 
     const callGeminiDirect = (withThinking: boolean) =>
       fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(trimmedKey)}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': trimmedKey,
+          },
           body: JSON.stringify({
             contents: [
               {
@@ -380,6 +400,8 @@ async function transcribeChunkWithGemini(
 
   const res = await fetch(`${resolveAiWorkerUrl()}/ai/transcribe`, {
     method: 'POST',
+    credentials: 'include',
+    headers: await resolveWorkerAiAuthHeaders(),
     body: form,
     signal,
   });

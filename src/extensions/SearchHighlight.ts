@@ -14,22 +14,53 @@ function buildSearchDecorations(doc: PMNode, rawQuery: string): DecorationSet {
 
   const decorations: Decoration[] = [];
   doc.descendants((node, pos) => {
-    if (!node.isText || !node.text) return true;
-    const lower = node.text.toLowerCase();
+    if (!node.isTextblock) return true;
+
+    let lowerText = '';
+    const pmStartAt: number[] = [];
+    const pmEndAt: number[] = [];
+
+    node.forEach((child, offset) => {
+      const childStart = pos + 1 + offset;
+      if (child.isText && child.text) {
+        const text = child.text;
+        for (let i = 0; i < text.length; ) {
+          const cp = text.codePointAt(i)!;
+          const unitLen = cp > 0xffff ? 2 : 1;
+          const chunk = text.slice(i, i + unitLen);
+          const lowered = chunk.toLowerCase();
+          const origStart = childStart + i;
+          const origEnd = origStart + unitLen;
+          for (let k = 0; k < lowered.length; k++) {
+            pmStartAt.push(origStart);
+            pmEndAt.push(origEnd);
+          }
+          lowerText += lowered;
+          i += unitLen;
+        }
+      } else {
+        pmStartAt.push(childStart);
+        pmEndAt.push(childStart + child.nodeSize);
+        lowerText += '\ufffc';
+      }
+    });
+
     let idx = 0;
-    while (idx < lower.length) {
-      const found = lower.indexOf(query, idx);
+    while (idx < lowerText.length) {
+      const found = lowerText.indexOf(query, idx);
       if (found === -1) break;
-      const from = pos + found;
-      const to = from + query.length;
-      decorations.push(
-        Decoration.inline(from, to, {
-          class: 'giorno-search-match',
-        })
-      );
+      const from = pmStartAt[found];
+      const to = pmEndAt[found + query.length - 1];
+      if (from !== undefined && to !== undefined && from < to) {
+        decorations.push(
+          Decoration.inline(from, to, {
+            class: 'giorno-search-match',
+          })
+        );
+      }
       idx = found + Math.max(1, query.length);
     }
-    return true;
+    return false;
   });
 
   return decorations.length > 0 ? DecorationSet.create(doc, decorations) : DecorationSet.empty;

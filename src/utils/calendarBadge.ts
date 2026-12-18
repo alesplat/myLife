@@ -41,21 +41,34 @@ export function findGoogleCalendarForEvent(
   return undefined;
 }
 
+function isPrimaryCalendarMatch(
+  calId: string,
+  primaryInfo?: GoogleCalendarInfo
+): boolean {
+  if (calId === 'primary') return true;
+  if (!primaryInfo) return false;
+  return Boolean(primaryInfo.primary && (calId === primaryInfo.id || (primaryInfo.summary && calId === primaryInfo.summary)));
+}
+
 export function eventIdBelongsToCalendar(
   eventId: string,
   calId: string,
   availableGoogleCalendars: GoogleCalendarInfo[] = [],
   notes: Note[] = []
 ): boolean {
+  const primaryInfo = availableGoogleCalendars.find((c) => c.primary || c.id === 'primary');
+  const calIsPrimary = isPrimaryCalendarMatch(calId, primaryInfo);
   for (const n of notes) {
     if (n.linkedEvent?.id === eventId && n.linkedEvent.calendarId) {
-      return n.linkedEvent.calendarId === calId;
+      if (n.linkedEvent.calendarId === calId) return true;
+      if (calIsPrimary && isPrimaryCalendarMatch(n.linkedEvent.calendarId, primaryInfo)) return true;
+      return false;
     }
   }
   if (calId === 'ms_teams') {
     return eventId.startsWith('teams_');
   }
-  if (calId !== 'primary') {
+  if (!calIsPrimary) {
     return eventId.startsWith(`gcal_${calId.slice(0, 10)}_`);
   }
   if (!eventId.startsWith('gcal_')) return false;
@@ -86,12 +99,16 @@ export function isCalendarEventEnabledInEnvironment(
         : [];
   if (envCals.length === 0) return false;
 
+  const primaryInfo = availableGoogleCalendars.find((c) => c.primary || c.id === 'primary');
+
   return envCals.some((cal) => {
     if (ev.calendarId) {
       if (ev.calendarId === cal.id) return true;
-      if (cal.id === 'primary') {
-        const primaryInfo = availableGoogleCalendars.find((c) => c.primary || c.id === 'primary');
-        if (primaryInfo?.summary && ev.calendarId === primaryInfo.summary) return true;
+      if (
+        isPrimaryCalendarMatch(cal.id, primaryInfo) &&
+        isPrimaryCalendarMatch(ev.calendarId, primaryInfo)
+      ) {
+        return true;
       }
       return false;
     }
@@ -99,12 +116,15 @@ export function isCalendarEventEnabledInEnvironment(
   });
 }
 
+const SAFE_CSS_COLOR_RE = /^(?:#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})|(?:rgb|hsl)a?\(\s*[\d.%\s,/+-]+\))$/i;
+
 export function buildCalendarBadgeStyle(color?: string): React.CSSProperties | undefined {
-  if (!color) return undefined;
+  const trimmed = color?.trim();
+  if (!trimmed || !SAFE_CSS_COLOR_RE.test(trimmed)) return undefined;
   return {
-    background: `color-mix(in srgb, ${color} 18%, var(--surface-sheet))`,
-    color: `color-mix(in srgb, ${color} 72%, var(--text-primary))`,
-    border: `1px solid color-mix(in srgb, ${color} 34%, transparent)`,
+    background: `color-mix(in srgb, ${trimmed} 18%, var(--surface-sheet))`,
+    color: `color-mix(in srgb, ${trimmed} 72%, var(--text-primary))`,
+    border: `1px solid color-mix(in srgb, ${trimmed} 34%, transparent)`,
   };
 }
 

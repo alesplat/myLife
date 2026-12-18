@@ -35,10 +35,21 @@ export function sortDateBlocks(editor: Editor, direction: DateBlockOrder): void 
   if (direction === 'original') {
     sorted = blocks.sort((a, b) => originalOrder(a)! - originalOrder(b)!);
   } else {
-    const dateKey = (block: ProseMirrorNode) =>
-      `${block.attrs.dateIso || ''}T${/^\d{2}:\d{2}$/.test(block.attrs.startTime || '') ? block.attrs.startTime : ''}`;
+    const dateKey = (block: ProseMirrorNode) => {
+      const dateIso = typeof block.attrs.dateIso === 'string' ? block.attrs.dateIso.trim() : '';
+      if (!dateIso) return '';
+      const time = /^\d{2}:\d{2}$/.test(block.attrs.startTime || '') ? block.attrs.startTime : '';
+      return `${dateIso}T${time}`;
+    };
     const order = direction === 'asc' ? 1 : -1;
-    sorted = trackOriginalOrder(blocks).sort((a, b) => order * dateKey(a).localeCompare(dateKey(b)));
+    sorted = trackOriginalOrder(blocks).sort((a, b) => {
+      const ka = dateKey(a);
+      const kb = dateKey(b);
+      if (!ka && !kb) return 0;
+      if (!ka) return 1;
+      if (!kb) return -1;
+      return ka === kb ? 0 : ka < kb ? -order : order;
+    });
   }
 
   // Replace only the original slots, from right to left so earlier positions stay valid.

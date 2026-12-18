@@ -1,6 +1,6 @@
 import { AI_CONFIG_UPDATED_EVENT } from '../services/aiPreferences';
 import { useAiModels } from './useAiModels';
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Sparkles,
@@ -20,7 +20,10 @@ import {
   ArrowLeft,
   FileAudio,
 } from 'lucide-react';
-import { AudioTranscribeModal } from './AudioTranscribeModal';
+
+const AudioTranscribeModal = lazy(() =>
+  import('./AudioTranscribeModal').then((m) => ({ default: m.AudioTranscribeModal }))
+);
 import {
   AI_ACTIONS,
   TRANSLATE_LANGUAGES,
@@ -59,6 +62,21 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
 }) => {
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+  const requestIdRef = useRef(0);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestIdRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const [open, setOpen] = useState(false);
   const [transcribeOpen, setTranscribeOpen] = useState(false);
@@ -91,6 +109,13 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
     [resultMarkdown]
   );
 
+  useEffect(() => {
+    if (!open) {
+      requestIdRef.current += 1;
+      setLoading(false);
+    }
+  }, [open]);
+
   const handleToggle = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
@@ -98,6 +123,7 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
       setOpen(false);
       return;
     }
+    requestIdRef.current += 1;
     onBeforeOpen?.();
     const freshCfg = loadAiConfig();
     setConfig(freshCfg);
@@ -108,10 +134,13 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
     setCustomPrompt('');
     setTranslatePickerOpen(false);
     setCustomTranslateLang('');
+    setLoading(false);
     setError(null);
     setResultMarkdown(null);
     setOpen(true);
-    void fetchWorkerAiStatus().then(setWorkerAiStatus);
+    void fetchWorkerAiStatus().then((status) => {
+      if (mountedRef.current) setWorkerAiStatus(status);
+    });
   };
 
   useLayoutEffect(() => {
@@ -119,6 +148,8 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
       setCoords((prev) => (prev.ready ? { ...prev, ready: false } : prev));
       return;
     }
+
+    let rafId = 0;
 
     const updatePosition = () => {
       const anchor = triggerRef.current;
@@ -182,32 +213,50 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
         maxHeight = maxAllowedHeight;
       }
 
-      setCoords({
-        top: Math.round(top),
-        left: Math.round(left),
-        maxHeight: Math.round(maxHeight),
-        ready: true,
+      const nextTop = Math.round(top);
+      const nextLeft = Math.round(left);
+      const nextMaxHeight = Math.round(maxHeight);
+      setCoords((prev) =>
+        prev.ready &&
+        prev.top === nextTop &&
+        prev.left === nextLeft &&
+        prev.maxHeight === nextMaxHeight
+          ? prev
+          : {
+              top: nextTop,
+              left: nextLeft,
+              maxHeight: nextMaxHeight,
+              ready: true,
+            }
+      );
+    };
+
+    const schedulePosition = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        updatePosition();
       });
     };
 
     updatePosition();
-    const raf = window.requestAnimationFrame(updatePosition);
+    schedulePosition();
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined' && popoverRef.current) {
-      ro = new ResizeObserver(updatePosition);
+      ro = new ResizeObserver(schedulePosition);
       ro.observe(popoverRef.current);
     }
-    window.addEventListener('resize', updatePosition);
-    window.addEventListener('scroll', updatePosition, true);
-    window.visualViewport?.addEventListener('resize', updatePosition);
-    window.visualViewport?.addEventListener('scroll', updatePosition);
+    window.addEventListener('resize', schedulePosition);
+    window.addEventListener('scroll', schedulePosition, { capture: true, passive: true });
+    window.visualViewport?.addEventListener('resize', schedulePosition);
+    window.visualViewport?.addEventListener('scroll', schedulePosition);
     return () => {
-      window.cancelAnimationFrame(raf);
+      if (rafId) window.cancelAnimationFrame(rafId);
       ro?.disconnect();
-      window.removeEventListener('resize', updatePosition);
-      window.removeEventListener('scroll', updatePosition, true);
-      window.visualViewport?.removeEventListener('resize', updatePosition);
-      window.visualViewport?.removeEventListener('scroll', updatePosition);
+      window.removeEventListener('resize', schedulePosition);
+      window.removeEventListener('scroll', schedulePosition, true);
+      window.visualViewport?.removeEventListener('resize', schedulePosition);
+      window.visualViewport?.removeEventListener('scroll', schedulePosition);
     };
   }, [open, loading, resultMarkdown, error]);
 
@@ -222,6 +271,7 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
     };
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
+        ev.preventDefault();
         ev.stopPropagation();
         setOpen(false);
       }
@@ -232,12 +282,12 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
     };
     document.addEventListener('mousedown', onOutside);
     document.addEventListener('touchstart', onOutside);
-    document.addEventListener('keydown', onKey);
+    document.addEventListener('keydown', onKey, true);
     window.addEventListener(AI_CONFIG_UPDATED_EVENT, onConfigUpdated);
     return () => {
       document.removeEventListener('mousedown', onOutside);
       document.removeEventListener('touchstart', onOutside);
-      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('keydown', onKey, true);
       window.removeEventListener(AI_CONFIG_UPDATED_EVENT, onConfigUpdated);
     };
   }, [open]);
@@ -254,6 +304,7 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
   const activeModel = getActiveModelName(config, provider);
 
   const executeAi = async (action: AiActionId, promptText?: string) => {
+    const reqId = ++requestIdRef.current;
     setSelectedAction(action);
     setError(null);
     setLoading(true);
@@ -266,11 +317,15 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
         sourceText,
         contextTitle: contextLabel,
       });
+      if (!mountedRef.current || reqId !== requestIdRef.current) return;
       setResultMarkdown(out);
     } catch (err) {
+      if (!mountedRef.current || reqId !== requestIdRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (mountedRef.current && reqId === requestIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -278,8 +333,15 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
     if (!resultMarkdown) return;
     try {
       await navigator.clipboard.writeText(resultMarkdown);
+      if (!mountedRef.current) return;
       setCopiedResult(true);
-      setTimeout(() => setCopiedResult(false), 1800);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        if (mountedRef.current) setCopiedResult(false);
+      }, 1800);
     } catch {
       // ignore
     }
@@ -758,12 +820,16 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
           document.body
         )}
 
-      <AudioTranscribeModal
-        open={transcribeOpen}
-        initialProvider={audioProvider}
-        onApplyHtml={onApplyHtml}
-        onClose={() => setTranscribeOpen(false)}
-      />
+      {transcribeOpen && (
+        <Suspense fallback={null}>
+          <AudioTranscribeModal
+            open
+            initialProvider={audioProvider}
+            onApplyHtml={onApplyHtml}
+            onClose={() => setTranscribeOpen(false)}
+          />
+        </Suspense>
+      )}
     </>
   );
 };

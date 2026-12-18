@@ -120,27 +120,31 @@ export const TextColorButtons: React.FC<TextColorButtonsProps> = ({
           onClose={() => setOpen((cur) => (cur === 'color' ? null : cur))}
           className="m3-dropdown-menu color-swatch-menu"
         >
-          <div className="m3-dropdown-header">Colore testo</div>
-          <div className="color-swatch-grid">
-            {TEXT_COLOR_SWATCHES.map((sw) => {
-              const isSelected = (activeTextColor || null) === sw.value;
-              return (
-                <button
-                  key={sw.label}
-                  type="button"
-                  className={`color-swatch-btn ${isSelected ? 'selected' : ''} ${
-                    sw.value === null ? 'is-reset' : ''
-                  }`}
-                  title={sw.label}
-                  aria-label={sw.label}
-                  style={sw.value ? { background: sw.value } : undefined}
-                  onClick={() => applyTextColor(sw.value)}
-                >
-                  {sw.value === null && <X size={11} />}
-                </button>
-              );
-            })}
-          </div>
+          {() => (
+            <>
+              <div className="m3-dropdown-header">Colore testo</div>
+              <div className="color-swatch-grid">
+                {TEXT_COLOR_SWATCHES.map((sw) => {
+                  const isSelected = (activeTextColor || null) === sw.value;
+                  return (
+                    <button
+                      key={sw.label}
+                      type="button"
+                      className={`color-swatch-btn ${isSelected ? 'selected' : ''} ${
+                        sw.value === null ? 'is-reset' : ''
+                      }`}
+                      title={sw.label}
+                      aria-label={sw.label}
+                      style={sw.value ? { background: sw.value } : undefined}
+                      onClick={() => applyTextColor(sw.value)}
+                    >
+                      {sw.value === null && <X size={11} />}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </ToolbarPopover>
       </div>
 
@@ -171,27 +175,31 @@ export const TextColorButtons: React.FC<TextColorButtonsProps> = ({
           onClose={() => setOpen((cur) => (cur === 'highlight' ? null : cur))}
           className="m3-dropdown-menu color-swatch-menu"
         >
-          <div className="m3-dropdown-header">Evidenzia testo</div>
-          <div className="color-swatch-grid">
-            {HIGHLIGHT_COLOR_SWATCHES.map((sw) => {
-              const isSelected = (activeHighlightColor || null) === sw.value;
-              return (
-                <button
-                  key={sw.label}
-                  type="button"
-                  className={`color-swatch-btn ${isSelected ? 'selected' : ''} ${
-                    sw.value === null ? 'is-reset' : ''
-                  }`}
-                  title={sw.label}
-                  aria-label={sw.label}
-                  style={sw.value ? { background: sw.value } : undefined}
-                  onClick={() => applyHighlight(sw.value)}
-                >
-                  {sw.value === null && <X size={11} />}
-                </button>
-              );
-            })}
-          </div>
+          {() => (
+            <>
+              <div className="m3-dropdown-header">Evidenzia testo</div>
+              <div className="color-swatch-grid">
+                {HIGHLIGHT_COLOR_SWATCHES.map((sw) => {
+                  const isSelected = (activeHighlightColor || null) === sw.value;
+                  return (
+                    <button
+                      key={sw.label}
+                      type="button"
+                      className={`color-swatch-btn ${isSelected ? 'selected' : ''} ${
+                        sw.value === null ? 'is-reset' : ''
+                      }`}
+                      title={sw.label}
+                      aria-label={sw.label}
+                      style={sw.value ? { background: sw.value } : undefined}
+                      onClick={() => applyHighlight(sw.value)}
+                    >
+                      {sw.value === null && <X size={11} />}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </ToolbarPopover>
       </div>
     </div>

@@ -10,10 +10,25 @@ export interface EmbeddedDateBlockData {
   syncUpdatedAt?: string;
 }
 
-function parseHtmlContainer(html: string): HTMLDivElement {
+function parseHtmlContainer(html: string): HTMLElement {
+  if (typeof DOMParser !== 'undefined') {
+    return new DOMParser().parseFromString(html || '', 'text/html').body;
+  }
   const container = document.createElement('div');
   container.innerHTML = html || '';
   return container;
+}
+
+function escapeAttrSelector(value: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(value);
+  }
+  return value.replace(/["\\]/g, '\\$&');
+}
+
+function normalizeEmptyHtmlForCompare(html: string | undefined | null): string {
+  const normalized = normalizeHtmlForEditorCompare(html).trim();
+  return normalized === '<p></p>' ? '' : normalized;
 }
 
 export function normalizeHtmlForEditorCompare(html: string | undefined | null): string {
@@ -23,12 +38,12 @@ export function normalizeHtmlForEditorCompare(html: string | undefined | null): 
 
 export function hasSyncedDateBlock(html: string | undefined | null, syncGroupId: string): boolean {
   if (!html || !syncGroupId) return false;
-  return html.includes(`data-sync-group="${syncGroupId}"`);
+  return html.includes(`data-sync-group="${syncGroupId}"`) || html.includes(`data-sync-group='${syncGroupId}'`);
 }
 
 export function extractSyncedDateBlocks(html: string | undefined | null): EmbeddedDateBlockData[] {
-  if (!html || !html.includes('data-sync-group=')) return [];
-  if (typeof document === 'undefined') return [];
+  if (!html || !html.includes('data-sync-group')) return [];
+  if (typeof document === 'undefined' && typeof DOMParser === 'undefined') return [];
   const container = parseHtmlContainer(html);
   const blocks = container.querySelectorAll<HTMLElement>(
     'div[data-type="date-section"][data-sync-group]'
@@ -61,11 +76,11 @@ export function updateSyncedDateBlockInHtml(
     syncUpdatedAt?: string;
   }
 ): string | null {
-  if (!html || !html.includes(`data-sync-group="${syncGroupId}"`)) return null;
-  if (typeof document === 'undefined') return null;
+  if (!html || !hasSyncedDateBlock(html, syncGroupId)) return null;
+  if (typeof document === 'undefined' && typeof DOMParser === 'undefined') return null;
   const container = parseHtmlContainer(html);
   const blocks = container.querySelectorAll<HTMLElement>(
-    `div[data-type="date-section"][data-sync-group="${CSS.escape(syncGroupId)}"]`
+    `div[data-type="date-section"][data-sync-group="${escapeAttrSelector(syncGroupId)}"]`
   );
   if (blocks.length === 0) return null;
 
@@ -121,11 +136,11 @@ export function updateSyncedDateBlockInHtml(
 }
 
 export function unlinkSyncedDateBlockInHtml(html: string, syncGroupId: string): string | null {
-  if (!html || !html.includes(`data-sync-group="${syncGroupId}"`)) return null;
-  if (typeof document === 'undefined') return null;
+  if (!html || !hasSyncedDateBlock(html, syncGroupId)) return null;
+  if (typeof document === 'undefined' && typeof DOMParser === 'undefined') return null;
   const container = parseHtmlContainer(html);
   const blocks = container.querySelectorAll<HTMLElement>(
-    `div[data-type="date-section"][data-sync-group="${CSS.escape(syncGroupId)}"]`
+    `div[data-type="date-section"][data-sync-group="${escapeAttrSelector(syncGroupId)}"]`
   );
   if (blocks.length === 0) return null;
   blocks.forEach((el) => {
@@ -147,7 +162,9 @@ export function appendDateBlockToHtml(
     endTime?: string | null;
   }
 ): string {
+  if (typeof document === 'undefined' && typeof DOMParser === 'undefined') return targetHtml;
   const container = parseHtmlContainer(targetHtml);
+  const doc = container.ownerDocument;
 
   // Remove a trailing empty <p></p> if the target note was completely empty
   const onlyEmptyP =
@@ -159,7 +176,7 @@ export function appendDateBlockToHtml(
     container.innerHTML = '';
   }
 
-  const block = document.createElement('div');
+  const block = doc.createElement('div');
   block.setAttribute('data-type', 'date-section');
   block.setAttribute('data-date', opts.dateIso);
   if (opts.title) {
@@ -178,7 +195,7 @@ export function appendDateBlockToHtml(
   block.className = 'giorno-date-section';
   block.innerHTML = opts.innerHtml && opts.innerHtml.trim() ? opts.innerHtml : '<p></p>';
 
-  const trailingP = document.createElement('p');
+  const trailingP = doc.createElement('p');
   container.appendChild(block);
   container.appendChild(trailingP);
 
@@ -238,9 +255,11 @@ export function insertDateBlockAtIndexInHtml(
     endTime?: string | null;
   }
 ): string {
+  if (typeof document === 'undefined' && typeof DOMParser === 'undefined') return targetHtml;
   const container = parseHtmlContainer(targetHtml);
+  const doc = container.ownerDocument;
 
-  const block = document.createElement('div');
+  const block = doc.createElement('div');
   block.setAttribute('data-type', 'date-section');
   block.setAttribute('data-date', opts.dateIso);
   if (opts.title) {
@@ -269,7 +288,7 @@ export function insertDateBlockAtIndexInHtml(
     container.insertBefore(block, children[clampedIdx]);
   } else {
     container.appendChild(block);
-    container.appendChild(document.createElement('p'));
+    container.appendChild(doc.createElement('p'));
   }
 
   return container.innerHTML;
@@ -289,6 +308,7 @@ export function extractAllDateBlocksWithIndex(
   html: string | undefined | null
 ): IndexedDateBlockData[] {
   if (!html || !html.includes('data-type="date-section"')) return [];
+  if (typeof document === 'undefined' && typeof DOMParser === 'undefined') return [];
   const container = parseHtmlContainer(html);
   const blocks = container.querySelectorAll<HTMLElement>('div[data-type="date-section"]');
   const result: IndexedDateBlockData[] = [];
@@ -307,6 +327,7 @@ export function extractAllDateBlocksWithIndex(
 }
 
 export function removeDateBlockAtIndex(html: string, index: number): string | null {
+  if (typeof document === 'undefined' && typeof DOMParser === 'undefined') return null;
   const container = parseHtmlContainer(html);
   const block = container.querySelectorAll('div[data-type="date-section"]')[index];
   if (!block) return null;
@@ -315,7 +336,8 @@ export function removeDateBlockAtIndex(html: string, index: number): string | nu
 }
 
 export function remapDateBlockLinks(html: string, remap: (id: string) => string | null): string {
-  if (!html.includes('data-sync-group')) return html;
+  if (!html || !html.includes('data-sync-group')) return html;
+  if (typeof document === 'undefined' && typeof DOMParser === 'undefined') return html;
   const container = parseHtmlContainer(html);
   for (const block of container.querySelectorAll('div[data-type="date-section"][data-sync-group]')) {
     const id = remap(block.getAttribute('data-sync-group')!);
@@ -341,6 +363,7 @@ export function updateDateBlockAtIndexInHtml(
   }
 ): string | null {
   if (!html || !html.includes('data-type="date-section"')) return null;
+  if (typeof document === 'undefined' && typeof DOMParser === 'undefined') return null;
   const container = parseHtmlContainer(html);
   const blocks = container.querySelectorAll<HTMLElement>('div[data-type="date-section"]');
   const el = blocks[blockIndex];
@@ -404,20 +427,25 @@ export function computeSyncedNotePatches(
 
   // Detect edited embedded synced DateSectionBlocks inside the patched note
   const editedEmbeddedBlocks =
-    patch.contentHtml !== undefined && patch.contentHtml.includes('data-sync-group=')
+    patch.contentHtml !== undefined && patch.contentHtml.includes('data-sync-group')
       ? extractSyncedDateBlocks(patch.contentHtml)
       : [];
-  const prevEmbeddedMap = new Map(
-    editedEmbeddedBlocks.length > 0
-      ? extractSyncedDateBlocks(cur.contentHtml).map((b) => [b.syncGroupId, b])
-      : []
-  );
+  const prevEmbeddedList = editedEmbeddedBlocks.length > 0 ? extractSyncedDateBlocks(cur.contentHtml) : [];
+  const prevEmbeddedByGroup = new Map<string, EmbeddedDateBlockData[]>();
+  for (const prevBlk of prevEmbeddedList) {
+    const arr = prevEmbeddedByGroup.get(prevBlk.syncGroupId) || [];
+    arr.push(prevBlk);
+    prevEmbeddedByGroup.set(prevBlk.syncGroupId, arr);
+  }
+  const seenGroupCount = new Map<string, number>();
   const changedEmbeddedBlocks = editedEmbeddedBlocks.filter((b) => {
-    const prev = prevEmbeddedMap.get(b.syncGroupId);
+    const occ = seenGroupCount.get(b.syncGroupId) || 0;
+    seenGroupCount.set(b.syncGroupId, occ + 1);
+    const prev = prevEmbeddedByGroup.get(b.syncGroupId)?.[occ];
     return (
       !prev ||
       prev.title !== b.title ||
-      prev.innerHtml !== b.innerHtml ||
+      normalizeEmptyHtmlForCompare(prev.innerHtml) !== normalizeEmptyHtmlForCompare(b.innerHtml) ||
       prev.startTime !== b.startTime ||
       prev.endTime !== b.endTime
     );
@@ -447,9 +475,9 @@ export function computeSyncedNotePatches(
   const mirroredTitle = patch.title !== undefined ? patch.title : undefined;
   const mirroredContentHtml = patch.contentHtml !== undefined ? primaryNote.contentHtml : undefined;
   const patchedStartTime =
-    patch.linkedEvent !== undefined ? (patch.linkedEvent?.startTime ?? '') : undefined;
+    patch.linkedEvent ? (patch.linkedEvent.startTime ?? '') : undefined;
   const patchedEndTime =
-    patch.linkedEvent !== undefined ? (patch.linkedEvent?.endTime ?? '') : undefined;
+    patch.linkedEvent ? (patch.linkedEvent.endTime ?? '') : undefined;
   const shouldMirrorFromNote =
     Boolean(groupId) &&
     (mirroredTitle !== undefined ||
@@ -478,7 +506,8 @@ export function computeSyncedNotePatches(
             : working.linkedEvent;
         const titleDiff = mirroredTitle !== undefined && working.title !== mirroredTitle;
         const bodyDiff =
-          mirroredContentHtml !== undefined && working.contentHtml !== mirroredContentHtml;
+          mirroredContentHtml !== undefined &&
+          normalizeEmptyHtmlForCompare(working.contentHtml) !== normalizeEmptyHtmlForCompare(mirroredContentHtml);
         const timeDiff =
           patchedStartTime !== undefined &&
           Boolean(working.linkedEvent) &&
@@ -520,10 +549,11 @@ export function computeSyncedNotePatches(
       for (const blk of changedEmbeddedBlocks) {
         if (working.syncGroupId === blk.syncGroupId) {
           const titleChanged = working.title !== blk.title;
-          const bodyChanged = working.contentHtml !== blk.innerHtml;
+          const bodyChanged =
+            normalizeEmptyHtmlForCompare(working.contentHtml) !== normalizeEmptyHtmlForCompare(blk.innerHtml);
           const timeChanged =
-            Boolean(working.linkedEvent && blk.startTime) &&
-            (working.linkedEvent!.startTime !== blk.startTime ||
+            Boolean(working.linkedEvent && blk.startTime !== undefined) &&
+            (working.linkedEvent!.startTime !== (blk.startTime || '') ||
               (working.linkedEvent!.endTime || '') !== (blk.endTime || ''));
           if (titleChanged || bodyChanged || timeChanged) {
             const nextLinkedEvent =
@@ -531,7 +561,7 @@ export function computeSyncedNotePatches(
                 ? {
                     ...working.linkedEvent,
                     startTime: blk.startTime || working.linkedEvent.startTime,
-                    endTime: blk.endTime || '',
+                    endTime: blk.startTime ? (blk.endTime || '') : '',
                   }
                 : working.linkedEvent;
             working = {
@@ -573,12 +603,27 @@ export function computeSyncedNotePatches(
   return { nextNotes, touchedNotes, primaryNote };
 }
 
+function advanceIsoTimestamp(currentIso: string | undefined, winnerIso: string): string {
+  const currentMs = currentIso ? Date.parse(currentIso) : NaN;
+  const winnerMs = Date.parse(winnerIso);
+  if (Number.isFinite(winnerMs) && (!Number.isFinite(currentMs) || winnerMs > currentMs)) {
+    return winnerIso;
+  }
+  if (Number.isFinite(currentMs)) {
+    return new Date(currentMs + 1).toISOString();
+  }
+  return new Date().toISOString();
+}
+
 /**
  * Deterministic post-merge reconciliation for all active sync groups.
  * Ensures that if two copies of a synced note (or a stamped embedded DateSectionBlock)
  * ever diverged across devices/offline edits, the strictly newest timestamp wins cleanly.
  */
-export function reconcileSyncedNotes(notes: Note[]): { notes: Note[]; changedIds: string[] } {
+export function reconcileSyncedNotes(
+  notes: Note[],
+  bumpTs?: (...prevs: Array<string | null | undefined>) => string
+): { notes: Note[]; changedIds: string[] } {
   interface Winner {
     ts: string;
     title: string;
@@ -609,7 +654,7 @@ export function reconcileSyncedNotes(notes: Note[]): { notes: Note[]; changedIds
         endTime: n.linkedEvent?.endTime,
       });
     }
-    if (n.contentHtml && n.contentHtml.includes('data-sync-group=')) {
+    if (n.contentHtml && n.contentHtml.includes('data-sync-group')) {
       for (const blk of extractSyncedDateBlocks(n.contentHtml)) {
         // Only let an embedded block win if it carries its own per-block sync timestamp
         // (avoids letting unrelated edits outside the block overwrite a standalone note)
@@ -638,6 +683,9 @@ export function reconcileSyncedNotes(notes: Note[]): { notes: Note[]; changedIds
     return { notes, changedIds: [] };
   }
 
+  const nextTs = (curIso: string | undefined, winIso: string) =>
+    bumpTs ? bumpTs(curIso, winIso) : advanceIsoTimestamp(curIso, winIso);
+
   const changedIds: string[] = [];
   const nextNotes = notes.map((n) => {
     if (n.deleted) return n;
@@ -646,39 +694,61 @@ export function reconcileSyncedNotes(notes: Note[]): { notes: Note[]; changedIds
 
     if (working.syncGroupId && activeGroups.has(working.syncGroupId)) {
       const w = winners.get(working.syncGroupId)!;
-      if (w.ts > (working.updatedAt || '') && (working.title !== w.title || working.contentHtml !== w.contentHtml)) {
+      const timeChanged =
+        Boolean(working.linkedEvent && w.startTime) &&
+        (working.linkedEvent!.startTime !== w.startTime ||
+          (working.linkedEvent!.endTime || '') !== (w.endTime || ''));
+      const contentChanged =
+        working.title !== w.title ||
+        normalizeEmptyHtmlForCompare(working.contentHtml) !== normalizeEmptyHtmlForCompare(w.contentHtml);
+      if (w.ts > (working.updatedAt || '') && (contentChanged || timeChanged)) {
+        const nextLinkedEvent =
+          timeChanged && working.linkedEvent
+            ? {
+                ...working.linkedEvent,
+                startTime: w.startTime || working.linkedEvent.startTime,
+                endTime: w.endTime || '',
+              }
+            : working.linkedEvent;
         working = {
           ...working,
           title: w.title,
           contentHtml: w.contentHtml,
-          updatedAt: w.ts,
+          ...(timeChanged ? { linkedEvent: nextLinkedEvent } : {}),
+          updatedAt: nextTs(working.updatedAt, w.ts),
         };
         changed = true;
       }
     }
 
-    if (working.contentHtml && working.contentHtml.includes('data-sync-group=')) {
+    if (working.contentHtml && working.contentHtml.includes('data-sync-group')) {
       const blocks = extractSyncedDateBlocks(working.contentHtml);
       for (const blk of blocks) {
         if (!activeGroups.has(blk.syncGroupId)) continue;
         const w = winners.get(blk.syncGroupId)!;
         const blkTs = blk.syncUpdatedAt || '';
+        const timeDiff =
+          w.startTime !== undefined &&
+          ((blk.startTime || '') !== (w.startTime || '') ||
+            (blk.endTime || '') !== (w.endTime || ''));
         const needsSync =
           w.ts > blkTs &&
           (blk.title !== w.title ||
-            normalizeHtmlForEditorCompare(blk.innerHtml) !==
-              normalizeHtmlForEditorCompare(w.contentHtml));
+            normalizeEmptyHtmlForCompare(blk.innerHtml) !==
+              normalizeEmptyHtmlForCompare(w.contentHtml) ||
+            timeDiff);
         if (needsSync) {
           const updatedHtml = updateSyncedDateBlockInHtml(working.contentHtml, blk.syncGroupId, {
             title: w.title,
             innerHtml: w.contentHtml,
+            ...(w.startTime !== undefined ? { startTime: w.startTime, endTime: w.endTime ?? '' } : {}),
             syncUpdatedAt: w.ts,
           });
           if (updatedHtml !== null) {
             working = {
               ...working,
               contentHtml: updatedHtml,
-              updatedAt: w.ts > (working.updatedAt || '') ? w.ts : working.updatedAt,
+              updatedAt: nextTs(working.updatedAt, w.ts),
             };
             changed = true;
           }

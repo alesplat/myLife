@@ -7,33 +7,67 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
   cancel-in-progress: false
 
 jobs:
-  build-and-deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  build-main:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout main (production)
         uses: actions/checkout@v4
         with:
           ref: main
-          path: main-src
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies and build main (/)
+        run: |
+          npm ci
+          npm run build
+
+      - name: Upload main build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pwa-site-main
+          path: dist/
+          if-no-files-found: error
+
+  build-dev:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      exists: ${{ steps.check-dev.outputs.exists }}
+    steps:
+      - name: Checkout repository metadata
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
 
       - name: Check if dev branch exists
         id: check-dev
         run: |
-          if git -C main-src ls-remote --exit-code --heads origin dev >/dev/null 2>&1; then
+          set +e
+          git ls-remote --exit-code --heads origin dev >/dev/null 2>&1
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
+          elif [ "$rc" -eq 2 ]; then
             echo "exists=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Errore di rete/git nel controllo del branch dev (exit $rc)" >&2
+            exit "$rc"
           fi
 
       - name: Checkout dev (preview)
@@ -44,47 +78,71 @@ jobs:
           path: dev-src
 
       - name: Setup Node.js
+        if: steps.check-dev.outputs.exists == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: dev-src/package-lock.json
 
-      - name: Build main (/)
-        working-directory: main-src
-        run: |
-          npm install
-          npm run build
-
-      - name: Build dev (/dev/)
+      - name: Install dependencies and build dev (/dev/)
         if: steps.check-dev.outputs.exists == 'true'
         working-directory: dev-src
         run: |
-          npm install
+          npm ci
           npm run build
 
-      - name: Assemble GitHub Pages site
+      - name: Brand dev PWA manifest and title
+        if: steps.check-dev.outputs.exists == 'true'
         run: |
-          mkdir -p site
-          cp -r main-src/dist/. site/
-          if [ -d dev-src/dist ]; then
-            mkdir -p site/dev
-            cp -r dev-src/dist/. site/dev/
-            node -e '
-              const fs = require("fs");
-              const mPath = "site/dev/manifest.webmanifest";
-              if (fs.existsSync(mPath)) {
-                const m = JSON.parse(fs.readFileSync(mPath, "utf8"));
-                m.name = "myLife Dev — Test";
-                m.short_name = "myLife Dev";
-                fs.writeFileSync(mPath, JSON.stringify(m, null, 2));
-              }
-              const hPath = "site/dev/index.html";
-              if (fs.existsSync(hPath)) {
-                let html = fs.readFileSync(hPath, "utf8");
-                html = html.replace(/<title>[^<]*<\/title>/, "<title>myLife Dev — Test</title>");
-                fs.writeFileSync(hPath, html);
-              }
-            '
-          fi
+          node -e '
+            const fs = require("fs");
+            const mPath = "dev-src/dist/manifest.webmanifest";
+            if (fs.existsSync(mPath)) {
+              const m = JSON.parse(fs.readFileSync(mPath, "utf8"));
+              m.name = "myLife Dev — Test";
+              m.short_name = "myLife Dev";
+              fs.writeFileSync(mPath, JSON.stringify(m, null, 2));
+            }
+            const hPath = "dev-src/dist/index.html";
+            if (fs.existsSync(hPath)) {
+              let html = fs.readFileSync(hPath, "utf8");
+              html = html.replace(/<title>[^<]*<\/title>/, "<title>myLife Dev — Test</title>");
+              fs.writeFileSync(hPath, html);
+            }
+          '
+
+      - name: Upload dev build artifact
+        if: steps.check-dev.outputs.exists == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pwa-site-dev
+          path: dev-src/dist/
+          if-no-files-found: error
+
+  deploy:
+    needs: [build-main, build-dev]
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download main build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: pwa-site-main
+          path: site
+
+      - name: Download dev build artifact
+        if: needs.build-dev.outputs.exists == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: pwa-site-dev
+          path: site/dev
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

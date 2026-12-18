@@ -5,9 +5,14 @@ function isInsideCodeBox(state: EditorState): boolean {
   const { $from } = state.selection;
   for (let d = $from.depth; d > 0; d--) {
     const node = $from.node(d);
+    if (node.type.spec.code) return true;
     if (node.type.name === 'resizableTextBox' && node.attrs?.isCode) {
       return true;
     }
+  }
+  const activeMarks = state.storedMarks ?? $from.marks();
+  if (activeMarks.some((m) => m.type.name === 'code')) {
+    return true;
   }
   return false;
 }

@@ -127,6 +127,7 @@ export function buildNoteTypographyVars(
 }
 
 export function applyExternalEditorContent(editor: Editor, html: string): void {
+  if (!editor || editor.isDestroyed) return;
   const { doc, schema } = editor.state;
   const next = createDocument(html, schema, editor.options.parseOptions);
   const start = doc.content.findDiffStart(next.content);
@@ -201,7 +202,7 @@ export const EDITOR_EXTENSIONS = [
   }),
   Underline,
   Link.configure({
-    autolink: true,
+    autolink: false,
     linkOnPaste: true,
     openOnClick: true,
     defaultProtocol: 'https',

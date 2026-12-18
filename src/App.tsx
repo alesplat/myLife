@@ -1,9 +1,9 @@
-import { NoteHistoryDialog } from './components/NoteHistoryDialog';
+import { BulkActionDialog, bulkCalendarEventKey, type BulkAction, type BulkKind, type BulkSelectionControls } from './components/BulkSelection';
 import { exportRecoveryNote } from './utils/exportNotes';
 import type { CalendarEventLookup } from './utils/calendarCancellation';
 import { giornataCalendarRange } from './utils/calendarMonthDays';
 import { AI_PREFERENCES_SAVED_EVENT } from './services/aiPreferences';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   addDays,
   format,
@@ -55,12 +55,11 @@ import { CalendarColumn } from './components/CalendarColumn';
 import { NoteEditor, type NotePatch } from './components/NoteEditor';
 import { GiornataFeedView } from './components/GiornataFeedView';
 import { TrashView } from './components/TrashView';
-import {
-  EnvironmentTransferModal,
-  type EnvironmentTransferSource,
-  type EnvironmentTransferTarget,
+import type {
+  EnvironmentTransferSource,
+  EnvironmentTransferTarget,
 } from './components/EnvironmentTransferModal';
-import { LinkSyncModal, type SyncLinkItem } from './components/LinkSyncModal';
+import type { SyncLinkItem } from './components/LinkSyncModal';
 import {
   CommandPaletteModal,
   ConfirmModal,
@@ -68,6 +67,18 @@ import {
   SettingsModal,
   type SettingsModalTab,
 } from './components/Modals';
+
+const NoteHistoryDialog = lazy(() =>
+  import('./components/NoteHistoryDialog').then((m) => ({ default: m.NoteHistoryDialog }))
+);
+const EnvironmentTransferModal = lazy(() =>
+  import('./components/EnvironmentTransferModal').then((m) => ({
+    default: m.EnvironmentTransferModal,
+  }))
+);
+const LinkSyncModal = lazy(() =>
+  import('./components/LinkSyncModal').then((m) => ({ default: m.LinkSyncModal }))
+);
 import {
   eventIdBelongsToCalendar,
   isCalendarEventEnabledInEnvironment,
@@ -176,6 +187,10 @@ export const App: React.FC = () => {
     microsoft: { connected: false },
   });
 
+  const [bulkSelection, setBulkSelection] = useState<{ kind: BulkKind; scope: string; ids: Set<string> } | null>(null);
+  const [bulkRequest, setBulkRequest] = useState<{
+    kind: BulkKind; action: BulkAction; ids: string[]; environmentId: string; sectionId: string;
+  } | null>(null);
   const [activeSectionId, setActiveSectionId] = useState<string>('giornata');
   const [isTrashView, setIsTrashView] = useState<boolean>(false);
   const [selectedDateIso, setSelectedDateIso] = useState<string>(() =>
@@ -212,9 +227,21 @@ export const App: React.FC = () => {
   }>());
   const uncreatedNotes = useRef(new Set<string>());
   const [localWrites, setLocalWrites] = useState<Record<string, 'saving' | 'error'>>({});
+  const localWriteTimersRef = useRef<Map<string, number>>(new Map());
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
   const [historyTarget, setHistoryTarget] = useState<{ noteId?: string } | null>(null);
   const historyAvailable = !isTauriRuntime() && auth.google.connected;
   const openNoteHistory = useCallback((noteId: string) => setHistoryTarget({ noteId }), []);
+
+  useEffect(() => {
+    const timers = localWriteTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        window.clearTimeout(timer);
+      }
+      timers.clear();
+    };
+  }, []);
 
   useEffect(() => {
     const changed = () => setOnline(navigator.onLine);
@@ -254,6 +281,42 @@ export const App: React.FC = () => {
   >(initialUi.noteSortModesBySection);
   const [sidebarWidth, setSidebarWidth] = useState<number>(initialUi.sidebarWidth);
   const [notesColWidth, setNotesColWidth] = useState<number>(initialUi.notesColWidth);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('mylife_sidebar_collapsed_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [notesColCollapsed, setNotesColCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('mylife_notes_col_collapsed_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleSidebarCollapsed = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('mylife_sidebar_collapsed_v1', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+  const toggleNotesColCollapsed = useCallback(() => {
+    setNotesColCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('mylife_notes_col_collapsed_v1', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
   const [eventTitleOverrides, setEventTitleOverrides] = useState<Record<string, string>>(
     initialUi.eventTitleOverrides
   );
@@ -660,6 +723,10 @@ export const App: React.FC = () => {
   eventsRef.current = events;
   const eventTitleOverridesRef = useRef<Record<string, string>>(eventTitleOverrides);
   eventTitleOverridesRef.current = eventTitleOverrides;
+  const environmentsRef = useRef<WorkspaceEnvironment[]>(environments);
+  environmentsRef.current = environments;
+  const noteSortModesBySectionRef = useRef<Record<string, NoteSortMode>>(noteSortModesBySection);
+  noteSortModesBySectionRef.current = noteSortModesBySection;
 
   // Resolve the effective display title of a note (including calendar event name & Giornata overrides)
   const getEffectiveNoteTitle = useCallback((note: Note): string => {
@@ -1072,30 +1139,60 @@ export const App: React.FC = () => {
     [defaultNoteLineHeight, freezeLegacyTypographyInState, updateEnvironmentPreferences]
   );
 
+  const paneResizeCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => paneResizeCleanupRef.current?.(), []);
+
   const startPaneResize = useCallback(
     (pane: 'sidebar' | 'notes', e: React.PointerEvent<HTMLDivElement>) => {
       e.preventDefault();
+      paneResizeCleanupRef.current?.();
       const startX = e.clientX;
       const startWidth = pane === 'sidebar' ? sidebarWidth : notesColWidth;
       const minW = pane === 'sidebar' ? 150 : 200;
       const maxW = pane === 'sidebar' ? 360 : 480;
+      const cssVar = pane === 'sidebar' ? '--sidebar-width' : '--notes-col-width';
       let latestWidth = startWidth;
+      let rafId = 0;
 
       setResizingPane(pane);
       document.body.classList.add('is-resizing-pane');
 
-      const onMove = (ev: PointerEvent) => {
-        const next = Math.round(Math.min(maxW, Math.max(minW, startWidth + (ev.clientX - startX))));
-        latestWidth = next;
-        if (pane === 'sidebar') setSidebarWidth(next);
-        else setNotesColWidth(next);
+      const applyLiveWidth = () => {
+        rafId = 0;
+        if (workspaceRef.current) {
+          workspaceRef.current.style.setProperty(cssVar, `${latestWidth}px`);
+        } else if (pane === 'sidebar') {
+          setSidebarWidth(latestWidth);
+        } else {
+          setNotesColWidth(latestWidth);
+        }
       };
 
-      const onUp = () => {
+      const onMove = (ev: PointerEvent) => {
+        const next = Math.round(Math.min(maxW, Math.max(minW, startWidth + (ev.clientX - startX))));
+        if (next === latestWidth) return;
+        latestWidth = next;
+        if (!rafId) {
+          rafId = window.requestAnimationFrame(applyLiveWidth);
+        }
+      };
+
+      const cleanup = () => {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
         window.removeEventListener('pointercancel', onUp);
         document.body.classList.remove('is-resizing-pane');
+        paneResizeCleanupRef.current = null;
+      };
+
+      const onUp = () => {
+        cleanup();
+        if (pane === 'sidebar') setSidebarWidth(latestWidth);
+        else setNotesColWidth(latestWidth);
         setResizingPane(null);
         backend.patchUiSettings(
           pane === 'sidebar' ? { sidebarWidth: latestWidth } : { notesColWidth: latestWidth }
@@ -1103,6 +1200,7 @@ export const App: React.FC = () => {
         scheduleDriveSync();
       };
 
+      paneResizeCleanupRef.current = cleanup;
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onUp);
@@ -1241,26 +1339,26 @@ export const App: React.FC = () => {
   const updateEnvHiddenEventIds = useCallback(
     (targetEnvId: string, updater: (prev: string[]) => string[]) => {
       let computedNext: string[] = [];
-      setEnvironments((prevEnvs) => {
-        const nextEnvs = prevEnvs.map((env) => {
-          if (env.id !== targetEnvId) return env;
-          const baseHidden =
-            env.hiddenEventIds !== undefined
-              ? env.hiddenEventIds
-              : env.id === DEFAULT_ENVIRONMENT_ID
-                ? hiddenEventIdsRef.current
-                : [];
-          computedNext = Array.from(new Set(updater(baseHidden)));
-          return { ...env, hiddenEventIds: computedNext };
-        });
-        if (targetEnvId === DEFAULT_ENVIRONMENT_ID) {
-          setHiddenEventIds(computedNext);
-          backend.patchUiSettings({ hiddenEventIds: computedNext, environments: nextEnvs });
-        } else {
-          backend.patchUiSettings({ environments: nextEnvs });
-        }
-        return nextEnvs;
+      const nextEnvs = environmentsRef.current.map((env) => {
+        if (env.id !== targetEnvId) return env;
+        const baseHidden =
+          env.hiddenEventIds !== undefined
+            ? env.hiddenEventIds
+            : env.id === DEFAULT_ENVIRONMENT_ID
+              ? hiddenEventIdsRef.current
+              : [];
+        computedNext = Array.from(new Set(updater(baseHidden)));
+        return { ...env, hiddenEventIds: computedNext };
       });
+      environmentsRef.current = nextEnvs;
+      setEnvironments(nextEnvs);
+      if (targetEnvId === DEFAULT_ENVIRONMENT_ID) {
+        hiddenEventIdsRef.current = computedNext;
+        setHiddenEventIds(computedNext);
+        backend.patchUiSettings({ hiddenEventIds: computedNext, environments: nextEnvs });
+      } else {
+        backend.patchUiSettings({ environments: nextEnvs });
+      }
       scheduleDriveSync();
     },
     [scheduleDriveSync]
@@ -1469,21 +1567,76 @@ export const App: React.FC = () => {
 
   const handleDeleteEnvironment = useCallback(
     (envId: string) => {
-      if (environments.length <= 1) return;
-      const target = environments.find((e) => e.id === envId);
+      const currentEnvs = environmentsRef.current;
+      if (currentEnvs.length <= 1) return;
+      const target = currentEnvs.find((e) => e.id === envId);
       if (!target) return;
-      const nextEnvs = environments.filter((e) => e.id !== envId);
-      const nextActiveId =
-        activeEnvironmentId === envId ? nextEnvs[0].id : activeEnvironmentId;
-      setEnvironments(nextEnvs);
-      setActiveEnvironmentId(nextActiveId);
-      setIsTrashView(false);
-      setActiveSectionId('giornata');
-      backend.patchUiSettings({ environments: nextEnvs, activeEnvironmentId: nextActiveId });
-      scheduleDriveSync();
-      showToast(`Ambiente «${target.name}» eliminato`);
+
+      const secInEnv = allSectionsRef.current.filter(
+        (s) => !s.isDefault && s.id !== 'giornata' && (s.environmentId || DEFAULT_ENVIRONMENT_ID) === envId
+      );
+      const secInEnvIds = new Set(secInEnv.map((s) => s.id));
+      const notesInEnv = allNotesRef.current.filter((n) => getNoteEnvironmentId(n) === envId);
+      const standaloneNotesInEnv = notesInEnv.filter((n) => !secInEnvIds.has(n.sectionId));
+
+      const performDelete = async () => {
+        const latestEnvs = environmentsRef.current;
+        if (latestEnvs.length <= 1) return;
+        const nextEnvs = latestEnvs.filter((e) => e.id !== envId);
+        const nextActiveId =
+          activeEnvironmentId === envId ? nextEnvs[0].id : activeEnvironmentId;
+
+        for (const n of notesInEnv) {
+          localDrafts.current.delete(n.id);
+          uncreatedNotes.current.delete(n.id);
+        }
+        if (notesInEnv.length > 0) {
+          const removedIds = new Set(notesInEnv.map((n) => n.id));
+          setLocalWrites((cur) => {
+            const next = { ...cur };
+            for (const id of removedIds) delete next[id];
+            return next;
+          });
+          setAllNotes((prev) => prev.filter((n) => !removedIds.has(n.id)));
+        }
+        if (secInEnvIds.size > 0) {
+          setAllSections((prev) => prev.filter((s) => !secInEnvIds.has(s.id)));
+        }
+
+        environmentsRef.current = nextEnvs;
+        setEnvironments(nextEnvs);
+        setActiveEnvironmentId(nextActiveId);
+        setIsTrashView(false);
+        setActiveSectionId('giornata');
+        backend.patchUiSettings({ environments: nextEnvs, activeEnvironmentId: nextActiveId });
+
+        for (const sec of secInEnv) {
+          await backend.permanentlyDeleteSection(sec.id);
+        }
+        for (const note of standaloneNotesInEnv) {
+          await backend.permanentlyDeleteNote(note.id);
+        }
+        scheduleDriveSync();
+        showToast(`Ambiente «${target.name}» eliminato`);
+      };
+
+      const activeSecCount = secInEnv.filter((s) => !s.deleted).length;
+      const activeNoteCount = notesInEnv.filter((n) => !n.deleted).length;
+      if (secInEnv.length > 0 || notesInEnv.length > 0) {
+        setConfirmDialog({
+          title: `Eliminare l'ambiente «${target.name}»?`,
+          message: `L'ambiente contiene ${activeSecCount} sezioni e ${activeNoteCount} note (oltre a eventuali elementi nel Cestino) che verranno eliminati definitivamente.`,
+          confirmLabel: 'Elimina ambiente',
+          danger: true,
+          onConfirm: () => {
+            void performDelete();
+          },
+        });
+      } else {
+        void performDelete();
+      }
     },
-    [environments, activeEnvironmentId, scheduleDriveSync, showToast]
+    [activeEnvironmentId, getNoteEnvironmentId, scheduleDriveSync, showToast]
   );
 
   // Load Google Calendar list when Google is connected (and whenever Settings modal opens)
@@ -1591,6 +1744,22 @@ export const App: React.FC = () => {
     giornataRange && selectedDateIso >= giornataRange.start && selectedDateIso <= giornataRange.end
       ? giornataRange
       : giornataCalendarRange(selectedDateIso);
+  const activeCalendarFetchKey = useMemo(() => {
+    const cals =
+      activeEnvironment.googleCalendars !== undefined
+        ? activeEnvironment.googleCalendars
+        : activeEnvironment.id === DEFAULT_ENVIRONMENT_ID
+          ? googleCalendars
+          : [];
+    const calIds = cals.map((c) => `${c.provider}:${c.id}`).sort().join(',');
+    const includeTeams = activeEnvironment.includeTeams !== false ? '1' : '0';
+    return `${activeEnvironment.id}|${includeTeams}|${calIds}`;
+  }, [
+    activeEnvironment.id,
+    activeEnvironment.googleCalendars,
+    activeEnvironment.includeTeams,
+    googleCalendars,
+  ]);
   useEffect(() => {
     if (cloudBootStage !== 'ready') return;
     let cancelled = false;
@@ -1616,10 +1785,8 @@ export const App: React.FC = () => {
     calendarEndIso,
     auth.google.connected,
     auth.microsoft.connected,
-    googleCalendars,
-    activeEnvironmentId,
     activeEnvironment.id,
-    environments,
+    activeCalendarFetchKey,
     calendarRefreshTick,
     reconcileCancelledCalendarEvents,
   ]);
@@ -1781,6 +1948,14 @@ export const App: React.FC = () => {
     [sections, activeSectionId]
   );
 
+  useEffect(() => {
+    setBulkSelection((current) => {
+      if (!current) return current;
+      const scope = current.kind === 'section' ? activeEnvironment.id : `${activeEnvironment.id}/${activeSection.id}`;
+      return !isTrashView && current.scope === scope ? current : null;
+    });
+  }, [activeEnvironment.id, activeSection.id, isTrashView]);
+
   // Dynamic M3 Expressive section tonal CSS variables
   const accentVars = useMemo(() => {
     const pal = SECTION_PALETTES[activeSection.color] || SECTION_PALETTES.slate;
@@ -1881,6 +2056,19 @@ export const App: React.FC = () => {
     availableGoogleCalendars,
   ]);
 
+  const selectableCalendarEvents = useMemo(() => {
+    const unannotated = new Map<string, CalendarEvent>();
+    if (!isGiornataActive) return unannotated;
+    const linkedEvents = new Set(notesInActiveSection.flatMap((note) =>
+      note.linkedEvent ? [`${note.dateIso}/${note.linkedEvent.id}`] : []));
+    for (const event of visibleEvents) {
+      if (!linkedEvents.has(`${event.dateIso}/${event.id}`)) {
+        unannotated.set(bulkCalendarEventKey(event.id), event);
+      }
+    }
+    return unannotated;
+  }, [isGiornataActive, notesInActiveSection, visibleEvents]);
+
   // Synchronously resolve the active note with ZERO render lag
   const activeNote = useMemo(() => {
     if (isGiornataActive) {
@@ -1911,11 +2099,10 @@ export const App: React.FC = () => {
 
   const setActiveSectionNoteSortMode = useCallback(
     (sectionId: string, mode: NoteSortMode) => {
-      setNoteSortModesBySection((prev) => {
-        const next = { ...prev, [sectionId]: mode };
-        backend.patchUiSettings({ noteSortModesBySection: next });
-        return next;
-      });
+      const next = { ...noteSortModesBySectionRef.current, [sectionId]: mode };
+      noteSortModesBySectionRef.current = next;
+      setNoteSortModesBySection(next);
+      backend.patchUiSettings({ noteSortModesBySection: next });
       scheduleDriveSync();
     },
     [scheduleDriveSync]
@@ -1931,18 +2118,50 @@ export const App: React.FC = () => {
       retry: () => { void persistNoteDraft(note, write).catch(() => {}); },
     };
     localDrafts.current.set(note.id, draft);
-    setLocalWrites((current) => ({ ...current, [note.id]: 'saving' }));
+    const prevTimer = localWriteTimersRef.current.get(note.id);
+    if (prevTimer !== undefined) {
+      window.clearTimeout(prevTimer);
+      localWriteTimersRef.current.delete(note.id);
+    }
+    // If recovering from an error, reflect saving immediately; otherwise delay indicator 180ms
+    // so fast local writes avoid triggering two extra full App re-renders per keystroke.
+    setLocalWrites((current) =>
+      current[note.id] === 'error' ? { ...current, [note.id]: 'saving' } : current
+    );
+    const savingTimer = window.setTimeout(() => {
+      localWriteTimersRef.current.delete(note.id);
+      if (localDrafts.current.get(note.id) === draft) {
+        setLocalWrites((current) =>
+          current[note.id] === 'saving' ? current : { ...current, [note.id]: 'saving' }
+        );
+      }
+    }, 180);
+    localWriteTimersRef.current.set(note.id, savingTimer);
     try {
       if (!await write()) throw new Error('La nota non è più disponibile nell’archivio locale.');
       if (localDrafts.current.get(note.id) === draft) {
+        window.clearTimeout(savingTimer);
+        if (localWriteTimersRef.current.get(note.id) === savingTimer) {
+          localWriteTimersRef.current.delete(note.id);
+        }
         localDrafts.current.delete(note.id);
-        setLocalWrites(({ [note.id]: _saved, ...current }) => current);
+        setLocalWrites((current) => {
+          if (!(note.id in current)) return current;
+          const { [note.id]: _saved, ...rest } = current;
+          return rest;
+        });
       }
       scheduleDriveSync(450);
     } catch (error) {
       if (localDrafts.current.get(note.id) === draft) {
+        window.clearTimeout(savingTimer);
+        if (localWriteTimersRef.current.get(note.id) === savingTimer) {
+          localWriteTimersRef.current.delete(note.id);
+        }
         draft.error = error instanceof Error ? error.message : String(error);
-        setLocalWrites((current) => ({ ...current, [note.id]: 'error' }));
+        setLocalWrites((current) =>
+          current[note.id] === 'error' ? current : { ...current, [note.id]: 'error' }
+        );
       }
       throw error;
     }
@@ -2249,7 +2468,7 @@ export const App: React.FC = () => {
       showToast(`Nota spostata come box data in «${label}»`);
       scheduleDriveSync();
     },
-    [scheduleDriveSync, showToast]
+    [activeEnvironment.id, getNoteEnvironmentId, scheduleDriveSync, showToast]
   );
 
   // Move a note into a brand-new empty note created on the spot inside a target section as a DateSectionBlock
@@ -2577,80 +2796,80 @@ export const App: React.FC = () => {
         patch: Partial<Pick<Note, 'title' | 'contentHtml' | 'syncGroupId' | 'linkedEvent'>>;
       }> = [];
 
-      setAllNotes((prev) =>
-        prev.map((n) => {
-          if (n.deleted) return n;
+      const nextAllNotes = allNotesRef.current.map((n) => {
+        if (n.deleted) return n;
 
-          const isStandaloneInvolved =
-            selectedStandaloneNoteIds.has(n.id) ||
-            Boolean(n.syncGroupId && absorbedGroupIds.has(n.syncGroupId));
+        const isStandaloneInvolved =
+          selectedStandaloneNoteIds.has(n.id) ||
+          Boolean(n.syncGroupId && absorbedGroupIds.has(n.syncGroupId));
 
-          if (isStandaloneInvolved) {
-            const nextLinkedEvent =
-              n.linkedEvent && (winnerTitle || winner.startTime)
-                ? {
-                    ...n.linkedEvent,
-                    title: winnerTitle || n.linkedEvent.title,
-                    startTime: winner.startTime || n.linkedEvent.startTime,
-                    endTime: winner.startTime ? (winner.endTime ?? '') : n.linkedEvent.endTime,
-                  }
-                : n.linkedEvent;
+        if (isStandaloneInvolved) {
+          const nextLinkedEvent =
+            n.linkedEvent && (winnerTitle || winner.startTime)
+              ? {
+                  ...n.linkedEvent,
+                  title: winnerTitle || n.linkedEvent.title,
+                  startTime: winner.startTime || n.linkedEvent.startTime,
+                  endTime: winner.startTime ? (winner.endTime ?? '') : n.linkedEvent.endTime,
+                }
+              : n.linkedEvent;
 
-            const patch: Partial<
-              Pick<Note, 'title' | 'contentHtml' | 'syncGroupId' | 'linkedEvent'>
-            > = {
+          const patch: Partial<
+            Pick<Note, 'title' | 'contentHtml' | 'syncGroupId' | 'linkedEvent'>
+          > = {
+            title: winnerTitle,
+            contentHtml: winnerHtml,
+            syncGroupId: targetGroupId,
+          };
+          if (nextLinkedEvent !== n.linkedEvent) {
+            patch.linkedEvent = nextLinkedEvent;
+          }
+          backendPatches.push({ id: n.id, patch });
+          return {
+            ...n,
+            ...patch,
+            updatedAt: nextUpdatedAt(n.updatedAt, now),
+          };
+        }
+
+        // Check embedded date blocks inside this note (both explicitly selected & existing synced siblings)
+        const explicitIndices = selectedBlocksByNoteId.get(n.id);
+        const allBlocks = extractAllDateBlocksWithIndex(n.contentHtml);
+        const matchingIndices = new Set<number>(explicitIndices ? Array.from(explicitIndices) : []);
+        for (const blk of allBlocks) {
+          if (blk.syncGroupId && absorbedGroupIds.has(blk.syncGroupId)) {
+            matchingIndices.add(blk.blockIndex);
+          }
+        }
+
+        if (matchingIndices.size > 0) {
+          let nextHtml = n.contentHtml || '';
+          for (const idx of matchingIndices) {
+            const updated = updateDateBlockAtIndexInHtml(nextHtml, idx, {
               title: winnerTitle,
-              contentHtml: winnerHtml,
+              innerHtml: winnerHtml,
               syncGroupId: targetGroupId,
-            };
-            if (nextLinkedEvent !== n.linkedEvent) {
-              patch.linkedEvent = nextLinkedEvent;
+              startTime: winner.startTime !== undefined ? winner.startTime : undefined,
+              endTime: winner.endTime !== undefined ? winner.endTime : undefined,
+            });
+            if (updated !== null) {
+              nextHtml = updated;
             }
-            backendPatches.push({ id: n.id, patch });
+          }
+          if (nextHtml !== n.contentHtml) {
+            backendPatches.push({ id: n.id, patch: { contentHtml: nextHtml } });
             return {
               ...n,
-              ...patch,
+              contentHtml: nextHtml,
               updatedAt: nextUpdatedAt(n.updatedAt, now),
             };
           }
+        }
 
-          // Check embedded date blocks inside this note (both explicitly selected & existing synced siblings)
-          const explicitIndices = selectedBlocksByNoteId.get(n.id);
-          const allBlocks = extractAllDateBlocksWithIndex(n.contentHtml);
-          const matchingIndices = new Set<number>(explicitIndices ? Array.from(explicitIndices) : []);
-          for (const blk of allBlocks) {
-            if (blk.syncGroupId && absorbedGroupIds.has(blk.syncGroupId)) {
-              matchingIndices.add(blk.blockIndex);
-            }
-          }
-
-          if (matchingIndices.size > 0) {
-            let nextHtml = n.contentHtml || '';
-            for (const idx of matchingIndices) {
-              const updated = updateDateBlockAtIndexInHtml(nextHtml, idx, {
-                title: winnerTitle,
-                innerHtml: winnerHtml,
-                syncGroupId: targetGroupId,
-                startTime: winner.startTime !== undefined ? winner.startTime : undefined,
-                endTime: winner.endTime !== undefined ? winner.endTime : undefined,
-              });
-              if (updated !== null) {
-                nextHtml = updated;
-              }
-            }
-            if (nextHtml !== n.contentHtml) {
-              backendPatches.push({ id: n.id, patch: { contentHtml: nextHtml } });
-              return {
-                ...n,
-                contentHtml: nextHtml,
-                updatedAt: nextUpdatedAt(n.updatedAt, now),
-              };
-            }
-          }
-
-          return n;
-        })
-      );
+        return n;
+      });
+      allNotesRef.current = nextAllNotes;
+      setAllNotes(nextAllNotes);
 
       for (const entry of backendPatches) {
         await backend.patchNote(entry.id, { ...entry.patch, updatedAt: now });
@@ -2694,6 +2913,11 @@ export const App: React.FC = () => {
 
   const handleJumpToNote = useCallback(
     (targetNote: Note, syncGroupId?: string | null) => {
+      const targetEnvId = getNoteEnvironmentId(targetNote);
+      if (targetEnvId !== activeEnvironment.id) {
+        userSwitchedEnvInSessionRef.current = true;
+        setActiveEnvironmentId(targetEnvId);
+      }
       setIsTrashView(false);
       setActiveSectionId(targetNote.sectionId);
       setSelectedDateIso(targetNote.dateIso);
@@ -2854,7 +3078,7 @@ export const App: React.FC = () => {
       }
     }
 
-    await backend.saveTransferredContent(updatedSection, updatedNotes);
+    await backend.saveTransferredContent(updatedSection ? [updatedSection] : [], updatedNotes);
     if (updatedSection) {
       const section = updatedSection;
       setAllSections((prev) => [...prev.filter((item) => item.id !== section.id), section]);
@@ -2889,6 +3113,179 @@ export const App: React.FC = () => {
       });
     }
   };
+
+  function getBulkDestinations(kind: BulkKind, action: BulkAction, sourceEnvironmentId: string, sourceSectionId: string) {
+    return environments.flatMap((env) => {
+      if (kind === 'section' && action === 'move' && env.id === sourceEnvironmentId) return [];
+      const targets = kind === 'note' ? allSections.filter((section) => (
+        !section.deleted &&
+        (isPinnedSection(section) || (section.environmentId || DEFAULT_ENVIRONMENT_ID) === env.id) &&
+        !(action === 'move' && env.id === sourceEnvironmentId && section.id === sourceSectionId)
+      )) : [];
+      if (kind === 'note' && targets.length === 0) return [];
+      return [{
+        environmentId: env.id,
+        label: env.name,
+        sections: targets.map((section) => ({ value: section.id, label: section.name })),
+      }];
+    });
+  }
+
+  function getBulkControls(kind: BulkKind, availableIds: string[]): BulkSelectionControls {
+    const scope = kind === 'section' ? activeEnvironment.id : `${activeEnvironment.id}/${activeSection.id}`;
+    const current = bulkSelection?.kind === kind && bulkSelection.scope === scope && !isTrashView
+      ? bulkSelection : null;
+    const available = current ? new Set(availableIds) : null;
+    const selected = current ? new Set([...current.ids].filter((id) => available?.has(id))) : null;
+    return {
+      selected,
+      toggleMode: () => setBulkSelection(current ? null : { kind, scope, ids: new Set<string>() }),
+      toggleItem: (id) => {
+        if (!available?.has(id)) return;
+        setBulkSelection((previous) => {
+          if (previous?.kind !== kind || previous.scope !== scope) return previous;
+          const ids = new Set(previous.ids);
+          if (ids.has(id)) ids.delete(id);
+          else ids.add(id);
+          return { ...previous, ids };
+        });
+      },
+      onAction: (action) => {
+        if (selected?.size) {
+          setBulkRequest({ kind, action, ids: [...selected], environmentId: activeEnvironment.id, sectionId: activeSection.id });
+        }
+      },
+      canMove: getBulkDestinations(kind, 'move', activeEnvironment.id, activeSection.id).length > 0,
+    };
+  }
+
+  async function applyBulkAction(request: NonNullable<typeof bulkRequest>, environmentId: string, sectionId?: string) {
+    const { kind, action, ids } = request;
+    const [storedSections, storedNotes] = await Promise.all([backend.listAllSections(), backend.listAllNotes()]);
+    const selectedIds = new Set(ids);
+    const now = nextUpdatedAt();
+    const activeGiornataNotes = kind === 'note' && request.sectionId === 'giornata'
+      ? storedNotes.filter((note) => !note.deleted && note.sectionId === request.sectionId &&
+          (note.environmentId || DEFAULT_ENVIRONMENT_ID) === request.environmentId)
+      : [];
+    const calendarBlocks: Note[] = [];
+    for (const id of ids) {
+      const event = selectableCalendarEvents.get(id);
+      if (!event || request.environmentId !== activeEnvironment.id ||
+          activeGiornataNotes.some((note) => note.dateIso === event.dateIso && note.linkedEvent?.id === event.id)) continue;
+      const title = activeEnvEventTitleOverrides[event.id]?.trim() || event.title;
+      calendarBlocks.push({
+        id: createId('note'),
+        sectionId: request.sectionId,
+        environmentId: request.environmentId,
+        dateIso: event.dateIso,
+        title,
+        contentHtml: '',
+        linkedEvent: { ...event, title },
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    const sourceSections = kind === 'section'
+      ? storedSections.filter((section) => selectedIds.has(section.id) && !section.deleted &&
+          !isPinnedSection(section) && (section.environmentId || DEFAULT_ENVIRONMENT_ID) === request.environmentId)
+      : [];
+    const sourceNotes = kind === 'section'
+      ? storedNotes.filter((note) => selectedIds.has(note.sectionId) && (action === 'move' || !note.deleted))
+      : storedNotes.filter((note) => selectedIds.has(note.id) && !note.deleted && note.sectionId === request.sectionId &&
+          (note.sectionId !== 'giornata' || (note.environmentId || DEFAULT_ENVIRONMENT_ID) === request.environmentId));
+
+    if ((kind === 'section' ? sourceSections.length : sourceNotes.length + calendarBlocks.length) !== ids.length) {
+      throw new Error('La selezione è cambiata. Chiudi la finestra e seleziona di nuovo gli elementi.');
+    }
+    if (sourceNotes.some((note) => localDrafts.current.has(note.id))) {
+      throw new Error('Attendi il salvataggio delle note o risolvi eventuali errori prima di riprovare.');
+    }
+
+    const destination = storedSections.find((section) => section.id === sectionId && !section.deleted);
+    if (action !== 'trash' && (!backend.getUiSettings().environments.some((env) => env.id === environmentId) ||
+      (kind === 'section' && action === 'move' && environmentId === request.environmentId) ||
+      (kind === 'note' && (!destination || (!isPinnedSection(destination) &&
+        (destination.environmentId || DEFAULT_ENVIRONMENT_ID) !== environmentId) ||
+        (action === 'move' && environmentId === request.environmentId && sectionId === request.sectionId))))) {
+      throw new Error('La destinazione non è più disponibile.');
+    }
+
+    const isCopy = action === 'copy';
+    const trash = <T extends Section | Note>(item: T): T => ({
+      ...item, deleted: true, deletedAt: now, updatedAt: nextUpdatedAt(item.updatedAt, now),
+    });
+    let lastOrder = storedSections.reduce((max, section) =>
+      (section.environmentId || DEFAULT_ENVIRONMENT_ID) === environmentId ? Math.max(max, section.sortOrder) : max, 0);
+    const updatedSections = sourceSections.map((section) => action === 'trash' ? trash(section) : {
+      ...section,
+      id: isCopy ? createId('sec') : section.id,
+      name: isCopy && environmentId === request.environmentId ? `${section.name} (copia)` : section.name,
+      environmentId,
+      sortOrder: ++lastOrder,
+      createdAt: isCopy ? now : section.createdAt,
+      updatedAt: nextUpdatedAt(section.updatedAt, now),
+    });
+    const targetSectionIds = new Map(sourceSections.map((section, index) => [section.id, updatedSections[index].id]));
+    const groupIds = new Map<string, string>();
+    const copyLink = (id: string) => {
+      if (kind === 'note') return null;
+      const group = groupIds.get(id) ?? createId('syncgrp');
+      groupIds.set(id, group);
+      return group;
+    };
+    const updatedNotes = [...sourceNotes, ...calendarBlocks].map((note) => {
+      if (action === 'trash') return trash(note);
+      const linkedEvent = kind === 'note' && destination && isPinnedSection(destination) &&
+        note.linkedEvent && (isCopy || environmentId !== request.environmentId)
+        ? { ...note.linkedEvent, id: createId('local'), calendarId: undefined }
+        : note.linkedEvent;
+      return {
+        ...note,
+        id: isCopy ? createId('note') : note.id,
+        sectionId: targetSectionIds.get(note.sectionId) ?? destination?.id ?? note.sectionId,
+        environmentId,
+        linkedEvent,
+        pinned: kind === 'section' ? note.pinned : false,
+        sortOrder: kind === 'section' ? note.sortOrder : undefined,
+        defaultFontSize: note.defaultFontSize ?? defaultNoteFontSize,
+        defaultFontFamily: note.defaultFontFamily ?? defaultNoteFontFamily,
+        defaultLineHeight: note.defaultLineHeight ?? defaultNoteLineHeight,
+        syncGroupId: isCopy && note.syncGroupId ? copyLink(note.syncGroupId) : note.syncGroupId,
+        contentHtml: isCopy ? remapDateBlockLinks(note.contentHtml, copyLink) : note.contentHtml,
+        calendarCancelledAt: isCopy ? null : note.calendarCancelledAt,
+        createdAt: isCopy ? now : note.createdAt,
+        updatedAt: nextUpdatedAt(note.updatedAt, now),
+      };
+    });
+
+    await backend.saveTransferredContent(updatedSections, updatedNotes, {
+      sections: [...sourceSections, ...(destination && action !== 'trash' ? [destination] : [])]
+        .map((section) => [section.id, section.updatedAt]),
+      notes: sourceNotes.map((note) => [note.id, note.updatedAt]),
+    });
+
+    if (kind === 'note' && request.sectionId === 'giornata' && !isCopy) {
+      const remainingEvents = new Set(activeGiornataNotes.filter((note) => !selectedIds.has(note.id))
+        .map((note) => note.linkedEvent?.id));
+      const eventsToHide = [...sourceNotes, ...calendarBlocks].flatMap((note) =>
+        note.linkedEvent && !note.linkedEvent.id.startsWith('local_') && !remainingEvents.has(note.linkedEvent.id)
+          ? [note.linkedEvent.id] : []);
+      if (eventsToHide.length) {
+        updateEnvHiddenEventIds(request.environmentId, (current) => [...new Set([...current, ...eventsToHide])]);
+      }
+    }
+    const [nextSections, nextNotes] = await Promise.all([backend.listAllSections(), backend.listAllNotes()]);
+    setAllSections(nextSections);
+    setAllNotes(sortNotesDeterministic(withLocalDrafts(nextNotes)));
+    if (!isCopy) {
+      if (kind === 'section') setActiveSectionId((id) => selectedIds.has(id) ? 'giornata' : id);
+      setActiveNoteId((id) => id && sourceNotes.some((note) => note.id === id) ? null : id);
+    }
+    setBulkSelection(null);
+    scheduleDriveSync();
+    showToast(action === 'trash' ? 'Selezione spostata nel Cestino' : isCopy ? 'Copia completata' : 'Spostamento completato');
+  }
 
   // Keep embedded DateSectionBlocks in sync with live sections & notes list
   useEffect(() => {
@@ -3216,7 +3613,10 @@ export const App: React.FC = () => {
           deleted: false,
           deletedAt: null,
         };
-        setAllNotes((prev) => sortNotesDeterministic([newNote, ...prev]));
+        const nextNotes = sortNotesDeterministic([newNote, ...allNotesRef.current]);
+        allNotesRef.current = nextNotes;
+        setAllNotes(nextNotes);
+        uncreatedNotes.current.add(newNote.id);
         setIsTrashView(false);
         setActiveSectionId(targetSec.id);
         setSelectedDateIso(newNote.dateIso);
@@ -3224,7 +3624,14 @@ export const App: React.FC = () => {
         setFocusTitleNoteId(newNote.id);
         setMobileNavOpen(false);
         setMobileEditorOpen(true);
-        await backend.upsertNote(newNote);
+        if (uncreatedNotes.current.has(newNote.id)) {
+          const latest = allNotesRef.current.find((n) => n.id === newNote.id) ?? newNote;
+          await persistNoteDraft(latest, async () => {
+            const saved = await backend.upsertNote(latest);
+            uncreatedNotes.current.delete(newNote.id);
+            return saved;
+          });
+        }
         scheduleDriveSync();
         showToast(`Nuova nota creata in «${targetSec.name}» con box data sincronizzato`);
       }
@@ -3312,6 +3719,7 @@ export const App: React.FC = () => {
     defaultNoteFontFamily,
     defaultNoteLineHeight,
     handleJumpToNote,
+    persistNoteDraft,
     scheduleDriveSync,
     showToast,
   ]);
@@ -3323,6 +3731,9 @@ export const App: React.FC = () => {
           discardDraft?.();
           return;
         }
+        localDrafts.current.delete(note.id);
+        uncreatedNotes.current.delete(note.id);
+        setLocalWrites(({ [note.id]: _removed, ...cur }) => cur);
         const now = nextUpdatedAt(note.updatedAt);
         setAllNotes((prev) =>
           prev.map((n) =>
@@ -3398,6 +3809,9 @@ export const App: React.FC = () => {
       const target = allNotesRef.current.find((n) => n.id === noteId && !n.deleted);
       if (!target || target.syncGroupId || target.linkedEvent ||
         target.title.trim() || !isNoteContentEmpty(target.contentHtml)) return;
+      localDrafts.current.delete(noteId);
+      uncreatedNotes.current.delete(noteId);
+      setLocalWrites(({ [noteId]: _removed, ...cur }) => cur);
       allNotesRef.current = allNotesRef.current.filter((note) => note.id !== noteId);
       setAllNotes((prev) => prev.filter((n) => n.id !== noteId));
       setActiveNoteId((cur) => (cur === noteId ? null : cur));
@@ -3435,11 +3849,14 @@ export const App: React.FC = () => {
   const handleChangeSectionColor = useCallback(
     async (sectionId: string, color: SectionColorKey) => {
       const target = allSectionsRef.current.find((s) => s.id === sectionId && !s.deleted);
-      if (!target || target.color === color) return;
+      if (!target) return;
       if (isPinnedSection(target)) {
+        const currentColor = activeEnvironmentRef.current.preferences?.giornataColor ?? target.color;
+        if (currentColor === color) return;
         updateEnvironmentPreferences({ giornataColor: color });
         return;
       }
+      if (target.color === color) return;
       const updated: Section = {
         ...target,
         color,
@@ -3671,6 +4088,21 @@ export const App: React.FC = () => {
         message: `La sezione «${section.name}» e le sue note verranno rimosse in modo permanente e non saranno più recuperabili.`,
         confirmLabel: 'Elimina definitivamente',
         onConfirm: async () => {
+          const secNoteIds = allNotesRef.current
+            .filter((n) => n.sectionId === section.id)
+            .map((n) => n.id);
+          for (const id of secNoteIds) {
+            localDrafts.current.delete(id);
+            uncreatedNotes.current.delete(id);
+          }
+          if (secNoteIds.length > 0) {
+            const removedSet = new Set(secNoteIds);
+            setLocalWrites((cur) => {
+              const next = { ...cur };
+              for (const id of removedSet) delete next[id];
+              return next;
+            });
+          }
           await backend.permanentlyDeleteSection(section.id);
           setAllSections((prev) => prev.filter((s) => s.id !== section.id));
           setAllNotes((prev) => prev.filter((n) => n.sectionId !== section.id));
@@ -3688,6 +4120,9 @@ export const App: React.FC = () => {
         message: `La nota «${note.title.trim() || 'Nota senza titolo'}» verrà rimossa in modo permanente e non saranno più recuperabili.`,
         confirmLabel: 'Elimina definitivamente',
         onConfirm: async () => {
+          localDrafts.current.delete(note.id);
+          uncreatedNotes.current.delete(note.id);
+          setLocalWrites(({ [note.id]: _removed, ...cur }) => cur);
           await backend.permanentlyDeleteNote(note.id);
           setAllNotes((prev) => prev.filter((n) => n.id !== note.id));
           scheduleDriveSync();
@@ -3705,6 +4140,21 @@ export const App: React.FC = () => {
       message: `Tutte le sezioni e le note presenti nel Cestino dell'ambiente «${targetEnvName}» verranno eliminate definitivamente e non saranno più recuperabili. Gli altri ambienti non verranno toccati.`,
       confirmLabel: 'Svuota cestino',
       onConfirm: async () => {
+        const purgedNoteIds = allNotesRef.current
+          .filter((n) => n.deleted && getNoteEnvironmentId(n) === targetEnvId)
+          .map((n) => n.id);
+        for (const id of purgedNoteIds) {
+          localDrafts.current.delete(id);
+          uncreatedNotes.current.delete(id);
+        }
+        if (purgedNoteIds.length > 0) {
+          const purgedSet = new Set(purgedNoteIds);
+          setLocalWrites((cur) => {
+            const next = { ...cur };
+            for (const id of purgedSet) delete next[id];
+            return next;
+          });
+        }
         await backend.emptyTrash(targetEnvId);
         setAllSections((prev) =>
           prev.filter(
@@ -3793,18 +4243,18 @@ export const App: React.FC = () => {
   const handleUpdateEventTitleOverrides = useCallback(
     (next: Record<string, string>) => {
       const targetEnvId = activeEnvironment.id;
-      setEnvironments((prevEnvs) => {
-        const nextEnvs = prevEnvs.map((env) =>
-          env.id === targetEnvId ? { ...env, eventTitleOverrides: next } : env
-        );
-        if (targetEnvId === DEFAULT_ENVIRONMENT_ID) {
-          setEventTitleOverrides(next);
-          backend.patchUiSettings({ eventTitleOverrides: next, environments: nextEnvs });
-        } else {
-          backend.patchUiSettings({ environments: nextEnvs });
-        }
-        return nextEnvs;
-      });
+      const nextEnvs = environmentsRef.current.map((env) =>
+        env.id === targetEnvId ? { ...env, eventTitleOverrides: next } : env
+      );
+      environmentsRef.current = nextEnvs;
+      setEnvironments(nextEnvs);
+      if (targetEnvId === DEFAULT_ENVIRONMENT_ID) {
+        eventTitleOverridesRef.current = next;
+        setEventTitleOverrides(next);
+        backend.patchUiSettings({ eventTitleOverrides: next, environments: nextEnvs });
+      } else {
+        backend.patchUiSettings({ environments: nextEnvs });
+      }
       scheduleDriveSync();
     },
     [activeEnvironment.id, scheduleDriveSync]
@@ -3813,18 +4263,17 @@ export const App: React.FC = () => {
   const handleUpdateEventTimeOverrides = useCallback(
     (next: Record<string, EventTimeOverride>) => {
       const targetEnvId = activeEnvironment.id;
-      setEnvironments((prevEnvs) => {
-        const nextEnvs = prevEnvs.map((env) =>
-          env.id === targetEnvId ? { ...env, eventTimeOverrides: next } : env
-        );
-        if (targetEnvId === DEFAULT_ENVIRONMENT_ID) {
-          setEventTimeOverrides(next);
-          backend.patchUiSettings({ eventTimeOverrides: next, environments: nextEnvs });
-        } else {
-          backend.patchUiSettings({ environments: nextEnvs });
-        }
-        return nextEnvs;
-      });
+      const nextEnvs = environmentsRef.current.map((env) =>
+        env.id === targetEnvId ? { ...env, eventTimeOverrides: next } : env
+      );
+      environmentsRef.current = nextEnvs;
+      setEnvironments(nextEnvs);
+      if (targetEnvId === DEFAULT_ENVIRONMENT_ID) {
+        setEventTimeOverrides(next);
+        backend.patchUiSettings({ eventTimeOverrides: next, environments: nextEnvs });
+      } else {
+        backend.patchUiSettings({ environments: nextEnvs });
+      }
       scheduleDriveSync();
     },
     [activeEnvironment.id, scheduleDriveSync]
@@ -3865,6 +4314,9 @@ export const App: React.FC = () => {
     }
     if (provider === 'google') {
       // Wipe cached Google Drive notes/sections locally so private cloud notes never remain when signed out
+      localDrafts.current.clear();
+      uncreatedNotes.current.clear();
+      setLocalWrites({});
       setAllSections([]);
       setAllNotes([]);
       setEvents([]);
@@ -3897,6 +4349,11 @@ export const App: React.FC = () => {
   const pendingDriveMessage = !online
     ? 'Modifiche in attesa di connessione.'
     : 'Modifiche in attesa di conferma da Google Drive.';
+  const sectionBulk = getBulkControls('section', sections.filter((section) => !isPinnedSection(section)).map((section) => section.id));
+  const noteBulk = getBulkControls('note', [
+    ...notesInActiveSection.map((note) => note.id),
+    ...selectableCalendarEvents.keys(),
+  ]);
   const failedDraft = [...localDrafts.current.values()].find((draft) => draft.error);
   const getNoteSaveLabel = (noteId: string) => localWrites[noteId] === 'error'
     ? 'Salvataggio locale fallito'
@@ -4067,24 +4524,26 @@ export const App: React.FC = () => {
       )}
 
       {historyTarget && (
-        <NoteHistoryDialog
-          initialNoteId={historyTarget.noteId}
-          onClose={() => setHistoryTarget(null)}
-          onRestore={async (note) => {
-            const now = nextUpdatedAt();
-            const target = allSectionsRef.current.find((entry) => entry.id === note.sectionId && !entry.deleted);
-            const saved = await backend.upsertNote({
-              ...note, id: createId('note'), title: `${note.title} (versione recuperata)`,
-              contentHtml: remapDateBlockLinks(note.contentHtml, () => null),
-              sectionId: target?.id ?? 'giornata', deleted: false, deletedAt: null, linkedEvent: null,
-              calendarCancelledAt: null, syncGroupId: null, createdAt: now, updatedAt: now,
-            });
-            setAllNotes((current) => sortNotesDeterministic([saved, ...current]));
-            scheduleDriveSync();
-            setHistoryTarget(null);
-            showToast('Versione recuperata come nuova nota');
-          }}
-        />
+        <Suspense fallback={null}>
+          <NoteHistoryDialog
+            initialNoteId={historyTarget.noteId}
+            onClose={() => setHistoryTarget(null)}
+            onRestore={async (note) => {
+              const now = nextUpdatedAt();
+              const target = allSectionsRef.current.find((entry) => entry.id === note.sectionId && !entry.deleted);
+              const saved = await backend.upsertNote({
+                ...note, id: createId('note'), title: `${note.title} (versione recuperata)`,
+                contentHtml: remapDateBlockLinks(note.contentHtml, () => null),
+                sectionId: target?.id ?? 'giornata', deleted: false, deletedAt: null, linkedEvent: null,
+                calendarCancelledAt: null, syncGroupId: null, createdAt: now, updatedAt: now,
+              });
+              setAllNotes((current) => sortNotesDeterministic([saved, ...current]));
+              scheduleDriveSync();
+              setHistoryTarget(null);
+              showToast('Versione recuperata come nuova nota');
+            }}
+          />
+        </Suspense>
       )}
 
       {auth.google.connected && driveSyncIssue && (
@@ -4113,6 +4572,7 @@ export const App: React.FC = () => {
       )}
 
       <div
+        ref={workspaceRef}
         className={`workspace ${
           !isTrashView && !isGiornataActive
             ? mobileEditorOpen && activeNote
@@ -4128,6 +4588,7 @@ export const App: React.FC = () => {
         }
       >
         <Sidebar
+          bulk={sectionBulk}
           environments={environments}
           activeEnvironmentId={activeEnvironment.id}
           onSwitchEnvironment={handleSwitchEnvironment}
@@ -4173,23 +4634,27 @@ export const App: React.FC = () => {
             setSettingsInitialTab(tab);
             setShowSettings(true);
           }}
+          collapsed={sidebarCollapsed}
+          onToggleCollapse={toggleSidebarCollapsed}
           mobileOpen={mobileNavOpen}
           onCloseMobile={() => setMobileNavOpen(false)}
         />
 
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Ridimensiona pannello sezioni"
-          title="Trascina per ridimensionare le sezioni (doppio clic per ripristinare)"
-          className={`pane-resizer ${resizingPane === 'sidebar' ? 'dragging' : ''}`}
-          onPointerDown={(e) => startPaneResize('sidebar', e)}
-          onDoubleClick={() => {
-            setSidebarWidth(196);
-            backend.patchUiSettings({ sidebarWidth: 196 });
-            scheduleDriveSync();
-          }}
-        />
+        {!sidebarCollapsed && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Ridimensiona pannello sezioni"
+            title="Trascina per ridimensionare le sezioni (doppio clic per ripristinare)"
+            className={`pane-resizer ${resizingPane === 'sidebar' ? 'dragging' : ''}`}
+            onPointerDown={(e) => startPaneResize('sidebar', e)}
+            onDoubleClick={() => {
+              setSidebarWidth(196);
+              backend.patchUiSettings({ sidebarWidth: 196 });
+              scheduleDriveSync();
+            }}
+          />
+        )}
 
         {isTrashView ? (
           <TrashView
@@ -4205,6 +4670,9 @@ export const App: React.FC = () => {
           />
         ) : isGiornataActive ? (
           <GiornataFeedView
+            bulk={noteBulk}
+            key={activeEnvironment.id}
+            environmentId={activeEnvironment.id}
             dateVisibility={giornataDateVisibility}
             section={activeSection}
             sections={sections}
@@ -4251,6 +4719,7 @@ export const App: React.FC = () => {
         ) : (
           <>
             <CalendarColumn
+              bulk={noteBulk}
               activeSection={activeSection}
               notesInSection={notesInActiveSection}
               activeNoteId={resolvedActiveNoteId}
@@ -4265,21 +4734,25 @@ export const App: React.FC = () => {
               onCreateFreeNote={() => { void handleCreateNote().catch(() => {}); }}
               onRequestDeleteNote={handleRequestDeleteNote}
               onTogglePinNote={handleTogglePinNote}
+              collapsed={notesColCollapsed}
+              onToggleCollapse={toggleNotesColCollapsed}
             />
 
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="Ridimensiona pannello note"
-              title="Trascina per ridimensionare l'elenco note (doppio clic per ripristinare)"
-              className={`pane-resizer ${resizingPane === 'notes' ? 'dragging' : ''}`}
-              onPointerDown={(e) => startPaneResize('notes', e)}
-              onDoubleClick={() => {
-                setNotesColWidth(266);
-                backend.patchUiSettings({ notesColWidth: 266 });
-                scheduleDriveSync();
-              }}
-            />
+            {!notesColCollapsed && (
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Ridimensiona pannello note"
+                title="Trascina per ridimensionare l'elenco note (doppio clic per ripristinare)"
+                className={`pane-resizer ${resizingPane === 'notes' ? 'dragging' : ''}`}
+                onPointerDown={(e) => startPaneResize('notes', e)}
+                onDoubleClick={() => {
+                  setNotesColWidth(266);
+                  backend.patchUiSettings({ notesColWidth: 266 });
+                  scheduleDriveSync();
+                }}
+              />
+            )}
 
             <NoteEditor
               note={activeNote}
@@ -4323,13 +4796,15 @@ export const App: React.FC = () => {
       )}
 
       {linkSyncSource && (
-        <LinkSyncModal
-          source={linkSyncSource}
-          allNotes={notes}
-          sections={sections}
-          onClose={() => setLinkSyncSource(null)}
-          onConfirmLink={handleConfirmLinkSync}
-        />
+        <Suspense fallback={null}>
+          <LinkSyncModal
+            source={linkSyncSource}
+            allNotes={notes}
+            sections={sections}
+            onClose={() => setLinkSyncSource(null)}
+            onConfirmLink={handleConfirmLinkSync}
+          />
+        </Suspense>
       )}
 
       {showSearch && (
@@ -4456,23 +4931,32 @@ export const App: React.FC = () => {
         />
       )}
 
+      {bulkRequest && (
+        <BulkActionDialog kind={bulkRequest.kind} action={bulkRequest.action} count={bulkRequest.ids.length}
+          destinations={getBulkDestinations(bulkRequest.kind, bulkRequest.action, bulkRequest.environmentId, bulkRequest.sectionId)}
+          onClose={() => setBulkRequest(null)}
+          onConfirm={(environmentId, sectionId) => applyBulkAction(bulkRequest, environmentId, sectionId)} />
+      )}
+
       {transferSource && (
-        <EnvironmentTransferModal
-          source={transferSource}
-          title={transferSource.kind === 'section'
-            ? allSections.find((section) => section.id === transferSource.id)?.name || 'Sezione'
-            : transferSource.kind === 'block'
-              ? extractAllDateBlocksWithIndex(allNotes.find((note) => note.id === transferSource.id)?.contentHtml)
-                [transferSource.blockIndex]?.title || 'Box data'
-              : allNotes.find((note) => note.id === transferSource.id)?.title || transferSource.draft?.title || 'Nota'}
-          environments={environments.filter((env) => env.id !== activeEnvironment.id)}
-          sections={allSections.filter((section) => !section.deleted).map((section) => ({
-            ...section, environmentId: section.environmentId || DEFAULT_ENVIRONMENT_ID,
-          }))}
-          notes={notes}
-          onClose={() => setTransferSource(null)}
-          onTransfer={(mode, target) => handleEnvironmentTransfer(transferSource, mode, target)}
-        />
+        <Suspense fallback={null}>
+          <EnvironmentTransferModal
+            source={transferSource}
+            title={transferSource.kind === 'section'
+              ? allSections.find((section) => section.id === transferSource.id)?.name || 'Sezione'
+              : transferSource.kind === 'block'
+                ? extractAllDateBlocksWithIndex(allNotes.find((note) => note.id === transferSource.id)?.contentHtml)
+                  [transferSource.blockIndex]?.title || 'Box data'
+                : allNotes.find((note) => note.id === transferSource.id)?.title || transferSource.draft?.title || 'Nota'}
+            environments={environments.filter((env) => env.id !== activeEnvironment.id)}
+            sections={allSections.filter((section) => !section.deleted).map((section) => ({
+              ...section, environmentId: section.environmentId || DEFAULT_ENVIRONMENT_ID,
+            }))}
+            notes={notes}
+            onClose={() => setTransferSource(null)}
+            onTransfer={(mode, target) => handleEnvironmentTransfer(transferSource, mode, target)}
+          />
+        </Suspense>
       )}
 
       {confirmDialog && (

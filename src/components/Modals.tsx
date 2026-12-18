@@ -1,5 +1,5 @@
 import { M3Select } from './M3Select';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   addMonths,
   eachDayOfInterval,
@@ -7,6 +7,7 @@ import {
   endOfWeek,
   format,
   isSameMonth,
+  isValid,
   parseISO,
   startOfMonth,
   startOfWeek,
@@ -89,6 +90,18 @@ import type {
 /* ==================== COMMAND PALETTE & ADVANCED SEARCH (Ctrl+K) ==================== */
 const SEARCH_WEEKDAYS_IT = ['L', 'M', 'M', 'G', 'V', 'S', 'D'];
 
+function safeParseIso(iso: string | null | undefined): Date | null {
+  if (!iso) return null;
+  const parsed = parseISO(iso);
+  return isValid(parsed) ? parsed : null;
+}
+
+function safeFormatIso(iso: string | null | undefined, pattern: string): string {
+  const parsed = safeParseIso(iso);
+  if (!parsed) return iso || '';
+  return format(parsed, pattern, { locale: it });
+}
+
 type OpenSearchFilterMenu =
   | 'env'
   | 'section'
@@ -138,25 +151,40 @@ interface SearchResultItem {
   hasNotes?: boolean;
 }
 
-function hasRealNoteContent(html: string | undefined | null): boolean {
+const DATA_URI_ATTR_RE = /\b(?:src|href)\s*=\s*(?:"data:[^"]*"|'data:[^']*')/gi;
+
+function extractSearchPlainText(html: string | undefined | null): string {
+  if (!html) return '';
+  const withoutDataUris = html.includes('data:') ? html.replace(DATA_URI_ATTR_RE, '') : html;
+  return withoutDataUris
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function hasRealNoteContent(html: string | undefined | null, precomputedPlainText?: string): boolean {
   if (!html) return false;
   if (/<img\b/i.test(html) || /<table\b/i.test(html) || /data-note-textbox/i.test(html)) {
     return true;
   }
-  const plain = html
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/gi, '')
-    .replace(/\u200B/g, '')
-    .trim();
+  const plain =
+    precomputedPlainText !== undefined
+      ? precomputedPlainText.replace(/\u200B/g, '').trim()
+      : extractSearchPlainText(html).replace(/\u200B/g, '').trim();
   return plain.length > 0;
 }
 
 function extractEmbeddedDateIsos(html: string): string[] {
-  if (!html || !html.includes('data-date-iso')) return [];
-  const matches = html.matchAll(/data-date-iso="(\d{4}-\d{2}-\d{2})"/g);
+  if (!html || !html.includes('data-date')) return [];
+  const matches = html.matchAll(/data-date(?:-iso)?="(\d{4}-\d{2}-\d{2})"/g);
+  const seen = new Set<string>();
   const out: string[] = [];
   for (const m of matches) {
-    if (m[1]) out.push(m[1]);
+    if (m[1] && !seen.has(m[1])) {
+      seen.add(m[1]);
+      out.push(m[1]);
+    }
   }
   return out;
 }
@@ -196,9 +224,13 @@ function matchesCalendarFilter(ev: CalendarEvent | null | undefined, filter: str
   return true;
 }
 
-function buildTextSnippet(plainText: string, queryLower: string): string | undefined {
+function buildTextSnippet(
+  plainText: string,
+  plainTextLower: string,
+  queryLower: string
+): string | undefined {
   if (!queryLower || !plainText) return undefined;
-  const idx = plainText.toLowerCase().indexOf(queryLower);
+  const idx = plainTextLower.indexOf(queryLower);
   if (idx === -1) return undefined;
   const start = Math.max(0, idx - 42);
   const end = Math.min(plainText.length, idx + queryLower.length + 72);
@@ -222,6 +254,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onJumpToEvent,
 }) => {
   const [query, setQuery] = useState('');
+  const deferredQuery = useDeferredValue(query);
   const [showFilters, setShowFilters] = useState(false);
   const [openMenu, setOpenMenu] = useState<OpenSearchFilterMenu>(null);
   const filtersPanelRef = useRef<HTMLDivElement | null>(null);
@@ -241,30 +274,48 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const [peopleMatchMode, setPeopleMatchMode] = useState<'all' | 'any'>('all');
 
   const todayIso = useMemo(() => format(new Date(), 'yyyy-MM-dd'), []);
+  const datePresetRanges = useMemo(() => {
+    const now = new Date();
+    const to = format(now, 'yyyy-MM-dd');
+    return {
+      today: { from: to, to },
+      '7d': { from: format(subDays(now, 6), 'yyyy-MM-dd'), to },
+      month: { from: format(startOfMonth(now), 'yyyy-MM-dd'), to },
+      '30d': { from: format(subDays(now, 29), 'yyyy-MM-dd'), to },
+    };
+  }, []);
 
-  // Close open M3 dropdown / mini calendar on outside click or Escape
+  // Close open M3 dropdown / mini calendar on outside click or Escape, or modal on Escape
   useEffect(() => {
-    if (!openMenu) return;
     const onOutside = (e: MouseEvent | TouchEvent) => {
+      if (!openMenu) return;
       if (filtersPanelRef.current && !filtersPanelRef.current.contains(e.target as Node)) {
         setOpenMenu(null);
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (openMenu) {
+        e.preventDefault();
         e.stopPropagation();
         setOpenMenu(null);
+      } else {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
       }
     };
-    document.addEventListener('mousedown', onOutside);
-    document.addEventListener('touchstart', onOutside);
+    if (openMenu) {
+      document.addEventListener('mousedown', onOutside);
+      document.addEventListener('touchstart', onOutside);
+    }
     document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('mousedown', onOutside);
       document.removeEventListener('touchstart', onOutside);
       document.removeEventListener('keydown', onKey);
     };
-  }, [openMenu]);
+  }, [openMenu, onClose]);
 
   const envMap = useMemo(() => {
     const m = new Map<string, WorkspaceEnvironment>();
@@ -337,8 +388,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         if (sectionFilter !== '__all__' && n.sectionId !== sectionFilter) return false;
         return true;
       })
-      .sort((a, b) => b.dateIso.localeCompare(a.dateIso) || a.title.localeCompare(b.title, 'it'))
-      .slice(0, 120);
+      .sort((a, b) => b.dateIso.localeCompare(a.dateIso) || a.title.localeCompare(b.title, 'it'));
   }, [notes, envFilter, sectionFilter, sectionMap, defaultEnvironmentId]);
 
   useEffect(() => {
@@ -484,8 +534,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
   // Custom M3 Mini-Calendar days grid
   const calMonthDays = useMemo(() => {
-    const start = startOfWeek(startOfMonth(calMonthDate), { weekStartsOn: 1 });
-    const end = endOfWeek(endOfMonth(calMonthDate), { weekStartsOn: 1 });
+    const safeMonth = isValid(calMonthDate) ? calMonthDate : new Date();
+    const start = startOfWeek(startOfMonth(safeMonth), { weekStartsOn: 1 });
+    const end = endOfWeek(endOfMonth(safeMonth), { weekStartsOn: 1 });
     return eachDayOfInterval({ start, end });
   }, [calMonthDate]);
 
@@ -495,7 +546,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       return;
     }
     const seedIso = which === 'dateFrom' ? dateFrom || dateTo : dateTo || dateFrom;
-    setCalMonthDate(seedIso ? parseISO(seedIso) : new Date());
+    setCalMonthDate(safeParseIso(seedIso) ?? new Date());
     setOpenMenu(which);
   };
 
@@ -545,12 +596,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   };
 
   const applyDatePreset = (preset: 'today' | '7d' | 'month' | '30d') => {
-    const now = new Date();
-    const to = format(now, 'yyyy-MM-dd');
-    let from = to;
-    if (preset === '7d') from = format(subDays(now, 6), 'yyyy-MM-dd');
-    else if (preset === 'month') from = format(startOfMonth(now), 'yyyy-MM-dd');
-    else if (preset === '30d') from = format(subDays(now, 29), 'yyyy-MM-dd');
+    const { from, to } = datePresetRanges[preset];
 
     if (dateFrom === from && dateTo === to) {
       setDateFrom('');
@@ -561,60 +607,47 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     }
   };
 
-  const results = useMemo<SearchResultItem[]>(() => {
-    const q = query.trim().toLowerCase();
-    const activePeopleTokens = [
-      ...selectedPeople.map((p) => p.trim().toLowerCase()).filter(Boolean),
-      ...(personInput.trim() ? [personInput.trim().toLowerCase()] : []),
-    ];
-    const items: SearchResultItem[] = [];
-    const linkedEventIdsInNotes = new Set<string>();
-
-    const matchesSelectedCalendars = (ev: CalendarEvent | null | undefined): boolean => {
-      if (selectedCalendars.length === 0) return true;
-      if (!ev) return false;
-      return selectedCalendars.some((f) => matchesCalendarFilter(ev, f));
-    };
-
-    const matchesDateRange = (primaryIso: string, extraIsos: string[] = []): boolean => {
-      if (!dateFrom && !dateTo) return true;
-      const allDates = [primaryIso, ...extraIsos];
-      return allDates.some((d) => {
-        if (!d) return false;
-        if (dateFrom && d < dateFrom) return false;
-        if (dateTo && d > dateTo) return false;
-        return true;
-      });
-    };
-
-    const matchPeopleList = (people: string[]): { ok: boolean; matched: string[] } => {
-      if (activePeopleTokens.length === 0) {
-        const qMatched = q ? people.filter((p) => p.toLowerCase().includes(q)) : [];
-        return { ok: true, matched: qMatched };
+  // Pre-index notes once per data change so typing in Ctrl+K does zero HTML regex stripping per keystroke
+  const noteSearchIndex = useMemo(() => {
+    const hiddenByEnv = new Map<string, Set<string>>();
+    for (const env of environments) {
+      if (env.hiddenEventIds && env.hiddenEventIds.length > 0) {
+        hiddenByEnv.set(env.id, new Set(env.hiddenEventIds));
       }
-      const lowerPeople = people.map((p) => p.toLowerCase());
-      const tokenMatches = activePeopleTokens.map((tok) =>
-        lowerPeople.some((lp) => lp.includes(tok))
-      );
-      const ok =
-        peopleMatchMode === 'all' ? tokenMatches.every(Boolean) : tokenMatches.some(Boolean);
-      if (!ok) return { ok: false, matched: [] };
-      const matched = people.filter((p) => {
-        const lp = p.toLowerCase();
-        return activePeopleTokens.some((tok) => lp.includes(tok));
-      });
-      return { ok: true, matched };
-    };
+    }
 
-    // 1. Search Notes
+    const linkedEventIdsInActiveEnv = new Set<string>();
+    const entries: Array<{
+      note: Note;
+      envId: string;
+      envName: string;
+      secName: string;
+      secNameLower: string;
+      secColor: SectionColorKey;
+      mergedEv: CalendarEvent | null;
+      mergedEvTitleLower: string;
+      embeddedDates: string[];
+      people: string[];
+      peopleLower: string[];
+      plainText: string;
+      plainTextLower: string;
+      displayTitle: string;
+      displayTitleLower: string;
+      resolvedBadge?: ReturnType<typeof resolveCalendarBadge>;
+      hasNotes: boolean;
+    }> = [];
+
     for (const n of notes) {
       if (n.deleted) continue;
-      if (n.linkedEvent?.id) linkedEventIdsInNotes.add(n.linkedEvent.id);
 
-      const nEnvId = getNoteEnvironmentId(n);
-      if (envFilter !== '__all__' && nEnvId !== envFilter) continue;
-      if (sectionFilter !== '__all__' && n.sectionId !== sectionFilter) continue;
-      if (noteFilter !== '__all__' && n.id !== noteFilter) continue;
+      const nEnvId =
+        n.sectionId === 'giornata'
+          ? n.environmentId || defaultEnvironmentId
+          : sectionMap.get(n.sectionId)?.environmentId || n.environmentId || defaultEnvironmentId;
+
+      if (n.linkedEvent?.id && nEnvId === activeEnvironmentId) {
+        linkedEventIdsInActiveEnv.add(n.linkedEvent.id);
+      }
 
       const liveEv = n.linkedEvent ? liveEventById.get(n.linkedEvent.id) : undefined;
       const mergedEv: CalendarEvent | null = n.linkedEvent
@@ -641,7 +674,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
       const envObjForNote = envMap.get(nEnvId);
       if (mergedEv && n.sectionId === 'giornata') {
-        if (envObjForNote?.hiddenEventIds?.includes(mergedEv.id)) continue;
+        if (hiddenByEnv.get(nEnvId)?.has(mergedEv.id)) continue;
         if (
           !isCalendarEventEnabledInEnvironment(
             mergedEv,
@@ -655,67 +688,158 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         }
       }
 
-      if (!matchesSelectedCalendars(mergedEv)) continue;
-
-      const embeddedDates = extractEmbeddedDateIsos(n.contentHtml);
-      if (!matchesDateRange(n.dateIso, embeddedDates)) continue;
-
-      const people = getEventAllPeople(mergedEv);
-      const peopleCheck = matchPeopleList(people);
-      if (!peopleCheck.ok) continue;
-
       const sec = sectionMap.get(n.sectionId);
       const secName = sec?.name || 'Giornata';
-      const plainText = n.contentHtml
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/&nbsp;/gi, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
+      const embeddedDates = extractEmbeddedDateIsos(n.contentHtml);
+      const people = getEventAllPeople(mergedEv);
+      const plainText = extractSearchPlainText(n.contentHtml);
       const displayTitle =
         (mergedEv?.id && eventTitleOverrides[mergedEv.id]?.trim()) ||
         n.title.trim() ||
         mergedEv?.title?.trim() ||
         'Nota senza titolo';
-
-      if (q) {
-        const hit =
-          displayTitle.toLowerCase().includes(q) ||
-          plainText.toLowerCase().includes(q) ||
-          n.dateIso.includes(q) ||
-          embeddedDates.some((d) => d.includes(q)) ||
-          secName.toLowerCase().includes(q) ||
-          (mergedEv?.title.toLowerCase().includes(q) ?? false) ||
-          people.some((p) => p.toLowerCase().includes(q));
-        if (!hit) continue;
-      }
-
-      const envObj = envObjForNote;
       const resolvedBadge = mergedEv
         ? resolveCalendarBadge(mergedEv, availableGoogleCalendars)
         : undefined;
+
+      entries.push({
+        note: n,
+        envId: nEnvId,
+        envName: envObjForNote?.name || 'Lavoro',
+        secName,
+        secNameLower: secName.toLowerCase(),
+        secColor: sec?.color || 'sage',
+        mergedEv,
+        mergedEvTitleLower: mergedEv?.title ? mergedEv.title.toLowerCase() : '',
+        embeddedDates,
+        people,
+        peopleLower: people.map((p) => p.toLowerCase()),
+        plainText,
+        plainTextLower: plainText.toLowerCase(),
+        displayTitle,
+        displayTitleLower: displayTitle.toLowerCase(),
+        resolvedBadge,
+        hasNotes: hasRealNoteContent(n.contentHtml, plainText),
+      });
+    }
+
+    return { entries, linkedEventIdsInActiveEnv, hiddenByEnv };
+  }, [
+    notes,
+    environments,
+    sectionMap,
+    envMap,
+    liveEventById,
+    activeEnvironmentId,
+    defaultEnvironmentId,
+    globalGoogleCalendars,
+    availableGoogleCalendars,
+    eventTitleOverrides,
+  ]);
+
+  const results = useMemo<SearchResultItem[]>(() => {
+    const q = deferredQuery.trim().toLowerCase();
+    const activePeopleTokens = [
+      ...selectedPeople.map((p) => p.trim().toLowerCase()).filter(Boolean),
+      ...(personInput.trim() ? [personInput.trim().toLowerCase()] : []),
+    ];
+    const items: SearchResultItem[] = [];
+
+    const matchesSelectedCalendars = (ev: CalendarEvent | null | undefined): boolean => {
+      if (selectedCalendars.length === 0) return true;
+      if (!ev) return false;
+      return selectedCalendars.some((f) => matchesCalendarFilter(ev, f));
+    };
+
+    const matchesDateRange = (primaryIso: string, extraIsos: string[] = []): boolean => {
+      if (!dateFrom && !dateTo) return true;
+      const inRange = (d: string) => {
+        if (!d) return false;
+        if (dateFrom && d < dateFrom) return false;
+        if (dateTo && d > dateTo) return false;
+        return true;
+      };
+      if (inRange(primaryIso)) return true;
+      for (let i = 0; i < extraIsos.length; i++) {
+        if (inRange(extraIsos[i])) return true;
+      }
+      return false;
+    };
+
+    const matchPeopleList = (
+      people: string[],
+      lowerPeople: string[]
+    ): { ok: boolean; matched: string[] } => {
+      if (activePeopleTokens.length === 0) {
+        if (!q || people.length === 0) return { ok: true, matched: [] };
+        const qMatched: string[] = [];
+        for (let i = 0; i < people.length; i++) {
+          if (lowerPeople[i].includes(q)) qMatched.push(people[i]);
+        }
+        return { ok: true, matched: qMatched };
+      }
+      const tokenMatches = activePeopleTokens.map((tok) =>
+        lowerPeople.some((lp) => lp.includes(tok))
+      );
+      const ok =
+        peopleMatchMode === 'all' ? tokenMatches.every(Boolean) : tokenMatches.some(Boolean);
+      if (!ok) return { ok: false, matched: [] };
+      const matched: string[] = [];
+      for (let i = 0; i < people.length; i++) {
+        const lp = lowerPeople[i];
+        if (activePeopleTokens.some((tok) => lp.includes(tok))) {
+          matched.push(people[i]);
+        }
+      }
+      return { ok: true, matched };
+    };
+
+    // 1. Search Pre-Indexed Notes
+    for (const entry of noteSearchIndex.entries) {
+      const n = entry.note;
+      if (envFilter !== '__all__' && entry.envId !== envFilter) continue;
+      if (sectionFilter !== '__all__' && n.sectionId !== sectionFilter) continue;
+      if (noteFilter !== '__all__' && n.id !== noteFilter) continue;
+      if (!matchesSelectedCalendars(entry.mergedEv)) continue;
+      if (!matchesDateRange(n.dateIso, entry.embeddedDates)) continue;
+
+      const peopleCheck = matchPeopleList(entry.people, entry.peopleLower);
+      if (!peopleCheck.ok) continue;
+
+      if (q) {
+        const hit =
+          entry.displayTitleLower.includes(q) ||
+          entry.plainTextLower.includes(q) ||
+          n.dateIso.includes(q) ||
+          entry.embeddedDates.some((d) => d.includes(q)) ||
+          entry.secNameLower.includes(q) ||
+          entry.mergedEvTitleLower.includes(q) ||
+          entry.peopleLower.some((p) => p.includes(q));
+        if (!hit) continue;
+      }
 
       items.push({
         key: `note_${n.id}`,
         kind: 'note',
         note: n,
-        event: mergedEv || undefined,
-        title: displayTitle,
+        event: entry.mergedEv || undefined,
+        title: entry.displayTitle,
         dateIso: n.dateIso,
         sectionId: n.sectionId,
-        sectionName: secName,
-        sectionColor: sec?.color || 'sage',
-        envId: nEnvId,
-        envName: envObj?.name || 'Lavoro',
-        provider: mergedEv?.provider,
-        calendarLabel: resolvedBadge?.label,
-        calendarColor: resolvedBadge?.dotColor,
-        calendarStyle: resolvedBadge?.style,
-        people,
+        sectionName: entry.secName,
+        sectionColor: entry.secColor,
+        envId: entry.envId,
+        envName: entry.envName,
+        provider: entry.mergedEv?.provider,
+        calendarLabel: entry.resolvedBadge?.label,
+        calendarColor: entry.resolvedBadge?.dotColor,
+        calendarStyle: entry.resolvedBadge?.style,
+        people: entry.people,
         matchedPeople: peopleCheck.matched,
-        snippet: q ? buildTextSnippet(plainText, q) : undefined,
+        snippet: q ? buildTextSnippet(entry.plainText, entry.plainTextLower, q) : undefined,
         pinned: Boolean(n.pinned),
-        isCalendarEvent: Boolean(mergedEv),
-        hasNotes: hasRealNoteContent(n.contentHtml),
+        isCalendarEvent: Boolean(entry.mergedEv),
+        hasNotes: entry.hasNotes,
       });
     }
 
@@ -728,13 +852,27 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     if (includeLiveEvents) {
       const giornataSec = sectionMap.get('giornata');
       const activeEnvObj = envMap.get(activeEnvironmentId);
+      const hiddenActive = noteSearchIndex.hiddenByEnv.get(activeEnvironmentId);
       for (const ev of events) {
-        if (linkedEventIdsInNotes.has(ev.id)) continue;
+        if (noteSearchIndex.linkedEventIdsInActiveEnv.has(ev.id)) continue;
+        if (hiddenActive?.has(ev.id)) continue;
+        if (
+          !isCalendarEventEnabledInEnvironment(
+            ev,
+            activeEnvObj,
+            defaultEnvironmentId,
+            globalGoogleCalendars,
+            availableGoogleCalendars
+          )
+        ) {
+          continue;
+        }
         if (!matchesSelectedCalendars(ev)) continue;
         if (!matchesDateRange(ev.dateIso)) continue;
 
         const people = getEventAllPeople(ev);
-        const peopleCheck = matchPeopleList(people);
+        const peopleLower = people.map((p) => p.toLowerCase());
+        const peopleCheck = matchPeopleList(people, peopleLower);
         if (!peopleCheck.ok) continue;
 
         const displayTitle = eventTitleOverrides[ev.id]?.trim() || ev.title || '(Senza titolo)';
@@ -745,7 +883,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             displayTitle.toLowerCase().includes(q) ||
             ev.dateIso.includes(q) ||
             resolvedBadge.label.toLowerCase().includes(q) ||
-            people.some((p) => p.toLowerCase().includes(q));
+            peopleLower.some((p) => p.includes(q));
           if (!hit) continue;
         }
 
@@ -776,9 +914,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       .sort((a, b) => b.dateIso.localeCompare(a.dateIso) || a.title.localeCompare(b.title, 'it'))
       .slice(0, 60);
   }, [
-    notes,
+    noteSearchIndex,
     events,
-    query,
+    deferredQuery,
     selectedPeople,
     personInput,
     peopleMatchMode,
@@ -792,7 +930,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     defaultEnvironmentId,
     sectionMap,
     envMap,
-    liveEventById,
     globalGoogleCalendars,
     availableGoogleCalendars,
     eventTitleOverrides,
@@ -936,6 +1073,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         className={`modal-card cmd-modal-card cmd-advanced-modal ${
           showFilters ? 'filters-open' : ''
         }`}
+        role="dialog"
+        aria-modal="true"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Search Input Row */}
@@ -1060,10 +1199,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 <Calendar size={11} />
                 <span>
                   {dateFrom && dateTo
-                    ? `${format(parseISO(dateFrom), 'd MMM', { locale: it })} – ${format(parseISO(dateTo), 'd MMM yy', { locale: it })}`
+                    ? `${safeFormatIso(dateFrom, 'd MMM')} – ${safeFormatIso(dateTo, 'd MMM yy')}`
                     : dateFrom
-                      ? `Dal ${format(parseISO(dateFrom), 'd MMM yy', { locale: it })}`
-                      : `Fino al ${format(parseISO(dateTo), 'd MMM yy', { locale: it })}`}
+                      ? `Dal ${safeFormatIso(dateFrom, 'd MMM yy')}`
+                      : `Fino al ${safeFormatIso(dateTo, 'd MMM yy')}`}
                 </span>
                 <X size={11} />
               </button>
@@ -1448,28 +1587,48 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                   <div className="cmd-date-presets">
                     <button
                       type="button"
-                      className={`cmd-preset-btn ${dateFrom === todayIso && dateTo === todayIso ? 'active' : ''}`}
+                      className={`cmd-preset-btn ${
+                        dateFrom === datePresetRanges.today.from &&
+                        dateTo === datePresetRanges.today.to
+                          ? 'active'
+                          : ''
+                      }`}
                       onClick={() => applyDatePreset('today')}
                     >
                       Oggi
                     </button>
                     <button
                       type="button"
-                      className="cmd-preset-btn"
+                      className={`cmd-preset-btn ${
+                        dateFrom === datePresetRanges['7d'].from &&
+                        dateTo === datePresetRanges['7d'].to
+                          ? 'active'
+                          : ''
+                      }`}
                       onClick={() => applyDatePreset('7d')}
                     >
                       7g
                     </button>
                     <button
                       type="button"
-                      className="cmd-preset-btn"
+                      className={`cmd-preset-btn ${
+                        dateFrom === datePresetRanges.month.from &&
+                        dateTo === datePresetRanges.month.to
+                          ? 'active'
+                          : ''
+                      }`}
                       onClick={() => applyDatePreset('month')}
                     >
                       Mese
                     </button>
                     <button
                       type="button"
-                      className="cmd-preset-btn"
+                      className={`cmd-preset-btn ${
+                        dateFrom === datePresetRanges['30d'].from &&
+                        dateTo === datePresetRanges['30d'].to
+                          ? 'active'
+                          : ''
+                      }`}
                       onClick={() => applyDatePreset('30d')}
                     >
                       30g
@@ -1492,9 +1651,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                             color: dateFrom ? 'var(--text-primary)' : 'var(--text-muted)',
                           }}
                         >
-                          {dateFrom
-                            ? format(parseISO(dateFrom), 'd MMM yyyy', { locale: it })
-                            : 'Dal...'}
+                          {dateFrom ? safeFormatIso(dateFrom, 'd MMM yyyy') : 'Dal...'}
                         </span>
                       </span>
                       <ChevronDown
@@ -1520,9 +1677,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                             color: dateTo ? 'var(--text-primary)' : 'var(--text-muted)',
                           }}
                         >
-                          {dateTo
-                            ? format(parseISO(dateTo), 'd MMM yyyy', { locale: it })
-                            : 'Al...'}
+                          {dateTo ? safeFormatIso(dateTo, 'd MMM yyyy') : 'Al...'}
                         </span>
                       </span>
                       <ChevronDown
@@ -1679,7 +1834,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                       <span>{item.sectionName}</span>
                       <span>·</span>
                       <span style={{ textTransform: 'capitalize' }}>
-                        {format(parseISO(item.dateIso), 'd MMM yyyy', { locale: it })}
+                        {safeFormatIso(item.dateIso, 'd MMM yyyy')}
                       </span>
                       {item.isCalendarEvent && (
                         <>
@@ -1741,6 +1896,18 @@ export const NewSectionModal: React.FC<NewSectionModalProps> = ({ onClose, onCre
   const [name, setName] = useState('');
   const [color, setColor] = useState<SectionColorKey>('blue');
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
@@ -1750,7 +1917,13 @@ export const NewSectionModal: React.FC<NewSectionModalProps> = ({ onClose, onCre
 
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <form className="modal-card" onClick={(e) => e.stopPropagation()} onSubmit={handleSubmit}>
+      <form
+        className="modal-card"
+        role="dialog"
+        aria-modal="true"
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={handleSubmit}
+      >
         <div className="modal-header">
           <h2 className="modal-title">Nuova sezione personalizzata</h2>
           <button type="button" className="icon-btn-sm" onClick={onClose}>
@@ -1916,6 +2089,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [oauthWorkerUrl, setOauthWorkerUrl] = useState(oauthConfig.oauthWorkerUrl || '');
   const [saved, setSaved] = useState(false);
 
+  const mountedRef = useRef(true);
+  const savedTimerRef = useRef<number | null>(null);
+  const updateCheckIdRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      updateCheckIdRef.current += 1;
+      if (savedTimerRef.current !== null) {
+        window.clearTimeout(savedTimerRef.current);
+        savedTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
+
+  useEffect(() => {
+    setGoogleClientId(oauthConfig.googleClientId);
+    setMicrosoftClientId(oauthConfig.microsoftClientId);
+    setOauthWorkerUrl(oauthConfig.oauthWorkerUrl || '');
+  }, [oauthConfig.googleClientId, oauthConfig.microsoftClientId, oauthConfig.oauthWorkerUrl]);
+
   const isDesktopApp = isTauriRuntime();
   const runtimeChannel = useMemo(() => getAppRuntimeChannel(), []);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
@@ -1924,49 +2123,56 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const checkDesktopUpdates = async () => {
     if (!isDesktopApp) return;
+    const reqId = ++updateCheckIdRef.current;
     setCheckingUpdates(true);
     setUpdateError(null);
     try {
       const info = await fetchLatestDesktopRelease();
+      if (!mountedRef.current || reqId !== updateCheckIdRef.current) return;
       setLatestRelease(info);
     } catch (err) {
+      if (!mountedRef.current || reqId !== updateCheckIdRef.current) return;
       setUpdateError(
         err instanceof Error ? err.message : 'Impossibile controllare gli aggiornamenti.'
       );
     } finally {
-      setCheckingUpdates(false);
+      if (mountedRef.current && reqId === updateCheckIdRef.current) {
+        setCheckingUpdates(false);
+      }
     }
   };
 
   useEffect(() => {
     if (!isDesktopApp) return;
-    let cancelled = false;
+    const reqId = ++updateCheckIdRef.current;
     setCheckingUpdates(true);
     fetchLatestDesktopRelease()
       .then((info) => {
-        if (!cancelled) {
+        if (mountedRef.current && reqId === updateCheckIdRef.current) {
           setLatestRelease(info);
           setUpdateError(null);
         }
       })
       .catch((err) => {
-        if (!cancelled) {
+        if (mountedRef.current && reqId === updateCheckIdRef.current) {
           setUpdateError(
             err instanceof Error ? err.message : 'Impossibile controllare gli aggiornamenti.'
           );
         }
       })
       .finally(() => {
-        if (!cancelled) setCheckingUpdates(false);
+        if (mountedRef.current && reqId === updateCheckIdRef.current) {
+          setCheckingUpdates(false);
+        }
       });
     return () => {
-      cancelled = true;
+      updateCheckIdRef.current += 1;
     };
   }, [isDesktopApp]);
 
   useEffect(() => {
-    if (!openPrefMenu) return;
-    const onOutside = (e: MouseEvent) => {
+    const onOutside = (e: MouseEvent | TouchEvent) => {
+      if (!openPrefMenu) return;
       const target = e.target;
       if (
         target instanceof Element &&
@@ -1977,18 +2183,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setOpenPrefMenu(null);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (openPrefMenu) {
+        e.preventDefault();
         e.stopPropagation();
         setOpenPrefMenu(null);
+      } else {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
       }
     };
-    document.addEventListener('mousedown', onOutside);
+    if (openPrefMenu) {
+      document.addEventListener('mousedown', onOutside);
+      document.addEventListener('touchstart', onOutside);
+    }
     document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('mousedown', onOutside);
+      document.removeEventListener('touchstart', onOutside);
       document.removeEventListener('keydown', onKey);
     };
-  }, [openPrefMenu]);
+  }, [openPrefMenu, onClose]);
 
   const persistConfig = async () => {
     await onSaveOAuthConfig({
@@ -1997,8 +2213,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       microsoftClientId: microsoftClientId.trim(),
       oauthWorkerUrl: oauthWorkerUrl.trim().replace(/\/+$/, ''),
     });
+    if (!mountedRef.current) return;
     setSaved(true);
-    setTimeout(() => setSaved(false), 1800);
+    if (savedTimerRef.current !== null) {
+      window.clearTimeout(savedTimerRef.current);
+    }
+    savedTimerRef.current = window.setTimeout(() => {
+      savedTimerRef.current = null;
+      if (mountedRef.current) setSaved(false);
+    }, 1800);
   };
 
   const hasNonDefaultPrefs =
@@ -2043,6 +2266,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     <div className="modal-overlay" onClick={onClose}>
       <div
         className="modal-card settings-modal-card"
+        role="dialog"
+        aria-modal="true"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Sticky M3 Expressive Top Shell */}
@@ -2968,16 +3193,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   ) : (
                     <div className="gcal-selector-list">
                       {availableGoogleCalendars.map((cal) => {
-                        const sel = selectedGoogleCalendars.find((c) => c.id === cal.id);
-                        const isEnabled = Boolean(sel);
+                        const matchesCal = (c: SelectedGoogleCalendar) =>
+                          c.id === cal.id || (Boolean(cal.primary) && c.id === 'primary');
+                        const isEnabled = selectedGoogleCalendars.some(matchesCal);
                         const toggleCal = () => {
                           if (isEnabled) {
                             onChangeGoogleCalendars(
-                              selectedGoogleCalendars.filter((c) => c.id !== cal.id)
+                              selectedGoogleCalendars.filter((c) => !matchesCal(c))
                             );
                           } else {
                             onChangeGoogleCalendars([
-                              ...selectedGoogleCalendars,
+                              ...selectedGoogleCalendars.filter((c) => !matchesCal(c)),
                               { id: cal.id, provider: 'google' },
                             ]);
                           }
@@ -3156,12 +3382,30 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   onConfirm,
   onSecondary,
 }) => {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        onCancel();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onCancel]);
+
   return (
     <div className="modal-overlay" onClick={onCancel}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 460 }}>
+      <div
+        className="modal-card"
+        role="dialog"
+        aria-modal="true"
+        onClick={(e) => e.stopPropagation()}
+        style={{ maxWidth: 460 }}
+      >
         <div className="modal-header">
           <h2 className="modal-title">{title}</h2>
-          <button type="button" className="icon-btn-sm" onClick={onCancel}>
+          <button type="button" className="icon-btn-sm" aria-label="Chiudi" onClick={onCancel}>
             <X size={16} />
           </button>
         </div>
@@ -3185,8 +3429,8 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
               type="button"
               className="pill-btn tonal"
               onClick={() => {
-                onSecondary();
                 onCancel();
+                onSecondary();
               }}
             >
               {secondaryLabel}

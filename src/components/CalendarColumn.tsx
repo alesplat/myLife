@@ -1,3 +1,4 @@
+import { BulkItemCheckbox, BulkSelectionBar, BulkSelectionToggle, type BulkSelectionControls } from './BulkSelection';
 import React, { useEffect, useRef, useState } from 'react';
 import { format, parseISO } from 'date-fns';
 import { it } from 'date-fns/locale';
@@ -8,6 +9,7 @@ import {
   Check,
   Clock,
   GripVertical,
+  Menu,
   Pin,
   PinOff,
   Plus,
@@ -20,6 +22,7 @@ import type { GoogleCalendarInfo, Note, NoteSortMode, Section } from '../types';
 export const NOTE_DRAG_MIME = 'application/x-giorno-note-id';
 
 interface CalendarColumnProps {
+  bulk: BulkSelectionControls;
   activeSection: Section;
   notesInSection: Note[];
   activeNoteId: string | null;
@@ -31,9 +34,12 @@ interface CalendarColumnProps {
   onCreateFreeNote: () => void;
   onRequestDeleteNote: (note: Note) => void;
   onTogglePinNote: (noteId: string) => void;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
 }
 
 export const CalendarColumn: React.FC<CalendarColumnProps> = ({
+  bulk,
   activeSection,
   notesInSection,
   activeNoteId,
@@ -45,6 +51,8 @@ export const CalendarColumn: React.FC<CalendarColumnProps> = ({
   onCreateFreeNote,
   onRequestDeleteNote,
   onTogglePinNote,
+  collapsed = false,
+  onToggleCollapse,
 }) => {
   const [showSortMenu, setShowSortMenu] = useState(false);
   const [draggedId, setDraggedId] = useState<string | null>(null);
@@ -63,39 +71,89 @@ export const CalendarColumn: React.FC<CalendarColumnProps> = ({
 
   useEffect(() => {
     if (!showSortMenu) return;
-    const handleClickOutside = (e: MouseEvent) => {
+    const handleClickOutside = (e: MouseEvent | TouchEvent) => {
       if (sortMenuRef.current && !sortMenuRef.current.contains(e.target as Node)) {
         setShowSortMenu(false);
       }
     };
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShowSortMenu(false);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setShowSortMenu(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
-    document.addEventListener('keydown', handleKey);
+    document.addEventListener('touchstart', handleClickOutside);
+    document.addEventListener('keydown', handleKey, true);
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
-      document.removeEventListener('keydown', handleKey);
+      document.removeEventListener('touchstart', handleClickOutside);
+      document.removeEventListener('keydown', handleKey, true);
     };
   }, [showSortMenu]);
 
+  const formatNoteDateIso = (iso: string): string => {
+    if (!iso) return '';
+    try {
+      const parsed = parseISO(iso);
+      if (!Number.isNaN(parsed.getTime())) {
+        return format(parsed, 'd MMM yyyy', { locale: it });
+      }
+    } catch {
+      // ignore
+    }
+    return iso;
+  };
+
   return (
-    <section className="calendar-col">
-      <div className="day-pane">
-        {/* Header with section name & Sort button (identical to Sidebar Sections sort) */}
-        <div className="sidebar-header-row notes-col-header" ref={sortMenuRef}>
-          <div className="sidebar-label" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            Note · {activeSection.name}
-          </div>
-          <button
-            type="button"
-            className={`icon-btn-sm sidebar-sort-btn ${showSortMenu || sortMode !== 'manual' ? 'active' : ''}`}
-            title="Ordina note"
-            aria-label="Ordina note"
-            onClick={() => setShowSortMenu((v) => !v)}
-          >
-            <ArrowUpDown size={13} />
-          </button>
+    <>
+      {collapsed && onToggleCollapse && (
+        <button
+          type="button"
+          className="collapsed-pane-rail collapsed-notes-rail"
+          onClick={onToggleCollapse}
+          title={`Mostra colonna «Note · ${activeSection.name}»`}
+          aria-label={`Mostra colonna Note ${activeSection.name}`}
+          aria-expanded={false}
+        >
+          <span className="collapsed-pane-icon" aria-hidden="true">
+            <Menu size={16} />
+          </span>
+          <span className="collapsed-pane-label">Note</span>
+        </button>
+      )}
+      <section className={`calendar-col ${collapsed ? 'desktop-collapsed' : ''}`}>
+        <div className="day-pane">
+          {/* Header with section name, Sort button, and Collapse button */}
+          <div className="sidebar-header-row notes-col-header" ref={sortMenuRef}>
+            <div className="sidebar-label" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              Note · {activeSection.name}
+            </div>
+            <div className="pane-header-actions">
+              <BulkSelectionToggle kind="note" controls={bulk} />
+              <button
+                type="button"
+                className={`icon-btn-sm sidebar-sort-btn ${showSortMenu || sortMode !== 'manual' ? 'active' : ''}`}
+                title="Ordina note"
+                aria-label="Ordina note"
+                onClick={() => setShowSortMenu((v) => !v)}
+              >
+                <ArrowUpDown size={13} />
+              </button>
+              {onToggleCollapse && (
+                <button
+                  type="button"
+                  className="icon-btn-sm pane-collapse-btn notes-collapse-btn"
+                  title="Chiudi colonna note"
+                  aria-label="Chiudi colonna note"
+                  aria-expanded={!collapsed}
+                  onClick={onToggleCollapse}
+                >
+                  <Menu size={14} />
+                </button>
+              )}
+            </div>
 
           {showSortMenu && (
             <div className="sort-popover" role="menu" aria-label="Opzioni ordinamento note">
@@ -168,6 +226,8 @@ export const CalendarColumn: React.FC<CalendarColumnProps> = ({
           )}
         </div>
 
+        <BulkSelectionBar controls={bulk} />
+
         {/* Full scrollable list of all notes in this custom section */}
         <div className="day-items-scroll">
           {notesInSection.length === 0 ? (
@@ -208,7 +268,7 @@ export const CalendarColumn: React.FC<CalendarColumnProps> = ({
                 <div
                   role="button"
                   tabIndex={0}
-                  draggable
+                  draggable={!bulk.selected}
                   onDragStart={(e) => {
                     setDraggedId(note.id);
                     e.dataTransfer.effectAllowed = 'copyMove';
@@ -228,7 +288,8 @@ export const CalendarColumn: React.FC<CalendarColumnProps> = ({
                         : { id: note.id, position }
                     );
                   }}
-                  onDragLeave={() => {
+                  onDragLeave={(e) => {
+                    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
                     setDropTarget((prev) => (prev?.id === note.id ? null : prev));
                   }}
                   onDrop={(e) => {
@@ -244,23 +305,30 @@ export const CalendarColumn: React.FC<CalendarColumnProps> = ({
                     setDraggedId(null);
                     setDropTarget(null);
                   }}
-                  onClick={() => onSelectNote(note.id)}
+                  onClick={() => bulk.selected ? bulk.toggleItem(note.id) : onSelectNote(note.id)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') onSelectNote(note.id);
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      if (bulk.selected) bulk.toggleItem(note.id);
+                      else onSelectNote(note.id);
+                    }
                   }}
-                  title="Trascina per riordinare, oppure su una sezione a sinistra per spostare (Alt/Ctrl per copiare)"
-                  className={`day-card note-sortable-card ${isPinned ? 'pinned' : ''} ${isSelected ? 'selected' : ''} ${
+                  title={bulk.selected ? undefined : 'Trascina per riordinare, oppure su una sezione a sinistra per spostare (Alt/Ctrl per copiare)'}
+                  className={`day-card note-sortable-card ${bulk.selected?.has(note.id) ? 'bulk-item-selected' : ''} ${isPinned ? 'pinned' : ''} ${isSelected ? 'selected' : ''} ${
                     isDragging ? 'dragging' : ''
                   } ${isDropBefore ? 'drop-before' : ''} ${isDropAfter ? 'drop-after' : ''}`}
                 >
                   <div className="day-card-top">
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                      <GripVertical size={12} className="note-drag-handle" aria-hidden="true" />
+                      {bulk.selected
+                        ? <BulkItemCheckbox id={note.id} label={note.title.trim() || 'Nota senza titolo'} controls={bulk} />
+                        : <GripVertical size={12} className="note-drag-handle" aria-hidden="true" />}
                       <span className="day-card-title">
                         {note.title.trim() || 'Nota senza titolo'}
                       </span>
                     </div>
-                    <div className="note-card-actions">
+                    {!bulk.selected && <div className="note-card-actions">
                     <button
                       type="button"
                       className={`note-card-pin-btn ${isPinned ? 'active' : ''}`}
@@ -286,11 +354,11 @@ export const CalendarColumn: React.FC<CalendarColumnProps> = ({
                     >
                       <Trash2 size={12} />
                     </button>
-                    </div>
+                    </div>}
                   </div>
                   <div className="day-card-meta" style={{ paddingLeft: 18 }}>
                     <span className="day-card-time" style={{ textTransform: 'capitalize' }}>
-                      {format(parseISO(note.dateIso), 'd MMM yyyy', { locale: it })}
+                      {formatNoteDateIso(note.dateIso)}
                     </span>
                     {note.linkedEvent && (() => {
                       const badge = resolveCalendarBadge(note.linkedEvent, availableGoogleCalendars);
@@ -323,7 +391,8 @@ export const CalendarColumn: React.FC<CalendarColumnProps> = ({
           <Plus size={15} />
           <span>Nuova nota</span>
         </button>
-      </div>
-    </section>
+        </div>
+      </section>
+    </>
   );
 };

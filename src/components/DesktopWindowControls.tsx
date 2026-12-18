@@ -13,14 +13,29 @@ export function DesktopWindowControls() {
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
+    let seq = 0;
+    let rafId: number | null = null;
 
     const refresh = async () => {
+      const mySeq = ++seq;
       const current = await appWindow.isMaximized();
-      if (!disposed) setMaximized(current);
+      if (!disposed && mySeq === seq) {
+        setMaximized(current);
+      }
+    };
+
+    const scheduleRefresh = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        if (!disposed) {
+          void refresh().catch(reportWindowError);
+        }
+      });
     };
 
     appWindow.onResized(() => {
-      void refresh().catch(reportWindowError);
+      scheduleRefresh();
     }).then((stop) => {
       if (disposed) stop();
       else unlisten = stop;
@@ -29,6 +44,11 @@ export function DesktopWindowControls() {
 
     return () => {
       disposed = true;
+      seq += 1;
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
       unlisten?.();
     };
   }, [appWindow]);

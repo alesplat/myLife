@@ -3,6 +3,7 @@ import {
   GEMINI_MODELS,
   GROQ_AUDIO_MODELS,
   GROQ_MODELS,
+  isGemmaModel,
   listGeminiModels,
   listGroqAudioModels,
   listGroqModels,
@@ -57,10 +58,11 @@ function useCatalog(
 }
 
 const defaults = getDefaultAiPreferences();
+const geminiAudioFallback = GEMINI_MODELS.filter((model) => !isGemmaModel(model.value));
 
 function chooseModel(value: string, preferred: string, models: AiModelOption[]): string {
   if (models.some((model) => model.value === value)) return value;
-  return models.find((model) => model.value === preferred)?.value ?? models[0].value;
+  return models.find((model) => model.value === preferred)?.value ?? models[0]?.value ?? value;
 }
 
 export function useAiModels(config: AiConfig, worker: WorkerAiStatus, enabled: boolean) {
@@ -74,19 +76,22 @@ export function useAiModels(config: AiConfig, worker: WorkerAiStatus, enabled: b
   const groqModels = groq.options.length ? groq.options : GROQ_MODELS;
   const groqAudioModels = groqAudio.options.length ? groqAudio.options : GROQ_AUDIO_MODELS;
   const geminiModels = gemini.options.length ? gemini.options : GEMINI_MODELS;
+  const geminiAudioOptions = gemini.options.filter((model) => !isGemmaModel(model.value));
+  const geminiAudioModels = geminiAudioOptions.length ? geminiAudioOptions : geminiAudioFallback;
 
   const effective = {
     ...config,
     groqModel: chooseModel(config.groqModel, defaults.groqModel, groqModels),
     groqAudioModel: chooseModel(config.groqAudioModel, defaults.groqAudioModel, groqAudioModels),
     geminiModel: chooseModel(config.geminiModel, defaults.geminiModel, geminiModels),
-    geminiAudioModel: chooseModel(config.geminiAudioModel, defaults.geminiAudioModel, geminiModels),
+    geminiAudioModel: chooseModel(config.geminiAudioModel, defaults.geminiAudioModel, geminiAudioModels),
   };
   return {
     effective,
     groqModels,
     groqAudioModels,
     geminiModels,
+    geminiAudioModels,
     loadingGroqModels: groq.loading || groqAudio.loading,
     loadingGeminiModels: gemini.loading,
     // Preserve a saved selection if the live catalog could not be verified.
@@ -94,10 +99,8 @@ export function useAiModels(config: AiConfig, worker: WorkerAiStatus, enabled: b
       ...config,
       ...(groq.options.length ? { groqModel: effective.groqModel } : {}),
       ...(groqAudio.options.length ? { groqAudioModel: effective.groqAudioModel } : {}),
-      ...(gemini.options.length ? {
-        geminiModel: effective.geminiModel,
-        geminiAudioModel: effective.geminiAudioModel,
-      } : {}),
+      ...(gemini.options.length ? { geminiModel: effective.geminiModel } : {}),
+      ...(geminiAudioOptions.length ? { geminiAudioModel: effective.geminiAudioModel } : {}),
     },
   };
 }

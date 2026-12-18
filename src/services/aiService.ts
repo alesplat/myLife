@@ -42,8 +42,10 @@ export function saveAiConfig(cfg: AiConfig): AiConfig {
   backend.patchUiSettings({
     aiPreferences: { ...preferences, updatedAt: nextUpdatedAt(backend.getUiSettings().aiPreferences?.updatedAt) },
   });
-  window.dispatchEvent(new Event(AI_CONFIG_UPDATED_EVENT));
-  window.dispatchEvent(new Event(AI_PREFERENCES_SAVED_EVENT));
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(AI_CONFIG_UPDATED_EVENT));
+    window.dispatchEvent(new Event(AI_PREFERENCES_SAVED_EVENT));
+  }
   return { ...preferences, ...localKeys };
 }
 
@@ -81,6 +83,10 @@ export function getGeminiThinkingLabel(level: GeminiThinkingLevel): string {
   return GEMINI_THINKING_LEVELS.find((l) => l.value === level)?.label || 'Basso';
 }
 
+export function isGemmaModel(model: string): boolean {
+  return model.trim().toLowerCase().startsWith('gemma-');
+}
+
 export function inferModelSupportsThinking(provider: AiProvider, model: string): boolean {
   const lower = (model || '').trim().toLowerCase();
   if (!lower) return false;
@@ -90,7 +96,7 @@ export function inferModelSupportsThinking(provider: AiProvider, model: string):
       lower.includes('transcribe') ||
       lower.includes('embedding') ||
       lower.includes('audio') ||
-      lower.includes('gemma')
+      isGemmaModel(lower)
     ) {
       return false;
     }
@@ -239,6 +245,8 @@ export const GEMINI_MODELS: AiModelOption[] = [
   { value: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', supportsThinking: true },
   { value: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite', supportsThinking: true },
   { value: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', supportsThinking: true },
+  { value: 'gemma-4-31b-it', label: 'Gemma 4 31B', supportsThinking: false },
+  { value: 'gemma-4-26b-a4b-it', label: 'Gemma 4 26B A4B', supportsThinking: false },
 ];
 
 export const DEFAULT_AI_WORKER_URL = 'https://giorno-oauth-worker.alesplat98.workers.dev';
@@ -251,6 +259,7 @@ export interface WorkerAiStatus {
 
 const EMPTY_WORKER_AI_STATUS: WorkerAiStatus = { groq: false, gemini: false };
 let cachedWorkerAiStatus: { url: string; status: WorkerAiStatus; ts: number } | null = null;
+let inFlightWorkerAiStatus: { url: string; promise: Promise<WorkerAiStatus> } | null = null;
 
 export function resolveAiWorkerUrl(): string {
   if (typeof window !== 'undefined') {
@@ -282,35 +291,72 @@ export async function fetchWorkerAiStatus(forceRefresh = false): Promise<WorkerA
   ) {
     return cachedWorkerAiStatus.status;
   }
-  try {
-    const res = await fetch(`${workerUrl}/ai/status`, {
-      method: 'GET',
-      cache: 'no-store',
-    });
-    if (!res.ok) {
-      return EMPTY_WORKER_AI_STATUS;
-    }
-    const data = (await res.json()) as {
-      providers?: { groq?: boolean; gemini?: boolean };
-    };
-    const status: WorkerAiStatus = {
-      groq: Boolean(data?.providers?.groq),
-      gemini: Boolean(data?.providers?.gemini),
-    };
-    cachedWorkerAiStatus = { url: workerUrl, status, ts: Date.now() };
-    return status;
-  } catch {
-    return EMPTY_WORKER_AI_STATUS;
+  if (!forceRefresh && inFlightWorkerAiStatus && inFlightWorkerAiStatus.url === workerUrl) {
+    return inFlightWorkerAiStatus.promise;
   }
+
+  const run = (async (): Promise<WorkerAiStatus> => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller
+      ? setTimeout(() => controller.abort(), 8_000)
+      : null;
+    try {
+      const res = await fetch(`${workerUrl}/ai/status`, {
+        method: 'GET',
+        cache: 'no-store',
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (!res.ok) {
+        return EMPTY_WORKER_AI_STATUS;
+      }
+      const data = (await res.json()) as {
+        providers?: { groq?: boolean; gemini?: boolean };
+      };
+      const status: WorkerAiStatus = {
+        groq: Boolean(data?.providers?.groq),
+        gemini: Boolean(data?.providers?.gemini),
+      };
+      cachedWorkerAiStatus = { url: workerUrl, status, ts: Date.now() };
+      return status;
+    } catch {
+      return EMPTY_WORKER_AI_STATUS;
+    } finally {
+      if (timeoutId !== null) clearTimeout(timeoutId);
+    }
+  })();
+
+  inFlightWorkerAiStatus = { url: workerUrl, promise: run };
+  run.finally(() => {
+    if (inFlightWorkerAiStatus?.promise === run) {
+      inFlightWorkerAiStatus = null;
+    }
+  });
+  return run;
+}
+
+export async function resolveWorkerAiAuthHeaders(): Promise<Record<string, string>> {
+  try {
+    const token = await backend.getWorkerSession();
+    if (token && token.trim()) {
+      return { 'X-MyLife-Session': token.trim() };
+    }
+  } catch {
+    // ignore session lookup errors
+  }
+  return {};
 }
 
 export async function listGeminiModels(apiKey: string): Promise<AiModelOption[]> {
   const key = apiKey.trim();
   const res = key
-    ? await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=${encodeURIComponent(key)}`
-      )
-    : await fetch(`${resolveAiWorkerUrl()}/ai/models?provider=gemini`, { cache: 'no-store' });
+    ? await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100', {
+        headers: { 'x-goog-api-key': key },
+      })
+    : await fetch(`${resolveAiWorkerUrl()}/ai/models?provider=gemini`, {
+        cache: 'no-store',
+        credentials: 'include',
+        headers: await resolveWorkerAiAuthHeaders(),
+      });
 
   if (!res.ok) {
     const errJson = (await res.json().catch(() => null)) as {
@@ -336,7 +382,8 @@ export async function listGeminiModels(apiKey: string): Promise<AiModelOption[]>
     const rawName = (m.name || '').replace(/^models\//, '').trim();
     if (!rawName || seen.has(rawName)) continue;
     const lower = rawName.toLowerCase();
-    if (!lower.includes('gemini')) continue;
+    const isGemma = isGemmaModel(lower);
+    if (!lower.includes('gemini') && !lower.startsWith('gemma-4-')) continue;
     if (
       lower.includes('embedding') ||
       lower.includes('tts') ||
@@ -350,10 +397,9 @@ export async function listGeminiModels(apiKey: string): Promise<AiModelOption[]>
     }
     seen.add(rawName);
     const label = m.displayName ? `${m.displayName} (${rawName})` : rawName;
-    const supportsThinking =
-      typeof m.thinking === 'boolean'
-        ? m.thinking
-        : inferModelSupportsThinking('gemini', rawName);
+    const supportsThinking = !isGemma && (
+      typeof m.thinking === 'boolean' ? m.thinking : inferModelSupportsThinking('gemini', rawName)
+    );
     out.push({ value: rawName, label, supportsThinking });
   }
   out.sort((a, b) => b.value.localeCompare(a.value));
@@ -384,7 +430,11 @@ async function fetchRawGroqModels(apiKey: string): Promise<RawGroqModelItem[]> {
     ? await fetch('https://api.groq.com/openai/v1/models', {
         headers: { Authorization: `Bearer ${key}` },
       })
-    : await fetch(`${resolveAiWorkerUrl()}/ai/models?provider=groq`, { cache: 'no-store' });
+    : await fetch(`${resolveAiWorkerUrl()}/ai/models?provider=groq`, {
+        cache: 'no-store',
+        credentials: 'include',
+        headers: await resolveWorkerAiAuthHeaders(),
+      });
 
   if (!res.ok) {
     const errJson = (await res.json().catch(() => null)) as {
@@ -500,22 +550,23 @@ export function getActiveAudioModelName(
   cfg: AiConfig,
   provider: AiProvider = cfg.audioProvider
 ): string {
-  return provider === 'groq'
-    ? cfg.groqAudioModel || DEFAULT_GROQ_AUDIO_MODEL
-    : cfg.geminiAudioModel || cfg.geminiModel || DEFAULT_GEMINI_AUDIO_MODEL;
+  if (provider === 'groq') return cfg.groqAudioModel || DEFAULT_GROQ_AUDIO_MODEL;
+  const model = cfg.geminiAudioModel || cfg.geminiModel;
+  return model && !isGemmaModel(model) ? model : DEFAULT_GEMINI_AUDIO_MODEL;
 }
 
 export function htmlToPlainText(html: string): string {
   if (!html) return '';
-  if (typeof document === 'undefined') {
+  if (typeof DOMParser === 'undefined') {
     return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
   }
-  const container = document.createElement('div');
-  container.innerHTML = html;
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const container = doc.body;
+  container.querySelectorAll('script, style').forEach((el) => el.remove());
   container.querySelectorAll('li[data-type="taskItem"]').forEach((li) => {
     const checked = li.getAttribute('data-checked') === 'true';
     const prefix = checked ? '[x] ' : '[ ] ';
-    li.prepend(document.createTextNode(prefix));
+    li.prepend(doc.createTextNode(prefix));
   });
   container.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
   container.querySelectorAll('p, div, li, h1, h2, h3, h4, tr').forEach((el) => {
@@ -536,11 +587,16 @@ function escapeHtml(text: string): string {
 }
 
 function formatInlineMarkdown(raw: string): string {
+  const codeSpans: string[] = [];
   let s = escapeHtml(raw);
-  s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+  s = s.replace(/`([^`]+)`/g, (_match, code: string) => {
+    const idx = codeSpans.push(`<code>${code}</code>`) - 1;
+    return `\uE000CODE${idx}\uE001`;
+  });
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   s = s.replace(/__([^_]+)__/g, '<strong>$1</strong>');
   s = s.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, '$1<em>$2</em>');
+  s = s.replace(/\uE000CODE(\d+)\uE001/g, (_match, idxStr: string) => codeSpans[Number(idxStr)] ?? '');
   return s;
 }
 
@@ -737,9 +793,14 @@ export async function runAiTransform(params: RunAiTransformParams): Promise<stri
   // Fallback to shared Cloudflare Worker proxy when no personal API key is configured
   if (!personalKey) {
     const workerUrl = resolveAiWorkerUrl();
+    const authHeaders = await resolveWorkerAiAuthHeaders();
     const res = await fetch(`${workerUrl}/ai/generate`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders,
+      },
       body: JSON.stringify({
         provider,
         model: resolvedModel,
@@ -815,21 +876,30 @@ export async function runAiTransform(params: RunAiTransformParams): Promise<stri
 
   const targetModelRaw = resolvedModel;
   const targetModel = encodeURIComponent(targetModelRaw);
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${targetModel}:generateContent?key=${encodeURIComponent(personalKey)}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${targetModel}:generateContent`;
   const thinkingConfig = buildGeminiThinkingConfig(targetModelRaw, thinkingLevel);
 
-  const sendGeminiRequest = (withThinking: boolean) =>
-    fetch(url, {
+  const sendGeminiRequest = (withThinking: boolean, inlineSystem = false) => {
+    const mergedUserMessage =
+      inlineSystem && systemPrompt ? `${systemPrompt}\n\n${userMessage}` : userMessage;
+    return fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': personalKey,
+      },
       body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: systemPrompt }],
-        },
+        ...(!inlineSystem && systemPrompt
+          ? {
+              systemInstruction: {
+                parts: [{ text: systemPrompt }],
+              },
+            }
+          : {}),
         contents: [
           {
             role: 'user',
-            parts: [{ text: userMessage }],
+            parts: [{ text: mergedUserMessage }],
           },
         ],
         generationConfig: {
@@ -838,14 +908,20 @@ export async function runAiTransform(params: RunAiTransformParams): Promise<stri
         },
       }),
     });
+  };
 
-  let res = await sendGeminiRequest(true);
-  if (res.status === 400 && thinkingConfig) {
+  let res = await sendGeminiRequest(true, false);
+  if (res.status === 400) {
     const probeErr = (await res.clone().json().catch(() => null)) as {
       error?: { message?: string };
     } | null;
-    if (/thinking/i.test(probeErr?.error?.message || '')) {
-      res = await sendGeminiRequest(false);
+    const errMsg = probeErr?.error?.message || '';
+    const unsupportedThinking = Boolean(thinkingConfig && /thinking/i.test(errMsg));
+    const unsupportedSystem = Boolean(
+      systemPrompt && /developer instruction|system.?instruction/i.test(errMsg)
+    );
+    if (unsupportedThinking || unsupportedSystem) {
+      res = await sendGeminiRequest(!unsupportedThinking, unsupportedSystem);
     }
   }
   if (!res.ok) {

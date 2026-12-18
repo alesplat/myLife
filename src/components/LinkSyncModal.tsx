@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { format, parseISO } from 'date-fns';
 import { it } from 'date-fns/locale';
 import {
@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { SECTION_PALETTES } from '../theme';
 import { extractAllDateBlocksWithIndex } from '../utils/dateBlockSync';
+import { sanitizeNoteHtml } from '../utils/sanitizeHtml';
 import type { Note, Section, SectionColorKey } from '../types';
 
 export interface SyncLinkItem {
@@ -40,13 +41,35 @@ interface LinkSyncModalProps {
   onConfirmLink: (items: SyncLinkItem[], winner: SyncLinkItem) => Promise<void> | void;
 }
 
+function sanitizePreviewHtml(html: string): string {
+  const clean = sanitizeNoteHtml(html);
+  if (!clean || typeof DOMParser === 'undefined') return clean;
+  const doc = new DOMParser().parseFromString(clean, 'text/html');
+  doc.body.querySelectorAll('input[type="checkbox"]').forEach((el) => {
+    el.setAttribute('disabled', 'true');
+  });
+  return doc.body.innerHTML;
+}
+
 function htmlSnippet(html: string): string {
-  const plain = (html || '')
-    .replace(/<div[^>]*data-type="date-section"[^>]*>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  if (!html) return '(Nessun testo)';
+  let plain = '';
+  if (typeof DOMParser !== 'undefined') {
+    try {
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      doc.querySelectorAll('script, style').forEach((el) => el.remove());
+      plain = (doc.body.textContent || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+    } catch {
+      plain = '';
+    }
+  } else {
+    plain = html
+      .replace(/<div[^>]*data-type="date-section"[^>]*>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
   if (!plain) return '(Nessun testo)';
   return plain.length > 90 ? `${plain.slice(0, 90)}…` : plain;
 }
@@ -76,6 +99,27 @@ export const LinkSyncModal: React.FC<LinkSyncModalProps> = ({
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [winnerKey, setWinnerKey] = useState<string>(source.key);
   const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [submitting, onClose]);
 
   const sectionMap = useMemo(() => {
     const m = new Map<string, Section>();
@@ -185,9 +229,31 @@ export const LinkSyncModal: React.FC<LinkSyncModalProps> = ({
     [candidates, selectedKey]
   );
 
+  // If the selected target disappears (e.g. deleted by background sync) while in compare step, return to pick
+  useEffect(() => {
+    if (step === 'compare' && !selectedItem) {
+      setStep('pick');
+      setSelectedKey(null);
+      setWinnerKey(source.key);
+    }
+  }, [step, selectedItem, source.key]);
+
   const allInvolved = useMemo(
     () => (selectedItem ? [source, selectedItem] : [source]),
     [source, selectedItem]
+  );
+
+  const sanitizedPreviews = useMemo(
+    () =>
+      new Map(
+        allInvolved.map((item) => [
+          item.key,
+          item.contentHtml?.trim()
+            ? sanitizePreviewHtml(item.contentHtml)
+            : '<p style="opacity:0.55;font-style:italic">(Contenuto vuoto)</p>',
+        ])
+      ),
+    [allInvolved]
   );
 
   const toggleSelect = (key: string) => {
@@ -195,14 +261,21 @@ export const LinkSyncModal: React.FC<LinkSyncModalProps> = ({
   };
 
   const handleConfirm = async () => {
-    if (!selectedItem) return;
+    if (!selectedItem || submitting) return;
     const winner = allInvolved.find((i) => i.key === winnerKey) || source;
     setSubmitting(true);
+    setErrorMsg(null);
     try {
       await onConfirmLink(allInvolved, winner);
-      onClose();
+      if (mountedRef.current) onClose();
+    } catch (err) {
+      if (mountedRef.current) {
+        setErrorMsg(
+          err instanceof Error ? err.message : 'Errore durante la sincronizzazione.'
+        );
+      }
     } finally {
-      setSubmitting(false);
+      if (mountedRef.current) setSubmitting(false);
     }
   };
 
@@ -214,9 +287,11 @@ export const LinkSyncModal: React.FC<LinkSyncModalProps> = ({
   };
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="modal-overlay" onClick={submitting ? undefined : onClose}>
       <div
         className="modal-card link-sync-modal"
+        role="dialog"
+        aria-modal="true"
         onClick={(e) => e.stopPropagation()}
         style={{ maxWidth: step === 'compare' ? 780 : 560 }}
       >
@@ -227,6 +302,7 @@ export const LinkSyncModal: React.FC<LinkSyncModalProps> = ({
                 type="button"
                 className="icon-btn-sm"
                 title="Torna alla selezione"
+                disabled={submitting}
                 onClick={() => setStep('pick')}
               >
                 <ArrowLeft size={15} />
@@ -239,7 +315,13 @@ export const LinkSyncModal: React.FC<LinkSyncModalProps> = ({
                 : 'Confronta e scegli quale versione tenere'}
             </h2>
           </div>
-          <button type="button" className="icon-btn-sm" onClick={onClose}>
+          <button
+            type="button"
+            className="icon-btn-sm"
+            aria-label="Chiudi"
+            disabled={submitting}
+            onClick={onClose}
+          >
             <X size={16} />
           </button>
         </div>
@@ -348,6 +430,7 @@ export const LinkSyncModal: React.FC<LinkSyncModalProps> = ({
                   className="pill-btn primary"
                   disabled={!selectedItem}
                   onClick={() => {
+                    setErrorMsg(null);
                     setWinnerKey(source.key);
                     setStep('compare');
                   }}
@@ -380,12 +463,14 @@ export const LinkSyncModal: React.FC<LinkSyncModalProps> = ({
                   <div
                     key={item.key}
                     className={`link-sync-compare-card ${isWinner ? 'selected' : ''}`}
-                    onClick={() => setWinnerKey(item.key)}
+                    onClick={() => {
+                      if (!submitting) setWinnerKey(item.key);
+                    }}
                     role="radio"
                     aria-checked={isWinner}
                     tabIndex={0}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
+                      if (!submitting && (e.key === 'Enter' || e.key === ' ')) {
                         e.preventDefault();
                         setWinnerKey(item.key);
                       }
@@ -424,9 +509,7 @@ export const LinkSyncModal: React.FC<LinkSyncModalProps> = ({
                     <div
                       className="link-sync-compare-body tiptap"
                       dangerouslySetInnerHTML={{
-                        __html: item.contentHtml?.trim()
-                          ? item.contentHtml
-                          : '<p style="opacity:0.55;font-style:italic">(Contenuto vuoto)</p>',
+                        __html: sanitizedPreviews.get(item.key) || '',
                       }}
                     />
                   </div>
@@ -434,18 +517,34 @@ export const LinkSyncModal: React.FC<LinkSyncModalProps> = ({
               })}
             </div>
 
+            {errorMsg && (
+              <div className="error-banner" role="alert" style={{ margin: '8px 0 0', fontSize: 12 }}>
+                {errorMsg}
+              </div>
+            )}
+
             <div className="link-sync-footer">
-              <button type="button" className="pill-btn" onClick={() => setStep('pick')}>
+              <button
+                type="button"
+                className="pill-btn"
+                disabled={submitting}
+                onClick={() => setStep('pick')}
+              >
                 <ArrowLeft size={13} /> Indietro
               </button>
               <div style={{ display: 'flex', gap: 8 }}>
-                <button type="button" className="pill-btn" onClick={onClose}>
+                <button
+                  type="button"
+                  className="pill-btn"
+                  disabled={submitting}
+                  onClick={onClose}
+                >
                   Annulla
                 </button>
                 <button
                   type="button"
                   className="pill-btn primary"
-                  disabled={submitting}
+                  disabled={submitting || !selectedItem}
                   onClick={handleConfirm}
                 >
                   <Link2 size={13} />
