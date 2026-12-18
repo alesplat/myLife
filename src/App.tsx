@@ -276,6 +276,42 @@ export const App: React.FC = () => {
   >(initialUi.noteSortModesBySection);
   const [sidebarWidth, setSidebarWidth] = useState<number>(initialUi.sidebarWidth);
   const [notesColWidth, setNotesColWidth] = useState<number>(initialUi.notesColWidth);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('mylife_sidebar_collapsed_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [notesColCollapsed, setNotesColCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('mylife_notes_col_collapsed_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleSidebarCollapsed = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('mylife_sidebar_collapsed_v1', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+  const toggleNotesColCollapsed = useCallback(() => {
+    setNotesColCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('mylife_notes_col_collapsed_v1', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
   const [eventTitleOverrides, setEventTitleOverrides] = useState<Record<string, string>>(
     initialUi.eventTitleOverrides
   );
@@ -4393,23 +4429,27 @@ export const App: React.FC = () => {
             setSettingsInitialTab(tab);
             setShowSettings(true);
           }}
+          collapsed={sidebarCollapsed}
+          onToggleCollapse={toggleSidebarCollapsed}
           mobileOpen={mobileNavOpen}
           onCloseMobile={() => setMobileNavOpen(false)}
         />
 
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Ridimensiona pannello sezioni"
-          title="Trascina per ridimensionare le sezioni (doppio clic per ripristinare)"
-          className={`pane-resizer ${resizingPane === 'sidebar' ? 'dragging' : ''}`}
-          onPointerDown={(e) => startPaneResize('sidebar', e)}
-          onDoubleClick={() => {
-            setSidebarWidth(196);
-            backend.patchUiSettings({ sidebarWidth: 196 });
-            scheduleDriveSync();
-          }}
-        />
+        {!sidebarCollapsed && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Ridimensiona pannello sezioni"
+            title="Trascina per ridimensionare le sezioni (doppio clic per ripristinare)"
+            className={`pane-resizer ${resizingPane === 'sidebar' ? 'dragging' : ''}`}
+            onPointerDown={(e) => startPaneResize('sidebar', e)}
+            onDoubleClick={() => {
+              setSidebarWidth(196);
+              backend.patchUiSettings({ sidebarWidth: 196 });
+              scheduleDriveSync();
+            }}
+          />
+        )}
 
         {isTrashView ? (
           <TrashView
@@ -4487,21 +4527,25 @@ export const App: React.FC = () => {
               onCreateFreeNote={() => { void handleCreateNote().catch(() => {}); }}
               onRequestDeleteNote={handleRequestDeleteNote}
               onTogglePinNote={handleTogglePinNote}
+              collapsed={notesColCollapsed}
+              onToggleCollapse={toggleNotesColCollapsed}
             />
 
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="Ridimensiona pannello note"
-              title="Trascina per ridimensionare l'elenco note (doppio clic per ripristinare)"
-              className={`pane-resizer ${resizingPane === 'notes' ? 'dragging' : ''}`}
-              onPointerDown={(e) => startPaneResize('notes', e)}
-              onDoubleClick={() => {
-                setNotesColWidth(266);
-                backend.patchUiSettings({ notesColWidth: 266 });
-                scheduleDriveSync();
-              }}
-            />
+            {!notesColCollapsed && (
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Ridimensiona pannello note"
+                title="Trascina per ridimensionare l'elenco note (doppio clic per ripristinare)"
+                className={`pane-resizer ${resizingPane === 'notes' ? 'dragging' : ''}`}
+                onPointerDown={(e) => startPaneResize('notes', e)}
+                onDoubleClick={() => {
+                  setNotesColWidth(266);
+                  backend.patchUiSettings({ notesColWidth: 266 });
+                  scheduleDriveSync();
+                }}
+              />
+            )}
 
             <NoteEditor
               note={activeNote}

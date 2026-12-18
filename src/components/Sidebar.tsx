@@ -13,6 +13,7 @@ import {
   MoreVertical,
   ChevronDown,
   Layers,
+  Menu,
   Palette,
   Pencil,
   Settings,
@@ -58,6 +59,8 @@ interface SidebarProps {
   onRequestDeleteSection: (section: Section) => void;
   auth: AuthStatus;
   onOpenSettings: (tab?: 'preferences' | 'account') => void;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
 }
@@ -88,6 +91,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onRequestDeleteSection,
   auth,
   onOpenSettings,
+  collapsed = false,
+  onToggleCollapse,
   mobileOpen = false,
   onCloseMobile,
 }) => {
@@ -205,22 +210,51 @@ export const Sidebar: React.FC<SidebarProps> = ({
           aria-hidden="true"
         />
       )}
-      <aside className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`}>
+      {collapsed && onToggleCollapse && (
+        <button
+          type="button"
+          className="collapsed-pane-rail collapsed-sidebar-rail"
+          onClick={onToggleCollapse}
+          title="Mostra colonna Sezioni"
+          aria-label="Mostra colonna Sezioni"
+          aria-expanded={false}
+        >
+          <span className="collapsed-pane-icon" aria-hidden="true">
+            <Menu size={16} />
+          </span>
+          <span className="collapsed-pane-label">Sezioni</span>
+        </button>
+      )}
+      <aside className={`sidebar ${mobileOpen ? 'mobile-open' : ''} ${collapsed ? 'desktop-collapsed' : ''}`}>
         {/* Ambiente selector (above Sezioni) */}
         <div className="sidebar-env-section" ref={envMenuRef}>
           <div className="sidebar-env-header">
             <div className="sidebar-label">Ambiente</div>
-            {onCloseMobile && (
-              <button
-                type="button"
-                className="icon-btn-sm sidebar-close-btn"
-                title="Chiudi menu"
-                aria-label="Chiudi menu"
-                onClick={onCloseMobile}
-              >
-                <X size={15} />
-              </button>
-            )}
+            <div className="pane-header-actions">
+              {onToggleCollapse && (
+                <button
+                  type="button"
+                  className="icon-btn-sm pane-collapse-btn sidebar-collapse-btn"
+                  title="Chiudi colonna sezioni"
+                  aria-label="Chiudi colonna sezioni"
+                  aria-expanded={!collapsed}
+                  onClick={onToggleCollapse}
+                >
+                  <Menu size={14} />
+                </button>
+              )}
+              {onCloseMobile && (
+                <button
+                  type="button"
+                  className="icon-btn-sm sidebar-close-btn"
+                  title="Chiudi menu"
+                  aria-label="Chiudi menu"
+                  onClick={onCloseMobile}
+                >
+                  <X size={15} />
+                </button>
+              )}
+            </div>
           </div>
           <div className="m3-dropdown-anchor" style={{ width: '100%' }}>
             <button

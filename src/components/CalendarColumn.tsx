@@ -8,6 +8,7 @@ import {
   Check,
   Clock,
   GripVertical,
+  Menu,
   Pin,
   PinOff,
   Plus,
@@ -31,6 +32,8 @@ interface CalendarColumnProps {
   onCreateFreeNote: () => void;
   onRequestDeleteNote: (note: Note) => void;
   onTogglePinNote: (noteId: string) => void;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
 }
 
 export const CalendarColumn: React.FC<CalendarColumnProps> = ({
@@ -45,6 +48,8 @@ export const CalendarColumn: React.FC<CalendarColumnProps> = ({
   onCreateFreeNote,
   onRequestDeleteNote,
   onTogglePinNote,
+  collapsed = false,
+  onToggleCollapse,
 }) => {
   const [showSortMenu, setShowSortMenu] = useState(false);
   const [draggedId, setDraggedId] = useState<string | null>(null);
@@ -99,22 +104,52 @@ export const CalendarColumn: React.FC<CalendarColumnProps> = ({
   };
 
   return (
-    <section className="calendar-col">
-      <div className="day-pane">
-        {/* Header with section name & Sort button (identical to Sidebar Sections sort) */}
-        <div className="sidebar-header-row notes-col-header" ref={sortMenuRef}>
-          <div className="sidebar-label" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            Note · {activeSection.name}
-          </div>
-          <button
-            type="button"
-            className={`icon-btn-sm sidebar-sort-btn ${showSortMenu || sortMode !== 'manual' ? 'active' : ''}`}
-            title="Ordina note"
-            aria-label="Ordina note"
-            onClick={() => setShowSortMenu((v) => !v)}
-          >
-            <ArrowUpDown size={13} />
-          </button>
+    <>
+      {collapsed && onToggleCollapse && (
+        <button
+          type="button"
+          className="collapsed-pane-rail collapsed-notes-rail"
+          onClick={onToggleCollapse}
+          title={`Mostra colonna «Note · ${activeSection.name}»`}
+          aria-label={`Mostra colonna Note ${activeSection.name}`}
+          aria-expanded={false}
+        >
+          <span className="collapsed-pane-icon" aria-hidden="true">
+            <Menu size={16} />
+          </span>
+          <span className="collapsed-pane-label">Note</span>
+        </button>
+      )}
+      <section className={`calendar-col ${collapsed ? 'desktop-collapsed' : ''}`}>
+        <div className="day-pane">
+          {/* Header with section name, Sort button, and Collapse button */}
+          <div className="sidebar-header-row notes-col-header" ref={sortMenuRef}>
+            <div className="sidebar-label" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              Note · {activeSection.name}
+            </div>
+            <div className="pane-header-actions">
+              <button
+                type="button"
+                className={`icon-btn-sm sidebar-sort-btn ${showSortMenu || sortMode !== 'manual' ? 'active' : ''}`}
+                title="Ordina note"
+                aria-label="Ordina note"
+                onClick={() => setShowSortMenu((v) => !v)}
+              >
+                <ArrowUpDown size={13} />
+              </button>
+              {onToggleCollapse && (
+                <button
+                  type="button"
+                  className="icon-btn-sm pane-collapse-btn notes-collapse-btn"
+                  title="Chiudi colonna note"
+                  aria-label="Chiudi colonna note"
+                  aria-expanded={!collapsed}
+                  onClick={onToggleCollapse}
+                >
+                  <Menu size={14} />
+                </button>
+              )}
+            </div>
 
           {showSortMenu && (
             <div className="sort-popover" role="menu" aria-label="Opzioni ordinamento note">
@@ -347,7 +382,8 @@ export const CalendarColumn: React.FC<CalendarColumnProps> = ({
           <Plus size={15} />
           <span>Nuova nota</span>
         </button>
-      </div>
-    </section>
+        </div>
+      </section>
+    </>
   );
 };

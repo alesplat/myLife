@@ -9533,3 +9533,108 @@ body.is-resizing-pane iframe {
   color: var(--text-primary);
   font-size: 0.8125rem;
 }
+
+/* ==================== COLLAPSIBLE DESKTOP COLUMNS (SEZIONI & NOTE) ==================== */
+.pane-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.pane-collapse-btn {
+  color: var(--text-secondary);
+}
+
+.pane-collapse-btn:hover {
+  background: var(--surface-container-high);
+  color: var(--text-primary);
+}
+
+.collapsed-pane-rail {
+  width: 34px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 8px 0 12px;
+  gap: 10px;
+  margin-right: 6px;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.collapsed-pane-rail:hover {
+  background: var(--surface-container-low);
+  border-color: var(--outline-subtle);
+  color: var(--text-primary);
+}
+
+.collapsed-pane-rail:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.collapsed-pane-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-primary);
+  transition: background 0.15s ease;
+}
+
+.collapsed-pane-rail:hover .collapsed-pane-icon {
+  background: var(--surface-container-high);
+}
+
+.collapsed-pane-label {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  font-size: 0.65625rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  user-select: none;
+  opacity: 0.72;
+  transition: opacity 0.15s ease, color 0.15s ease;
+}
+
+.collapsed-pane-rail:hover .collapsed-pane-label {
+  opacity: 1;
+  color: var(--text-primary);
+}
+
+@media (min-width: 1025px) {
+  .sidebar.desktop-collapsed {
+    display: none;
+  }
+}
+
+@media (max-width: 1024px) {
+  .sidebar-collapse-btn,
+  .collapsed-sidebar-rail {
+    display: none;
+  }
+}
+
+@media (min-width: 769px) {
+  .calendar-col.desktop-collapsed {
+    display: none;
+  }
+}
+
+@media (max-width: 768px) {
+  .notes-collapse-btn,
+  .collapsed-notes-rail {
+    display: none;
+  }
+}
