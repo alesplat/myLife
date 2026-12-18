@@ -3614,11 +3614,14 @@ export const App: React.FC = () => {
   const handleChangeSectionColor = useCallback(
     async (sectionId: string, color: SectionColorKey) => {
       const target = allSectionsRef.current.find((s) => s.id === sectionId && !s.deleted);
-      if (!target || target.color === color) return;
+      if (!target) return;
       if (isPinnedSection(target)) {
+        const currentColor = activeEnvironmentRef.current.preferences?.giornataColor ?? target.color;
+        if (currentColor === color) return;
         updateEnvironmentPreferences({ giornataColor: color });
         return;
       }
+      if (target.color === color) return;
       const updated: Section = {
         ...target,
         color,
