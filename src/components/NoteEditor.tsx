@@ -354,6 +354,7 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
     const incomingHtml = note.contentHtml || '';
     if (incomingHtml === lastIncomingHtmlRef.current) return;
     lastIncomingHtmlRef.current = incomingHtml;
+    if (incomingHtml === lastKnownHtmlRef.current) return;
 
     const currentEditorHtml = editor.getHTML();
     const normIncoming = normalizeHtmlForEditorCompare(incomingHtml);

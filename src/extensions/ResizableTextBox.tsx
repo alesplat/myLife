@@ -233,14 +233,22 @@ const ResizableTextBoxNodeView: React.FC<NodeViewProps> = ({
   }, [editor, getPos, node.nodeSize]);
 
   // Keep parent container tall enough and clamp free-positioned box inside container width
+  const isFreeAlign = align === 'free';
+  const wasFreeAlignRef = useRef(isFreeAlign);
+  const freeTextContent = isFreeAlign ? node.textContent : null;
   useEffect(() => {
+    const wasFree = wasFreeAlignRef.current;
+    wasFreeAlignRef.current = isFreeAlign;
+    if (!isFreeAlign && !wasFree) return;
     const containerEl = getPositioningContainer(frameRef.current);
     const raf = requestAnimationFrame(() => syncEditorMinHeightForFreeImages(containerEl));
     return () => {
       cancelAnimationFrame(raf);
-      requestAnimationFrame(() => syncEditorMinHeightForFreeImages(containerEl));
+      if (isFreeAlign) {
+        requestAnimationFrame(() => syncEditorMinHeightForFreeImages(containerEl));
+      }
     };
-  }, [align, isMovingFree, livePos.x, livePos.y, liveWidth, liveHeight, node.textContent]);
+  }, [isFreeAlign, isMovingFree, livePos.x, livePos.y, liveWidth, liveHeight, freeTextContent]);
 
   const getContainerInnerWidth = (containerEl: HTMLElement): number => {
     const style = window.getComputedStyle(containerEl);

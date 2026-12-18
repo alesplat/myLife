@@ -104,7 +104,7 @@ export function createWebNoteStore<Metadata>(name: string) {
       })));
       const db = await open();
       return new Promise<boolean>((resolve, reject) => {
-        const transaction = db.transaction(['state', 'notes', 'attachments'], 'readwrite', { durability: 'strict' });
+        const transaction = db.transaction(['state', 'notes', 'attachments'], 'readwrite', { durability: 'relaxed' });
         let wrote = false;
         let failed: unknown = null;
 
@@ -146,7 +146,32 @@ export function createWebNoteStore<Metadata>(name: string) {
                 }
               };
             }
-            stateStore.put({ generation: previousGeneration + 1, metadata }, 'current');
+            const nextGen = previousGeneration + 1;
+            stateStore.put({ generation: nextGen, metadata }, 'current');
+
+            // Garbage-collect orphaned attachments when notes are removed or periodically every 25 writes
+            if (!clear && (removed.length > 0 || nextGen % 25 === 0)) {
+              const allNotesReq = noteStore.getAll();
+              allNotesReq.onsuccess = () => {
+                const liveRows = (allNotesReq.result as Note[]) ?? [];
+                const referenced = new Set<string>(attachments.keys());
+                for (const note of liveRows) {
+                  for (const imgId of noteImageIds(note.contentHtml)) {
+                    referenced.add(imgId);
+                  }
+                }
+                const allKeysReq = attachmentStore.getAllKeys();
+                allKeysReq.onsuccess = () => {
+                  const storedKeys = (allKeysReq.result as IDBValidKey[]) ?? [];
+                  for (const key of storedKeys) {
+                    if (typeof key === 'string' && !referenced.has(key)) {
+                      attachmentStore.delete(key);
+                    }
+                  }
+                };
+              };
+            }
+
             wrote = true;
           } catch (error) {
             failed = error;

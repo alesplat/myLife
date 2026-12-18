@@ -12,21 +12,26 @@ type Direction = 'down' | 'up' | null;
  * Floating button shown on long notes: while scrolling down it offers a jump
  * to the bottom, while scrolling up it offers a jump to the top.
  */
-export const ScrollJumpButton: React.FC<ScrollJumpButtonProps> = ({ scrollRef, resetKey }) => {
+export const ScrollJumpButton: React.FC<ScrollJumpButtonProps> = React.memo(({ scrollRef, resetKey }) => {
   const [direction, setDirection] = useState<Direction>(null);
   const [pos, setPos] = useState<{ right: number; bottom: number }>({ right: 24, bottom: 24 });
   const lastTop = useRef(0);
+  const directionRef = useRef<Direction>(null);
   const hideTimer = useRef<number | undefined>(undefined);
   const programmaticScrollRef = useRef(false);
   const programmaticTimer = useRef<number | undefined>(undefined);
 
   useEffect(() => {
+    directionRef.current = null;
     setDirection(null);
     programmaticScrollRef.current = false;
     window.clearTimeout(programmaticTimer.current);
     const el = scrollRef.current;
     if (!el) return;
     lastTop.current = el.scrollTop;
+
+    let scrollRaf = 0;
+    let resizeRaf = 0;
 
     const clearProgrammatic = () => {
       programmaticScrollRef.current = false;
@@ -36,13 +41,24 @@ export const ScrollJumpButton: React.FC<ScrollJumpButtonProps> = ({ scrollRef, r
 
     const updatePos = () => {
       const r = el.getBoundingClientRect();
-      setPos({
-        right: Math.max(8, window.innerWidth - r.right + 20),
-        bottom: Math.max(8, window.innerHeight - r.bottom + 20),
-      });
+      const nextRight = Math.round(Math.max(8, window.innerWidth - r.right + 20));
+      const nextBottom = Math.round(Math.max(8, window.innerHeight - r.bottom + 20));
+      setPos((prev) =>
+        prev.right === nextRight && prev.bottom === nextBottom
+          ? prev
+          : { right: nextRight, bottom: nextBottom }
+      );
     };
 
-    const onScroll = () => {
+    const setNextDirection = (next: Direction) => {
+      if (directionRef.current !== next) {
+        directionRef.current = next;
+        setDirection(next);
+      }
+    };
+
+    const processScroll = () => {
+      scrollRaf = 0;
       const top = el.scrollTop;
       const delta = top - lastTop.current;
       lastTop.current = top;
@@ -55,24 +71,44 @@ export const ScrollJumpButton: React.FC<ScrollJumpButtonProps> = ({ scrollRef, r
       }
       // Only for long notes (more than ~1.5 screens of content)
       if (maxScroll < el.clientHeight * 0.5 || Math.abs(delta) < 2) return;
-      updatePos();
-      if (delta > 0) setDirection(top >= maxScroll - 4 ? null : 'down');
-      else setDirection(top <= 4 ? null : 'up');
+      const nextDir: Direction =
+        delta > 0 ? (top >= maxScroll - 4 ? null : 'down') : top <= 4 ? null : 'up';
+      if (nextDir && directionRef.current === null) {
+        updatePos();
+      }
+      setNextDirection(nextDir);
       window.clearTimeout(hideTimer.current);
-      hideTimer.current = window.setTimeout(() => setDirection(null), 2500);
+      if (nextDir) {
+        hideTimer.current = window.setTimeout(() => setNextDirection(null), 2500);
+      }
+    };
+
+    const onScroll = () => {
+      if (scrollRaf) return;
+      scrollRaf = window.requestAnimationFrame(processScroll);
+    };
+
+    const onResize = () => {
+      if (resizeRaf) return;
+      resizeRaf = window.requestAnimationFrame(() => {
+        resizeRaf = 0;
+        if (directionRef.current !== null) updatePos();
+      });
     };
 
     el.addEventListener('scroll', onScroll, { passive: true });
     el.addEventListener('scrollend', clearProgrammatic, { passive: true });
     el.addEventListener('wheel', clearProgrammatic, { passive: true });
     el.addEventListener('touchstart', clearProgrammatic, { passive: true });
-    window.addEventListener('resize', updatePos);
+    window.addEventListener('resize', onResize, { passive: true });
     return () => {
+      if (scrollRaf) window.cancelAnimationFrame(scrollRaf);
+      if (resizeRaf) window.cancelAnimationFrame(resizeRaf);
       el.removeEventListener('scroll', onScroll);
       el.removeEventListener('scrollend', clearProgrammatic);
       el.removeEventListener('wheel', clearProgrammatic);
       el.removeEventListener('touchstart', clearProgrammatic);
-      window.removeEventListener('resize', updatePos);
+      window.removeEventListener('resize', onResize);
       window.clearTimeout(hideTimer.current);
       window.clearTimeout(programmaticTimer.current);
     };
@@ -91,6 +127,7 @@ export const ScrollJumpButton: React.FC<ScrollJumpButtonProps> = ({ scrollRef, r
     }, 900);
     el.scrollTo({ top: direction === 'down' ? el.scrollHeight : 0, behavior: 'smooth' });
     window.clearTimeout(hideTimer.current);
+    directionRef.current = null;
     setDirection(null);
   };
 
@@ -127,4 +164,4 @@ export const ScrollJumpButton: React.FC<ScrollJumpButtonProps> = ({ scrollRef, r
       </svg>
     </button>
   );
-};
+});

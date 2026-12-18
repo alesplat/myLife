@@ -328,13 +328,29 @@ export async function fetchWorkerAiStatus(forceRefresh = false): Promise<WorkerA
   return run;
 }
 
+export async function resolveWorkerAiAuthHeaders(): Promise<Record<string, string>> {
+  try {
+    const token = await backend.getWorkerSession();
+    if (token && token.trim()) {
+      return { 'X-MyLife-Session': token.trim() };
+    }
+  } catch {
+    // ignore session lookup errors
+  }
+  return {};
+}
+
 export async function listGeminiModels(apiKey: string): Promise<AiModelOption[]> {
   const key = apiKey.trim();
   const res = key
-    ? await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=${encodeURIComponent(key)}`
-      )
-    : await fetch(`${resolveAiWorkerUrl()}/ai/models?provider=gemini`, { cache: 'no-store' });
+    ? await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100', {
+        headers: { 'x-goog-api-key': key },
+      })
+    : await fetch(`${resolveAiWorkerUrl()}/ai/models?provider=gemini`, {
+        cache: 'no-store',
+        credentials: 'include',
+        headers: await resolveWorkerAiAuthHeaders(),
+      });
 
   if (!res.ok) {
     const errJson = (await res.json().catch(() => null)) as {
@@ -408,7 +424,11 @@ async function fetchRawGroqModels(apiKey: string): Promise<RawGroqModelItem[]> {
     ? await fetch('https://api.groq.com/openai/v1/models', {
         headers: { Authorization: `Bearer ${key}` },
       })
-    : await fetch(`${resolveAiWorkerUrl()}/ai/models?provider=groq`, { cache: 'no-store' });
+    : await fetch(`${resolveAiWorkerUrl()}/ai/models?provider=groq`, {
+        cache: 'no-store',
+        credentials: 'include',
+        headers: await resolveWorkerAiAuthHeaders(),
+      });
 
   if (!res.ok) {
     const errJson = (await res.json().catch(() => null)) as {
@@ -767,9 +787,14 @@ export async function runAiTransform(params: RunAiTransformParams): Promise<stri
   // Fallback to shared Cloudflare Worker proxy when no personal API key is configured
   if (!personalKey) {
     const workerUrl = resolveAiWorkerUrl();
+    const authHeaders = await resolveWorkerAiAuthHeaders();
     const res = await fetch(`${workerUrl}/ai/generate`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders,
+      },
       body: JSON.stringify({
         provider,
         model: resolvedModel,
@@ -845,13 +870,16 @@ export async function runAiTransform(params: RunAiTransformParams): Promise<stri
 
   const targetModelRaw = resolvedModel;
   const targetModel = encodeURIComponent(targetModelRaw);
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${targetModel}:generateContent?key=${encodeURIComponent(personalKey)}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${targetModel}:generateContent`;
   const thinkingConfig = buildGeminiThinkingConfig(targetModelRaw, thinkingLevel);
 
   const sendGeminiRequest = (withThinking: boolean) =>
     fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': personalKey,
+      },
       body: JSON.stringify({
         systemInstruction: {
           parts: [{ text: systemPrompt }],

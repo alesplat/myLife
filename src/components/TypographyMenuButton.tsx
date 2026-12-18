@@ -92,34 +92,38 @@ export const TypographyMenuButton: React.FC<TypographyMenuButtonProps> = ({
           role="listbox"
           ariaLabel="Carattere"
         >
-          <div className="m3-dropdown-header">Carattere</div>
-          <div className="m3-dropdown-scroll">
-            {FONT_FAMILY_OPTIONS.map((opt) => {
-              const isSelected = activeFontOpt?.value === opt.value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  role="option"
-                  aria-selected={isSelected}
-                  className={`m3-dropdown-item ${isSelected ? 'active' : ''}`}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    onChangeFontFamily(opt.value);
-                    setOpenMenu(null);
-                  }}
-                >
-                  <span className="m3-dropdown-item-main">
-                    <span style={{ fontFamily: opt.cssFamily }}>{opt.label}</span>
-                    {opt.value === baseFontFamily && (
-                      <span className="m3-dropdown-badge">Default</span>
-                    )}
-                  </span>
-                  {isSelected && <Check size={12} />}
-                </button>
-              );
-            })}
-          </div>
+          {() => (
+            <>
+              <div className="m3-dropdown-header">Carattere</div>
+              <div className="m3-dropdown-scroll">
+                {FONT_FAMILY_OPTIONS.map((opt) => {
+                  const isSelected = activeFontOpt?.value === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      className={`m3-dropdown-item ${isSelected ? 'active' : ''}`}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        onChangeFontFamily(opt.value);
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <span className="m3-dropdown-item-main">
+                        <span style={{ fontFamily: opt.cssFamily }}>{opt.label}</span>
+                        {opt.value === baseFontFamily && (
+                          <span className="m3-dropdown-badge">Default</span>
+                        )}
+                      </span>
+                      {isSelected && <Check size={12} />}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </ToolbarPopover>
       </div>
 
@@ -172,32 +176,36 @@ export const TypographyMenuButton: React.FC<TypographyMenuButtonProps> = ({
           role="listbox"
           ariaLabel="Dimensione testo"
         >
-          <div className="m3-dropdown-header">Dimensione testo</div>
-          <div className="m3-dropdown-scroll">
-            {FONT_SIZES.map((sz) => {
-              const isSelected = selectionFontSize === sz;
-              return (
-                <button
-                  key={sz}
-                  type="button"
-                  role="option"
-                  aria-selected={isSelected}
-                  className={`m3-dropdown-item ${isSelected ? 'active' : ''}`}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    onChangeFontSize(sz);
-                    setOpenMenu(null);
-                  }}
-                >
-                  <span className="m3-dropdown-item-main">
-                    <span style={{ fontWeight: 700 }}>{sz}</span>
-                    {sz === baseFontSize && <span className="m3-dropdown-badge">Default</span>}
-                  </span>
-                  {isSelected && <Check size={12} />}
-                </button>
-              );
-            })}
-          </div>
+          {() => (
+            <>
+              <div className="m3-dropdown-header">Dimensione testo</div>
+              <div className="m3-dropdown-scroll">
+                {FONT_SIZES.map((sz) => {
+                  const isSelected = selectionFontSize === sz;
+                  return (
+                    <button
+                      key={sz}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      className={`m3-dropdown-item ${isSelected ? 'active' : ''}`}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        onChangeFontSize(sz);
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <span className="m3-dropdown-item-main">
+                        <span style={{ fontWeight: 700 }}>{sz}</span>
+                        {sz === baseFontSize && <span className="m3-dropdown-badge">Default</span>}
+                      </span>
+                      {isSelected && <Check size={12} />}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </ToolbarPopover>
       </div>
 
@@ -253,30 +261,34 @@ export const TypographyMenuButton: React.FC<TypographyMenuButtonProps> = ({
           role="listbox"
           ariaLabel="Interlinea selezione"
         >
-          <div className="m3-dropdown-header">Interlinea selezione</div>
-          {LINE_HEIGHT_OPTIONS.map((opt) => {
-            const isSelected = selectionLineHeight === opt.value;
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                role="option"
-                aria-selected={isSelected}
-                className={`m3-dropdown-item ${isSelected ? 'active' : ''}`}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  onChangeLineHeight(opt.value);
-                  setOpenMenu(null);
-                }}
-              >
-                <span className="m3-dropdown-item-main">
-                  <span>{opt.label}</span>
-                  <span className="m3-dropdown-badge">{opt.value}</span>
-                </span>
-                {isSelected && <Check size={12} />}
-              </button>
-            );
-          })}
+          {() => (
+            <>
+              <div className="m3-dropdown-header">Interlinea selezione</div>
+              {LINE_HEIGHT_OPTIONS.map((opt) => {
+                const isSelected = selectionLineHeight === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    className={`m3-dropdown-item ${isSelected ? 'active' : ''}`}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      onChangeLineHeight(opt.value);
+                      setOpenMenu(null);
+                    }}
+                  >
+                    <span className="m3-dropdown-item-main">
+                      <span>{opt.label}</span>
+                      <span className="m3-dropdown-badge">{opt.value}</span>
+                    </span>
+                    {isSelected && <Check size={12} />}
+                  </button>
+                );
+              })}
+            </>
+          )}
         </ToolbarPopover>
       </div>
     </>

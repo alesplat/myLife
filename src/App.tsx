@@ -1,9 +1,8 @@
-import { NoteHistoryDialog } from './components/NoteHistoryDialog';
 import { exportRecoveryNote } from './utils/exportNotes';
 import type { CalendarEventLookup } from './utils/calendarCancellation';
 import { giornataCalendarRange } from './utils/calendarMonthDays';
 import { AI_PREFERENCES_SAVED_EVENT } from './services/aiPreferences';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   addDays,
   format,
@@ -55,12 +54,11 @@ import { CalendarColumn } from './components/CalendarColumn';
 import { NoteEditor, type NotePatch } from './components/NoteEditor';
 import { GiornataFeedView } from './components/GiornataFeedView';
 import { TrashView } from './components/TrashView';
-import {
-  EnvironmentTransferModal,
-  type EnvironmentTransferSource,
-  type EnvironmentTransferTarget,
+import type {
+  EnvironmentTransferSource,
+  EnvironmentTransferTarget,
 } from './components/EnvironmentTransferModal';
-import { LinkSyncModal, type SyncLinkItem } from './components/LinkSyncModal';
+import type { SyncLinkItem } from './components/LinkSyncModal';
 import {
   CommandPaletteModal,
   ConfirmModal,
@@ -68,6 +66,18 @@ import {
   SettingsModal,
   type SettingsModalTab,
 } from './components/Modals';
+
+const NoteHistoryDialog = lazy(() =>
+  import('./components/NoteHistoryDialog').then((m) => ({ default: m.NoteHistoryDialog }))
+);
+const EnvironmentTransferModal = lazy(() =>
+  import('./components/EnvironmentTransferModal').then((m) => ({
+    default: m.EnvironmentTransferModal,
+  }))
+);
+const LinkSyncModal = lazy(() =>
+  import('./components/LinkSyncModal').then((m) => ({ default: m.LinkSyncModal }))
+);
 import {
   eventIdBelongsToCalendar,
   isCalendarEventEnabledInEnvironment,
@@ -212,9 +222,21 @@ export const App: React.FC = () => {
   }>());
   const uncreatedNotes = useRef(new Set<string>());
   const [localWrites, setLocalWrites] = useState<Record<string, 'saving' | 'error'>>({});
+  const localWriteTimersRef = useRef<Map<string, number>>(new Map());
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
   const [historyTarget, setHistoryTarget] = useState<{ noteId?: string } | null>(null);
   const historyAvailable = !isTauriRuntime() && auth.google.connected;
   const openNoteHistory = useCallback((noteId: string) => setHistoryTarget({ noteId }), []);
+
+  useEffect(() => {
+    const timers = localWriteTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        window.clearTimeout(timer);
+      }
+      timers.clear();
+    };
+  }, []);
 
   useEffect(() => {
     const changed = () => setOnline(navigator.onLine);
@@ -1087,19 +1109,38 @@ export const App: React.FC = () => {
       const startWidth = pane === 'sidebar' ? sidebarWidth : notesColWidth;
       const minW = pane === 'sidebar' ? 150 : 200;
       const maxW = pane === 'sidebar' ? 360 : 480;
+      const cssVar = pane === 'sidebar' ? '--sidebar-width' : '--notes-col-width';
       let latestWidth = startWidth;
+      let rafId = 0;
 
       setResizingPane(pane);
       document.body.classList.add('is-resizing-pane');
 
+      const applyLiveWidth = () => {
+        rafId = 0;
+        if (workspaceRef.current) {
+          workspaceRef.current.style.setProperty(cssVar, `${latestWidth}px`);
+        } else if (pane === 'sidebar') {
+          setSidebarWidth(latestWidth);
+        } else {
+          setNotesColWidth(latestWidth);
+        }
+      };
+
       const onMove = (ev: PointerEvent) => {
         const next = Math.round(Math.min(maxW, Math.max(minW, startWidth + (ev.clientX - startX))));
+        if (next === latestWidth) return;
         latestWidth = next;
-        if (pane === 'sidebar') setSidebarWidth(next);
-        else setNotesColWidth(next);
+        if (!rafId) {
+          rafId = window.requestAnimationFrame(applyLiveWidth);
+        }
       };
 
       const cleanup = () => {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
         window.removeEventListener('pointercancel', onUp);
@@ -1109,6 +1150,8 @@ export const App: React.FC = () => {
 
       const onUp = () => {
         cleanup();
+        if (pane === 'sidebar') setSidebarWidth(latestWidth);
+        else setNotesColWidth(latestWidth);
         setResizingPane(null);
         backend.patchUiSettings(
           pane === 'sidebar' ? { sidebarWidth: latestWidth } : { notesColWidth: latestWidth }
@@ -1660,6 +1703,22 @@ export const App: React.FC = () => {
     giornataRange && selectedDateIso >= giornataRange.start && selectedDateIso <= giornataRange.end
       ? giornataRange
       : giornataCalendarRange(selectedDateIso);
+  const activeCalendarFetchKey = useMemo(() => {
+    const cals =
+      activeEnvironment.googleCalendars !== undefined
+        ? activeEnvironment.googleCalendars
+        : activeEnvironment.id === DEFAULT_ENVIRONMENT_ID
+          ? googleCalendars
+          : [];
+    const calIds = cals.map((c) => `${c.provider}:${c.id}`).sort().join(',');
+    const includeTeams = activeEnvironment.includeTeams !== false ? '1' : '0';
+    return `${activeEnvironment.id}|${includeTeams}|${calIds}`;
+  }, [
+    activeEnvironment.id,
+    activeEnvironment.googleCalendars,
+    activeEnvironment.includeTeams,
+    googleCalendars,
+  ]);
   useEffect(() => {
     if (cloudBootStage !== 'ready') return;
     let cancelled = false;
@@ -1685,10 +1744,8 @@ export const App: React.FC = () => {
     calendarEndIso,
     auth.google.connected,
     auth.microsoft.connected,
-    googleCalendars,
-    activeEnvironmentId,
     activeEnvironment.id,
-    environments,
+    activeCalendarFetchKey,
     calendarRefreshTick,
     reconcileCancelledCalendarEvents,
   ]);
@@ -1999,18 +2056,50 @@ export const App: React.FC = () => {
       retry: () => { void persistNoteDraft(note, write).catch(() => {}); },
     };
     localDrafts.current.set(note.id, draft);
-    setLocalWrites((current) => ({ ...current, [note.id]: 'saving' }));
+    const prevTimer = localWriteTimersRef.current.get(note.id);
+    if (prevTimer !== undefined) {
+      window.clearTimeout(prevTimer);
+      localWriteTimersRef.current.delete(note.id);
+    }
+    // If recovering from an error, reflect saving immediately; otherwise delay indicator 180ms
+    // so fast local writes avoid triggering two extra full App re-renders per keystroke.
+    setLocalWrites((current) =>
+      current[note.id] === 'error' ? { ...current, [note.id]: 'saving' } : current
+    );
+    const savingTimer = window.setTimeout(() => {
+      localWriteTimersRef.current.delete(note.id);
+      if (localDrafts.current.get(note.id) === draft) {
+        setLocalWrites((current) =>
+          current[note.id] === 'saving' ? current : { ...current, [note.id]: 'saving' }
+        );
+      }
+    }, 180);
+    localWriteTimersRef.current.set(note.id, savingTimer);
     try {
       if (!await write()) throw new Error('La nota non è più disponibile nell’archivio locale.');
       if (localDrafts.current.get(note.id) === draft) {
+        window.clearTimeout(savingTimer);
+        if (localWriteTimersRef.current.get(note.id) === savingTimer) {
+          localWriteTimersRef.current.delete(note.id);
+        }
         localDrafts.current.delete(note.id);
-        setLocalWrites(({ [note.id]: _saved, ...current }) => current);
+        setLocalWrites((current) => {
+          if (!(note.id in current)) return current;
+          const { [note.id]: _saved, ...rest } = current;
+          return rest;
+        });
       }
       scheduleDriveSync(450);
     } catch (error) {
       if (localDrafts.current.get(note.id) === draft) {
+        window.clearTimeout(savingTimer);
+        if (localWriteTimersRef.current.get(note.id) === savingTimer) {
+          localWriteTimersRef.current.delete(note.id);
+        }
         draft.error = error instanceof Error ? error.message : String(error);
-        setLocalWrites((current) => ({ ...current, [note.id]: 'error' }));
+        setLocalWrites((current) =>
+          current[note.id] === 'error' ? current : { ...current, [note.id]: 'error' }
+        );
       }
       throw error;
     }
@@ -4192,24 +4281,26 @@ export const App: React.FC = () => {
       )}
 
       {historyTarget && (
-        <NoteHistoryDialog
-          initialNoteId={historyTarget.noteId}
-          onClose={() => setHistoryTarget(null)}
-          onRestore={async (note) => {
-            const now = nextUpdatedAt();
-            const target = allSectionsRef.current.find((entry) => entry.id === note.sectionId && !entry.deleted);
-            const saved = await backend.upsertNote({
-              ...note, id: createId('note'), title: `${note.title} (versione recuperata)`,
-              contentHtml: remapDateBlockLinks(note.contentHtml, () => null),
-              sectionId: target?.id ?? 'giornata', deleted: false, deletedAt: null, linkedEvent: null,
-              calendarCancelledAt: null, syncGroupId: null, createdAt: now, updatedAt: now,
-            });
-            setAllNotes((current) => sortNotesDeterministic([saved, ...current]));
-            scheduleDriveSync();
-            setHistoryTarget(null);
-            showToast('Versione recuperata come nuova nota');
-          }}
-        />
+        <Suspense fallback={null}>
+          <NoteHistoryDialog
+            initialNoteId={historyTarget.noteId}
+            onClose={() => setHistoryTarget(null)}
+            onRestore={async (note) => {
+              const now = nextUpdatedAt();
+              const target = allSectionsRef.current.find((entry) => entry.id === note.sectionId && !entry.deleted);
+              const saved = await backend.upsertNote({
+                ...note, id: createId('note'), title: `${note.title} (versione recuperata)`,
+                contentHtml: remapDateBlockLinks(note.contentHtml, () => null),
+                sectionId: target?.id ?? 'giornata', deleted: false, deletedAt: null, linkedEvent: null,
+                calendarCancelledAt: null, syncGroupId: null, createdAt: now, updatedAt: now,
+              });
+              setAllNotes((current) => sortNotesDeterministic([saved, ...current]));
+              scheduleDriveSync();
+              setHistoryTarget(null);
+              showToast('Versione recuperata come nuova nota');
+            }}
+          />
+        </Suspense>
       )}
 
       {auth.google.connected && driveSyncIssue && (
@@ -4238,6 +4329,7 @@ export const App: React.FC = () => {
       )}
 
       <div
+        ref={workspaceRef}
         className={`workspace ${
           !isTrashView && !isGiornataActive
             ? mobileEditorOpen && activeNote
@@ -4450,13 +4542,15 @@ export const App: React.FC = () => {
       )}
 
       {linkSyncSource && (
-        <LinkSyncModal
-          source={linkSyncSource}
-          allNotes={notes}
-          sections={sections}
-          onClose={() => setLinkSyncSource(null)}
-          onConfirmLink={handleConfirmLinkSync}
-        />
+        <Suspense fallback={null}>
+          <LinkSyncModal
+            source={linkSyncSource}
+            allNotes={notes}
+            sections={sections}
+            onClose={() => setLinkSyncSource(null)}
+            onConfirmLink={handleConfirmLinkSync}
+          />
+        </Suspense>
       )}
 
       {showSearch && (
@@ -4584,22 +4678,24 @@ export const App: React.FC = () => {
       )}
 
       {transferSource && (
-        <EnvironmentTransferModal
-          source={transferSource}
-          title={transferSource.kind === 'section'
-            ? allSections.find((section) => section.id === transferSource.id)?.name || 'Sezione'
-            : transferSource.kind === 'block'
-              ? extractAllDateBlocksWithIndex(allNotes.find((note) => note.id === transferSource.id)?.contentHtml)
-                [transferSource.blockIndex]?.title || 'Box data'
-              : allNotes.find((note) => note.id === transferSource.id)?.title || transferSource.draft?.title || 'Nota'}
-          environments={environments.filter((env) => env.id !== activeEnvironment.id)}
-          sections={allSections.filter((section) => !section.deleted).map((section) => ({
-            ...section, environmentId: section.environmentId || DEFAULT_ENVIRONMENT_ID,
-          }))}
-          notes={notes}
-          onClose={() => setTransferSource(null)}
-          onTransfer={(mode, target) => handleEnvironmentTransfer(transferSource, mode, target)}
-        />
+        <Suspense fallback={null}>
+          <EnvironmentTransferModal
+            source={transferSource}
+            title={transferSource.kind === 'section'
+              ? allSections.find((section) => section.id === transferSource.id)?.name || 'Sezione'
+              : transferSource.kind === 'block'
+                ? extractAllDateBlocksWithIndex(allNotes.find((note) => note.id === transferSource.id)?.contentHtml)
+                  [transferSource.blockIndex]?.title || 'Box data'
+                : allNotes.find((note) => note.id === transferSource.id)?.title || transferSource.draft?.title || 'Nota'}
+            environments={environments.filter((env) => env.id !== activeEnvironment.id)}
+            sections={allSections.filter((section) => !section.deleted).map((section) => ({
+              ...section, environmentId: section.environmentId || DEFAULT_ENVIRONMENT_ID,
+            }))}
+            notes={notes}
+            onClose={() => setTransferSource(null)}
+            onTransfer={(mode, target) => handleEnvironmentTransfer(transferSource, mode, target)}
+          />
+        </Suspense>
       )}
 
       {confirmDialog && (

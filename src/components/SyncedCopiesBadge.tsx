@@ -6,19 +6,58 @@ import { SECTION_PALETTES } from '../theme';
 import { hasSyncedDateBlock } from '../utils/dateBlockSync';
 import type { Note, Section } from '../types';
 
+const DATA_SYNC_GROUP_ATTR_RE = /data-sync-group=(?:"([^"]+)"|'([^']+)')/g;
+
+/**
+ * Indexes all non-deleted notes by their direct `syncGroupId` and any embedded
+ * `data-sync-group` date blocks in a single O(N) pass.
+ */
+export function buildSyncGroupIndex(allNotes: Note[]): Map<string, Note[]> {
+  const index = new Map<string, Note[]>();
+  const add = (groupId: string, note: Note) => {
+    let list = index.get(groupId);
+    if (!list) {
+      list = [note];
+      index.set(groupId, list);
+    } else if (list[list.length - 1] !== note && !list.includes(note)) {
+      list.push(note);
+    }
+  };
+  for (const n of allNotes) {
+    if (n.deleted) continue;
+    if (n.syncGroupId) {
+      add(n.syncGroupId, n);
+    }
+    const html = n.contentHtml;
+    if (html && html.includes('data-sync-group')) {
+      DATA_SYNC_GROUP_ATTR_RE.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = DATA_SYNC_GROUP_ATTR_RE.exec(html)) !== null) {
+        const gid = match[1] || match[2];
+        if (gid) add(gid, n);
+      }
+    }
+  }
+  return index;
+}
+
 interface SyncedCopiesBadgeProps {
   note: Note;
   allNotes: Note[];
   sections: Section[];
+  syncGroupIndex?: Map<string, Note[]>;
+  sectionMap?: Map<string, Section>;
   compact?: boolean;
   onJumpToNote: (targetNote: Note, syncGroupId?: string | null) => void;
   onUnlinkCopy: (noteId: string) => void;
 }
 
-export const SyncedCopiesBadge: React.FC<SyncedCopiesBadgeProps> = ({
+export const SyncedCopiesBadge: React.FC<SyncedCopiesBadgeProps> = React.memo(({
   note,
   allNotes,
   sections,
+  syncGroupIndex,
+  sectionMap: providedSectionMap,
   compact = false,
   onJumpToNote,
   onUnlinkCopy,
@@ -29,24 +68,27 @@ export const SyncedCopiesBadge: React.FC<SyncedCopiesBadgeProps> = ({
   const otherCopies = useMemo(() => {
     if (!note.syncGroupId) return [];
     const groupId = note.syncGroupId;
-    return allNotes
-      .filter(
-        (n) =>
-          !n.deleted &&
-          n.id !== note.id &&
-          (n.syncGroupId === groupId || hasSyncedDateBlock(n.contentHtml, groupId))
-      )
-      .map((n) => ({
+    const candidates = syncGroupIndex ? syncGroupIndex.get(groupId) || [] : allNotes;
+    const results: Array<{ note: Note; isEmbeddedBlock: boolean }> = [];
+    for (const n of candidates) {
+      if (n.deleted || n.id === note.id) continue;
+      if (!syncGroupIndex && n.syncGroupId !== groupId && !hasSyncedDateBlock(n.contentHtml, groupId)) {
+        continue;
+      }
+      results.push({
         note: n,
         isEmbeddedBlock: n.syncGroupId !== groupId,
-      }));
-  }, [allNotes, note.id, note.syncGroupId]);
+      });
+    }
+    return results;
+  }, [syncGroupIndex, allNotes, note.id, note.syncGroupId]);
 
   const sectionMap = useMemo(() => {
+    if (providedSectionMap) return providedSectionMap;
     const m = new Map<string, Section>();
     for (const s of sections) m.set(s.id, s);
     return m;
-  }, [sections]);
+  }, [providedSectionMap, sections]);
 
   useEffect(() => {
     if (!open) return;
@@ -191,4 +233,4 @@ export const SyncedCopiesBadge: React.FC<SyncedCopiesBadgeProps> = ({
       )}
     </div>
   );
-};
+});

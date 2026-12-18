@@ -176,57 +176,61 @@ export const BulletListButton: React.FC<BulletListButtonProps> = ({
         onClose={() => setOpen(false)}
         className="m3-dropdown-menu bullet-picker-menu"
       >
-        <div className="m3-dropdown-header">Stile elenco puntato</div>
-        <div className="bullet-picker-grid" role="menu" aria-label="Stili elenco puntato">
-          {BULLET_STYLE_OPTIONS.map((opt) => {
-            const selected = isBulletActive && activeStyle === opt.key;
-            return (
-              <button
-                key={opt.key}
-                type="button"
-                role="menuitem"
-                className={`bullet-picker-tile ${selected ? 'active' : ''}`}
-                title={opt.label}
-                aria-label={opt.label}
-                onClick={() => handleSelectStyle(opt.key)}
-              >
-                <BulletStyleGlyph styleKey={opt.key} />
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            role="menuitem"
-            className={`bullet-picker-tile none-tile ${!isBulletActive ? 'muted' : ''}`}
-            title="Nessun elenco puntato"
-            aria-label="Nessun elenco puntato"
-            onClick={handleRemoveBullets}
-          >
-            <Ban size={18} strokeWidth={2} />
-          </button>
-        </div>
-        {isBulletActive && (
+        {() => (
           <>
-            <div className="sync-copies-divider" />
-            <div role="menu" aria-label="Rientro elenco puntato">
+            <div className="m3-dropdown-header">Stile elenco puntato</div>
+            <div className="bullet-picker-grid" role="menu" aria-label="Stili elenco puntato">
+              {BULLET_STYLE_OPTIONS.map((opt) => {
+                const selected = isBulletActive && activeStyle === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    role="menuitem"
+                    className={`bullet-picker-tile ${selected ? 'active' : ''}`}
+                    title={opt.label}
+                    aria-label={opt.label}
+                    onClick={() => handleSelectStyle(opt.key)}
+                  >
+                    <BulletStyleGlyph styleKey={opt.key} />
+                  </button>
+                );
+              })}
               <button
                 type="button"
                 role="menuitem"
-                className="m3-dropdown-item"
-                disabled={!editor?.can().indentBulletList()}
-                onClick={() => handleIndent(true)}
+                className={`bullet-picker-tile none-tile ${!isBulletActive ? 'muted' : ''}`}
+                title="Nessun elenco puntato"
+                aria-label="Nessun elenco puntato"
+                onClick={handleRemoveBullets}
               >
-                <span className="m3-dropdown-item-main"><IndentIncrease size={14} /> Aumenta rientro</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="m3-dropdown-item"
-                onClick={() => handleIndent(false)}
-              >
-                <span className="m3-dropdown-item-main"><IndentDecrease size={14} /> Riduci rientro</span>
+                <Ban size={18} strokeWidth={2} />
               </button>
             </div>
+            {isBulletActive && (
+              <>
+                <div className="sync-copies-divider" />
+                <div role="menu" aria-label="Rientro elenco puntato">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="m3-dropdown-item"
+                    disabled={!editor?.can().indentBulletList()}
+                    onClick={() => handleIndent(true)}
+                  >
+                    <span className="m3-dropdown-item-main"><IndentIncrease size={14} /> Aumenta rientro</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="m3-dropdown-item"
+                    onClick={() => handleIndent(false)}
+                  >
+                    <span className="m3-dropdown-item-main"><IndentDecrease size={14} /> Riduci rientro</span>
+                  </button>
+                </div>
+              </>
+            )}
           </>
         )}
       </ToolbarPopover>

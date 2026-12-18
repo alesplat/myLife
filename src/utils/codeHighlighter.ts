@@ -880,6 +880,16 @@ export function tokenizeCode(code: string, lang: CodeLanguage): CodeToken[] {
   return tokenizeCLike(code, true);
 }
 
+type CachedCodeTokenSpan = {
+  relFrom: number;
+  relTo: number;
+  className: string;
+};
+
+// ProseMirror nodes are immutable persistent tree nodes, so unchanged code boxes
+// keep the same object identity across transactions and can reuse their token spans.
+const codeBoxTokenCache = new WeakMap<PMNode, CachedCodeTokenSpan[]>();
+
 /**
  * Builds ProseMirror inline syntax-highlighting decorations for every `resizableTextBox`
  * node with `isCode: true` in the document.
@@ -896,62 +906,74 @@ export function buildCodeBoxDecorations(doc: PMNode): DecorationSet {
     const lang = normalizeCodeLanguage(node.attrs.codeLang);
     if (lang === 'plain') return false;
 
-    // Collect text segments inside this code box along with their exact PM positions
-    const segments: Array<{ textStart: number; textEnd: number; pmStart: number }> = [];
-    let fullText = '';
-    let isFirstBlock = true;
+    let cachedSpans = codeBoxTokenCache.get(node);
+    if (!cachedSpans) {
+      // Collect text segments inside this code box with offsets relative to the box node start
+      const segments: Array<{ textStart: number; textEnd: number; relStart: number }> = [];
+      let fullText = '';
+      let isFirstBlock = true;
 
-    node.descendants((child, childRelPos) => {
-      if (child.isTextblock) {
-        if (!isFirstBlock) {
+      node.descendants((child, childRelPos) => {
+        if (child.isTextblock) {
+          if (!isFirstBlock) {
+            fullText += '\n';
+          }
+          isFirstBlock = false;
+          return true;
+        }
+        if (child.isText && child.text) {
+          const textStart = fullText.length;
+          fullText += child.text;
+          const relStart = 1 + childRelPos;
+          segments.push({ textStart, textEnd: fullText.length, relStart });
+          return false;
+        }
+        if (child.type.name === 'hardBreak') {
           fullText += '\n';
+          return false;
         }
-        isFirstBlock = false;
         return true;
-      }
-      if (child.isText && child.text) {
-        const textStart = fullText.length;
-        fullText += child.text;
-        const pmStart = pos + 1 + childRelPos;
-        segments.push({ textStart, textEnd: fullText.length, pmStart });
-        return false;
-      }
-      if (child.type.name === 'hardBreak') {
-        fullText += '\n';
-        return false;
-      }
-      return true;
-    });
+      });
 
-    if (!fullText || segments.length === 0) return false;
-
-    const tokens = tokenizeCode(fullText, lang);
-    if (tokens.length === 0) return false;
-
-    let segIdx = 0;
-    for (const tok of tokens) {
-      while (segIdx < segments.length && segments[segIdx].textEnd <= tok.start) {
-        segIdx++;
-      }
-      for (let j = segIdx; j < segments.length; j++) {
-        const seg = segments[j];
-        if (seg.textStart >= tok.end) break;
-        const overlapStart = Math.max(tok.start, seg.textStart);
-        const overlapEnd = Math.min(tok.end, seg.textEnd);
-        if (overlapEnd > overlapStart) {
-          const from = seg.pmStart + (overlapStart - seg.textStart);
-          const to = seg.pmStart + (overlapEnd - seg.textStart);
-          decorations.push(
-            Decoration.inline(from, to, {
-              class: `code-tok code-tok-${tok.type}`,
-            })
-          );
+      cachedSpans = [];
+      if (fullText && segments.length > 0) {
+        const tokens = tokenizeCode(fullText, lang);
+        let segIdx = 0;
+        for (const tok of tokens) {
+          while (segIdx < segments.length && segments[segIdx].textEnd <= tok.start) {
+            segIdx++;
+          }
+          const className = `code-tok code-tok-${tok.type}`;
+          for (let j = segIdx; j < segments.length; j++) {
+            const seg = segments[j];
+            if (seg.textStart >= tok.end) break;
+            const overlapStart = Math.max(tok.start, seg.textStart);
+            const overlapEnd = Math.min(tok.end, seg.textEnd);
+            if (overlapEnd > overlapStart) {
+              cachedSpans.push({
+                relFrom: seg.relStart + (overlapStart - seg.textStart),
+                relTo: seg.relStart + (overlapEnd - seg.textStart),
+                className,
+              });
+            }
+          }
         }
       }
+
+      codeBoxTokenCache.set(node, cachedSpans);
+    }
+
+    for (let i = 0; i < cachedSpans.length; i++) {
+      const span = cachedSpans[i];
+      decorations.push(
+        Decoration.inline(pos + span.relFrom, pos + span.relTo, {
+          class: span.className,
+        })
+      );
     }
 
     return false;
   });
 
-  return DecorationSet.create(doc, decorations);
+  return decorations.length > 0 ? DecorationSet.create(doc, decorations) : DecorationSet.empty;
 }

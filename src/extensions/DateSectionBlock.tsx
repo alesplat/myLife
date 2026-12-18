@@ -160,8 +160,6 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
   updateAttributes,
   deleteNode,
 }) => {
-  const { sections, notes: allNotes, activeSectionId, activeNoteId, canTransferBetweenEnvironments, onShowNoteHistory } = useDateBlockContext();
-
   const dateIso =
     typeof node.attrs.dateIso === 'string' && node.attrs.dateIso
       ? node.attrs.dateIso
@@ -171,11 +169,34 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
     typeof node.attrs.syncGroupId === 'string' && node.attrs.syncGroupId
       ? node.attrs.syncGroupId
       : null;
+
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const [menu, setMenu] = useState<'more' | 'move' | 'copy' | 'export' | 'sync' | 'date' | null>(null);
+  const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
+  const [moveSectionId, setMoveSectionId] = useState<string | null>(null);
+  const [copySectionId, setCopySectionId] = useState<string | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+
+  const {
+    sections,
+    notes: allNotes,
+    syncGroupIndex,
+    activeSectionId,
+    activeNoteId,
+    canTransferBetweenEnvironments,
+    onShowNoteHistory,
+  } = useDateBlockContext({
+    syncGroupId,
+    needsLiveLists: Boolean(menu || mobileActionsOpen),
+  });
+
   const fallbackSyncedTitle = useMemo(() => {
     if (rawTitle.trim() || !syncGroupId) return '';
-    const sibling = allNotes.find((n) => !n.deleted && n.syncGroupId === syncGroupId);
+    const candidates = syncGroupIndex ? syncGroupIndex.get(syncGroupId) || [] : allNotes;
+    const sibling = candidates.find((n) => !n.deleted && n.syncGroupId === syncGroupId);
     return sibling?.title?.trim() || sibling?.linkedEvent?.title?.trim() || '';
-  }, [rawTitle, syncGroupId, allNotes]);
+  }, [rawTitle, syncGroupId, syncGroupIndex, allNotes]);
   const title = rawTitle || fallbackSyncedTitle;
   const startTime =
     typeof node.attrs.startTime === 'string' && node.attrs.startTime
@@ -194,14 +215,6 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
   const actionsWrapRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
   const dragCleanupRef = useRef<(() => void) | null>(null);
-
-  const [isFullscreen, setIsFullscreen] = useState(false);
-  const [isDragging, setIsDragging] = useState(false);
-  const [menu, setMenu] = useState<'more' | 'move' | 'copy' | 'export' | 'sync' | 'date' | null>(null);
-  const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
-  const [moveSectionId, setMoveSectionId] = useState<string | null>(null);
-  const [copySectionId, setCopySectionId] = useState<string | null>(null);
-  const imageInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -226,7 +239,9 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
 
   useEffect(() => {
     if (!isFullscreen || !editor || editor.isDestroyed) return;
+    let rafId = 0;
     const syncToolbar = () => {
+      if (!mountedRef.current || editor.isDestroyed) return;
       setSelectionFontSize(getSelectionFontSize(editor, baseFontSize));
 
       const ffAttrs = editor.getAttributes('fontFamily');
@@ -242,12 +257,18 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
       setSelectionLineHeight(pAttrs?.lineHeight ? String(pAttrs.lineHeight) : baseLineHeight);
       setToolbarTick((t) => t + 1);
     };
+    const scheduleSync = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        syncToolbar();
+      });
+    };
     syncToolbar();
-    editor.on('selectionUpdate', syncToolbar);
-    editor.on('transaction', syncToolbar);
+    editor.on('transaction', scheduleSync);
     return () => {
-      editor.off('selectionUpdate', syncToolbar);
-      editor.off('transaction', syncToolbar);
+      if (rafId) cancelAnimationFrame(rafId);
+      editor.off('transaction', scheduleSync);
     };
   }, [isFullscreen, editor, baseFontSize, baseFontFamily, baseLineHeight]);
 
@@ -325,18 +346,20 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
 
   const otherSyncedCopies = useMemo(() => {
     if (!syncGroupId) return [];
-    return allNotes
-      .filter(
-        (n) =>
-          !n.deleted &&
-          n.id !== activeNoteId &&
-          (n.syncGroupId === syncGroupId || hasSyncedDateBlock(n.contentHtml, syncGroupId))
-      )
-      .map((n) => ({
+    const candidates = syncGroupIndex ? syncGroupIndex.get(syncGroupId) || [] : allNotes;
+    const result: Array<{ note: Note; isEmbeddedBlock: boolean }> = [];
+    for (const n of candidates) {
+      if (n.deleted || n.id === activeNoteId) continue;
+      if (!syncGroupIndex && n.syncGroupId !== syncGroupId && !hasSyncedDateBlock(n.contentHtml, syncGroupId)) {
+        continue;
+      }
+      result.push({
         note: n,
         isEmbeddedBlock: n.syncGroupId !== syncGroupId,
-      }));
-  }, [allNotes, activeNoteId, syncGroupId]);
+      });
+    }
+    return result;
+  }, [syncGroupIndex, allNotes, activeNoteId, syncGroupId]);
 
   useEffect(() => {
     if (!isFullscreen) return;

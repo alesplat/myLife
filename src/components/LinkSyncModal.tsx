@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { SECTION_PALETTES } from '../theme';
 import { extractAllDateBlocksWithIndex } from '../utils/dateBlockSync';
+import { sanitizeNoteHtml } from '../utils/sanitizeHtml';
 import type { Note, Section, SectionColorKey } from '../types';
 
 export interface SyncLinkItem {
@@ -40,96 +41,14 @@ interface LinkSyncModalProps {
   onConfirmLink: (items: SyncLinkItem[], winner: SyncLinkItem) => Promise<void> | void;
 }
 
-const SAFE_PREVIEW_TAGS = new Set([
-  'p', 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'strike', 'del', 'mark', 'code', 'pre',
-  'blockquote', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr',
-  'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'colgroup', 'col',
-  'div', 'span', 'a', 'img', 'label', 'input', 'sub', 'sup',
-]);
-
-const SAFE_PREVIEW_ATTRS = new Set([
-  'class', 'data-type', 'data-checked', 'data-date', 'data-title', 'data-list-style',
-  'data-highlight-color', 'data-note-textbox', 'data-code', 'data-code-box', 'data-code-lang', 'data-language',
-  'colspan', 'rowspan', 'width', 'height', 'alt', 'title', 'checked', 'disabled', 'rel', 'target', 'type',
-]);
-
-function isSafePreviewUrl(raw: string, allowDataImage: boolean): boolean {
-  const cleaned = raw.replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
-  if (!cleaned) return false;
-  if (cleaned.startsWith('http://') || cleaned.startsWith('https://') || cleaned.startsWith('mailto:')) {
-    return true;
-  }
-  if (allowDataImage && /^data:image\/(png|jpe?g|gif|webp|bmp|avif);base64,/i.test(cleaned)) {
-    return true;
-  }
-  return false;
-}
-
 function sanitizePreviewHtml(html: string): string {
-  if (!html) return '';
-  if (typeof DOMParser === 'undefined') {
-    return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-  }
-  try {
-    const doc = new DOMParser().parseFromString(html, 'text/html');
-    const cleanNode = (el: Element) => {
-      for (const child of Array.from(el.children)) {
-        const tag = child.tagName.toLowerCase();
-        if (['script', 'style', 'iframe', 'object', 'embed', 'svg', 'math', 'meta', 'link', 'base'].includes(tag)) {
-          child.remove();
-          continue;
-        }
-        if (!SAFE_PREVIEW_TAGS.has(tag)) {
-          cleanNode(child);
-          child.replaceWith(...Array.from(child.childNodes));
-          continue;
-        }
-        let removed = false;
-        for (const attr of Array.from(child.attributes)) {
-          const name = attr.name.toLowerCase();
-          if (name.startsWith('on') || name === 'srcdoc' || name === 'formaction') {
-            child.removeAttribute(attr.name);
-            continue;
-          }
-          if (name === 'href') {
-            if (!isSafePreviewUrl(attr.value, false)) {
-              child.removeAttribute(attr.name);
-            } else {
-              child.setAttribute('rel', 'noopener noreferrer');
-              child.setAttribute('target', '_blank');
-            }
-          } else if (name === 'src') {
-            if (tag !== 'img' || !isSafePreviewUrl(attr.value, true)) {
-              child.removeAttribute(attr.name);
-            }
-          } else if (name === 'style') {
-            if (/expression\s*\(|url\s*\(|@import|behavior\s*:/i.test(attr.value)) {
-              child.removeAttribute(attr.name);
-            }
-          } else if (tag === 'input' && name === 'type' && attr.value.toLowerCase() !== 'checkbox') {
-            child.remove();
-            removed = true;
-            break;
-          } else if (!SAFE_PREVIEW_ATTRS.has(name)) {
-            child.removeAttribute(attr.name);
-          }
-        }
-        if (removed) continue;
-        if (tag === 'input') {
-          if (child.getAttribute('type')?.toLowerCase() !== 'checkbox') {
-            child.remove();
-            continue;
-          }
-          child.setAttribute('disabled', 'true');
-        }
-        cleanNode(child);
-      }
-    };
-    cleanNode(doc.body);
-    return doc.body.innerHTML;
-  } catch {
-    return '';
-  }
+  const clean = sanitizeNoteHtml(html);
+  if (!clean || typeof DOMParser === 'undefined') return clean;
+  const doc = new DOMParser().parseFromString(clean, 'text/html');
+  doc.body.querySelectorAll('input[type="checkbox"]').forEach((el) => {
+    el.setAttribute('disabled', 'true');
+  });
+  return doc.body.innerHTML;
 }
 
 function htmlSnippet(html: string): string {

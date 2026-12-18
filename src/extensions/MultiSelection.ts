@@ -10,6 +10,23 @@ export interface TextRange {
 
 interface MultiSelectionState {
   ranges: TextRange[];
+  decorations: DecorationSet;
+}
+
+const EMPTY_MULTI_SELECTION_STATE: MultiSelectionState = {
+  ranges: [],
+  decorations: DecorationSet.empty,
+};
+
+function createMultiSelectionState(doc: PMNode, ranges: TextRange[]): MultiSelectionState {
+  if (ranges.length === 0) return EMPTY_MULTI_SELECTION_STATE;
+  const decos = ranges.map((r) =>
+    Decoration.inline(r.from, r.to, { class: 'multi-selection-range' })
+  );
+  return {
+    ranges,
+    decorations: DecorationSet.create(doc, decos),
+  };
 }
 
 interface MultiSelectionMeta {
@@ -360,21 +377,24 @@ export const MultiSelection = Extension.create({
         },
 
         state: {
-          init: () => ({ ranges: [] }),
+          init: () => EMPTY_MULTI_SELECTION_STATE,
           apply(tr, prev, _oldState, newState) {
             const meta = tr.getMeta(multiSelectionPluginKey) as MultiSelectionMeta | undefined;
             if (meta?.clear) {
-              return { ranges: [] };
+              return prev.ranges.length === 0 ? prev : EMPTY_MULTI_SELECTION_STATE;
             }
             if (meta?.set) {
-              return { ranges: normalizeRanges(meta.set, newState.doc.content.size) };
+              return createMultiSelectionState(
+                newState.doc,
+                normalizeRanges(meta.set, newState.doc.content.size)
+              );
             }
 
             let nextRanges = prev.ranges;
             if (tr.docChanged && nextRanges.length > 0) {
               if (!meta?.keep) {
                 // Any direct typing/paste clears saved multi-selection
-                return { ranges: [] };
+                return EMPTY_MULTI_SELECTION_STATE;
               }
               nextRanges = normalizeRanges(
                 nextRanges.map((r) => ({
@@ -399,20 +419,15 @@ export const MultiSelection = Extension.create({
               );
             }
 
-            return nextRanges === prev.ranges ? prev : { ranges: nextRanges };
+            return nextRanges === prev.ranges
+              ? prev
+              : createMultiSelectionState(newState.doc, nextRanges);
           },
         },
 
         props: {
           decorations(state) {
-            const pluginState = multiSelectionPluginKey.getState(state);
-            if (!pluginState || pluginState.ranges.length === 0) {
-              return DecorationSet.empty;
-            }
-            const decos = pluginState.ranges.map((r) =>
-              Decoration.inline(r.from, r.to, { class: 'multi-selection-range' })
-            );
-            return DecorationSet.create(state.doc, decos);
+            return multiSelectionPluginKey.getState(state)?.decorations ?? DecorationSet.empty;
           },
 
           handleDOMEvents: {

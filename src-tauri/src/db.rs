@@ -74,6 +74,7 @@ fn ensure_column(conn: &Connection, table: &str, column: &str, ddl: &str) -> Res
 
 pub struct Database {
     conn: Mutex<Connection>,
+    pending_cache: Mutex<Option<(u64, bool)>>,
 }
 
 impl Database {
@@ -84,6 +85,7 @@ impl Database {
         let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
         let db = Self {
             conn: Mutex::new(conn),
+            pending_cache: Mutex::new(None),
         };
         db.init_schema()?;
         db.seed_default_section()?;
@@ -95,6 +97,7 @@ impl Database {
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
             PRAGMA busy_timeout = 5000;
             CREATE TABLE IF NOT EXISTS sections (
                 id TEXT PRIMARY KEY,
@@ -1057,8 +1060,7 @@ impl Database {
         Ok(format!("{:x}", Sha256::digest(data)))
     }
 
-    pub fn remember_drive_snapshot(&self, snapshot: &SyncSnapshot) -> Result<(), String> {
-        let hash = Self::snapshot_fingerprint(snapshot)?;
+    pub fn remember_drive_snapshot_hash(&self, hash: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute(
             "INSERT INTO oauth_config (key, value) VALUES ('drive_snapshot_hash', ?1)
@@ -1066,31 +1068,57 @@ impl Database {
             params![hash],
         )
         .map_err(|e| e.to_string())?;
+        let changes = conn.total_changes();
+        if let Ok(mut cache) = self.pending_cache.lock() {
+            *cache = Some((changes, false));
+        }
         Ok(())
     }
 
     pub fn has_pending_drive_changes(&self) -> Result<bool, String> {
-        let (stored_hash, snapshot) = {
-            let conn = self.conn.lock().map_err(|e| e.to_string())?;
-            let stored_hash: Option<String> = conn
-                .query_row(
-                    "SELECT value FROM oauth_config WHERE key = 'drive_snapshot_hash'",
-                    [],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|e| e.to_string())?;
-            let snapshot = Self::build_snapshot_on(&conn)?;
-            (stored_hash, snapshot)
-        };
-        match stored_hash {
-            Some(hash) => Ok(Self::snapshot_fingerprint(&snapshot)? != hash),
-            None => Ok(!snapshot.notes.is_empty()
-                || snapshot.sections.iter().any(|s| !s.is_default)
-                || snapshot.ui_settings.is_some()
-                || !snapshot.purged_note_ids.is_empty()
-                || !snapshot.purged_section_ids.is_empty()),
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let changes = conn.total_changes();
+        if let Ok(cache) = self.pending_cache.lock() {
+            if let Some((cached_changes, pending)) = *cache {
+                if cached_changes == changes {
+                    return Ok(pending);
+                }
+            }
         }
+        let stored_hash: Option<String> = conn
+            .query_row(
+                "SELECT value FROM oauth_config WHERE key = 'drive_snapshot_hash'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let snapshot = Self::build_snapshot_on(&conn)?;
+        drop(conn);
+
+        let pending = match stored_hash {
+            Some(hash) => Self::snapshot_fingerprint(&snapshot)? != hash,
+            None => {
+                !snapshot.notes.is_empty()
+                    || snapshot.sections.iter().any(|s| !s.is_default)
+                    || snapshot.ui_settings.is_some()
+                    || !snapshot.purged_note_ids.is_empty()
+                    || !snapshot.purged_section_ids.is_empty()
+            }
+        };
+        if let Ok(mut cache) = self.pending_cache.lock() {
+            *cache = Some((changes, pending));
+        }
+        Ok(pending)
+    }
+
+    fn prune_purged_items_on(conn: &Connection) -> Result<(), String> {
+        conn.execute(
+            "DELETE FROM purged_items WHERE rowid NOT IN (SELECT rowid FROM purged_items ORDER BY rowid DESC LIMIT 1000)",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     /// Merges remote Google Drive snapshot(s) into local SQLite atomically inside a single transaction
@@ -1126,6 +1154,7 @@ impl Database {
                     .map_err(|e| e.to_string())?;
             }
         }
+        Self::prune_purged_items_on(&tx)?;
 
         let (purged_secs, purged_notes) = Self::list_purged_ids_on(&tx)?;
         let purged_sec_set: HashSet<String> = purged_secs.into_iter().collect();

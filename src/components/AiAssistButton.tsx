@@ -1,6 +1,6 @@
 import { AI_CONFIG_UPDATED_EVENT } from '../services/aiPreferences';
 import { useAiModels } from './useAiModels';
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Sparkles,
@@ -20,7 +20,10 @@ import {
   ArrowLeft,
   FileAudio,
 } from 'lucide-react';
-import { AudioTranscribeModal } from './AudioTranscribeModal';
+
+const AudioTranscribeModal = lazy(() =>
+  import('./AudioTranscribeModal').then((m) => ({ default: m.AudioTranscribeModal }))
+);
 import {
   AI_ACTIONS,
   TRANSLATE_LANGUAGES,
@@ -146,6 +149,8 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
       return;
     }
 
+    let rafId = 0;
+
     const updatePosition = () => {
       const anchor = triggerRef.current;
       const menu = popoverRef.current;
@@ -208,32 +213,50 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
         maxHeight = maxAllowedHeight;
       }
 
-      setCoords({
-        top: Math.round(top),
-        left: Math.round(left),
-        maxHeight: Math.round(maxHeight),
-        ready: true,
+      const nextTop = Math.round(top);
+      const nextLeft = Math.round(left);
+      const nextMaxHeight = Math.round(maxHeight);
+      setCoords((prev) =>
+        prev.ready &&
+        prev.top === nextTop &&
+        prev.left === nextLeft &&
+        prev.maxHeight === nextMaxHeight
+          ? prev
+          : {
+              top: nextTop,
+              left: nextLeft,
+              maxHeight: nextMaxHeight,
+              ready: true,
+            }
+      );
+    };
+
+    const schedulePosition = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        updatePosition();
       });
     };
 
     updatePosition();
-    const raf = window.requestAnimationFrame(updatePosition);
+    schedulePosition();
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined' && popoverRef.current) {
-      ro = new ResizeObserver(updatePosition);
+      ro = new ResizeObserver(schedulePosition);
       ro.observe(popoverRef.current);
     }
-    window.addEventListener('resize', updatePosition);
-    window.addEventListener('scroll', updatePosition, true);
-    window.visualViewport?.addEventListener('resize', updatePosition);
-    window.visualViewport?.addEventListener('scroll', updatePosition);
+    window.addEventListener('resize', schedulePosition);
+    window.addEventListener('scroll', schedulePosition, { capture: true, passive: true });
+    window.visualViewport?.addEventListener('resize', schedulePosition);
+    window.visualViewport?.addEventListener('scroll', schedulePosition);
     return () => {
-      window.cancelAnimationFrame(raf);
+      if (rafId) window.cancelAnimationFrame(rafId);
       ro?.disconnect();
-      window.removeEventListener('resize', updatePosition);
-      window.removeEventListener('scroll', updatePosition, true);
-      window.visualViewport?.removeEventListener('resize', updatePosition);
-      window.visualViewport?.removeEventListener('scroll', updatePosition);
+      window.removeEventListener('resize', schedulePosition);
+      window.removeEventListener('scroll', schedulePosition, true);
+      window.visualViewport?.removeEventListener('resize', schedulePosition);
+      window.visualViewport?.removeEventListener('scroll', schedulePosition);
     };
   }, [open, loading, resultMarkdown, error]);
 
@@ -797,12 +820,16 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
           document.body
         )}
 
-      <AudioTranscribeModal
-        open={transcribeOpen}
-        initialProvider={audioProvider}
-        onApplyHtml={onApplyHtml}
-        onClose={() => setTranscribeOpen(false)}
-      />
+      {transcribeOpen && (
+        <Suspense fallback={null}>
+          <AudioTranscribeModal
+            open
+            initialProvider={audioProvider}
+            onApplyHtml={onApplyHtml}
+            onClose={() => setTranscribeOpen(false)}
+          />
+        </Suspense>
+      )}
     </>
   );
 };

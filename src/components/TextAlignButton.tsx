@@ -108,82 +108,86 @@ export const TextAlignButton: React.FC<TextAlignButtonProps> = ({
         onClose={() => setOpen(false)}
         className="m3-dropdown-menu align-picker-menu"
       >
-        <div className="m3-dropdown-header">Allineamento testo</div>
-        <div className="m3-dropdown-list">
-          <button
-            type="button"
-            className={`m3-dropdown-item ${activeAlign === 'left' ? 'active' : ''}`}
-            onClick={() => applyHorizontal('left')}
-          >
-            <span className="m3-dropdown-item-main">
-              <AlignLeft size={13} />
-              <span>Sinistra</span>
-            </span>
-            {activeAlign === 'left' && <Check size={12} />}
-          </button>
-          <button
-            type="button"
-            className={`m3-dropdown-item ${activeAlign === 'center' ? 'active' : ''}`}
-            onClick={() => applyHorizontal('center')}
-          >
-            <span className="m3-dropdown-item-main">
-              <AlignCenter size={13} />
-              <span>Centro</span>
-            </span>
-            {activeAlign === 'center' && <Check size={12} />}
-          </button>
-          <button
-            type="button"
-            className={`m3-dropdown-item ${activeAlign === 'right' ? 'active' : ''}`}
-            onClick={() => applyHorizontal('right')}
-          >
-            <span className="m3-dropdown-item-main">
-              <AlignRight size={13} />
-              <span>Destra</span>
-            </span>
-            {activeAlign === 'right' && <Check size={12} />}
-          </button>
-        </div>
-
-        {isInTable && (
+        {() => (
           <>
-            <div className="sync-copies-divider" />
-            <div className="m3-dropdown-header">Verticale nella cella</div>
+            <div className="m3-dropdown-header">Allineamento testo</div>
             <div className="m3-dropdown-list">
               <button
                 type="button"
-                className={`m3-dropdown-item ${activeVAlign === 'top' ? 'active' : ''}`}
-                onClick={() => applyVertical('top')}
+                className={`m3-dropdown-item ${activeAlign === 'left' ? 'active' : ''}`}
+                onClick={() => applyHorizontal('left')}
               >
                 <span className="m3-dropdown-item-main">
-                  <AlignVerticalJustifyStart size={13} />
-                  <span>In alto</span>
+                  <AlignLeft size={13} />
+                  <span>Sinistra</span>
                 </span>
-                {activeVAlign === 'top' && <Check size={12} />}
+                {activeAlign === 'left' && <Check size={12} />}
               </button>
               <button
                 type="button"
-                className={`m3-dropdown-item ${activeVAlign === 'middle' ? 'active' : ''}`}
-                onClick={() => applyVertical('middle')}
+                className={`m3-dropdown-item ${activeAlign === 'center' ? 'active' : ''}`}
+                onClick={() => applyHorizontal('center')}
               >
                 <span className="m3-dropdown-item-main">
-                  <AlignVerticalJustifyCenter size={13} />
-                  <span>Al centro</span>
+                  <AlignCenter size={13} />
+                  <span>Centro</span>
                 </span>
-                {activeVAlign === 'middle' && <Check size={12} />}
+                {activeAlign === 'center' && <Check size={12} />}
               </button>
               <button
                 type="button"
-                className={`m3-dropdown-item ${activeVAlign === 'bottom' ? 'active' : ''}`}
-                onClick={() => applyVertical('bottom')}
+                className={`m3-dropdown-item ${activeAlign === 'right' ? 'active' : ''}`}
+                onClick={() => applyHorizontal('right')}
               >
                 <span className="m3-dropdown-item-main">
-                  <AlignVerticalJustifyEnd size={13} />
-                  <span>In basso</span>
+                  <AlignRight size={13} />
+                  <span>Destra</span>
                 </span>
-                {activeVAlign === 'bottom' && <Check size={12} />}
+                {activeAlign === 'right' && <Check size={12} />}
               </button>
             </div>
+
+            {isInTable && (
+              <>
+                <div className="sync-copies-divider" />
+                <div className="m3-dropdown-header">Verticale nella cella</div>
+                <div className="m3-dropdown-list">
+                  <button
+                    type="button"
+                    className={`m3-dropdown-item ${activeVAlign === 'top' ? 'active' : ''}`}
+                    onClick={() => applyVertical('top')}
+                  >
+                    <span className="m3-dropdown-item-main">
+                      <AlignVerticalJustifyStart size={13} />
+                      <span>In alto</span>
+                    </span>
+                    {activeVAlign === 'top' && <Check size={12} />}
+                  </button>
+                  <button
+                    type="button"
+                    className={`m3-dropdown-item ${activeVAlign === 'middle' ? 'active' : ''}`}
+                    onClick={() => applyVertical('middle')}
+                  >
+                    <span className="m3-dropdown-item-main">
+                      <AlignVerticalJustifyCenter size={13} />
+                      <span>Al centro</span>
+                    </span>
+                    {activeVAlign === 'middle' && <Check size={12} />}
+                  </button>
+                  <button
+                    type="button"
+                    className={`m3-dropdown-item ${activeVAlign === 'bottom' ? 'active' : ''}`}
+                    onClick={() => applyVertical('bottom')}
+                  >
+                    <span className="m3-dropdown-item-main">
+                      <AlignVerticalJustifyEnd size={13} />
+                      <span>In basso</span>
+                    </span>
+                    {activeVAlign === 'bottom' && <Check size={12} />}
+                  </button>
+                </div>
+              </>
+            )}
           </>
         )}
       </ToolbarPopover>

@@ -560,10 +560,14 @@ button {
   height: 56px;
 }
 
-body.is-resizing-pane,
-body.is-resizing-pane * {
+body.is-resizing-pane {
   cursor: col-resize !important;
   user-select: none !important;
+}
+
+body.is-resizing-pane .ProseMirror,
+body.is-resizing-pane iframe {
+  pointer-events: none;
 }
 
 /* ==================== LEFT SIDEBAR ==================== */
@@ -2764,6 +2768,37 @@ body.is-resizing-pane * {
   caret-color: var(--accent);
 }
 
+.giornata-static-preview {
+  cursor: text;
+  outline: none;
+}
+
+.giornata-static-preview img.giorno-note-img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 10px;
+  margin: 8px 0;
+}
+
+.giornata-static-preview img.giorno-note-img[data-align='center'] {
+  margin-inline: auto;
+}
+
+.giornata-static-preview img.giorno-note-img[data-align='right'] {
+  margin-left: auto;
+}
+
+.giornata-static-preview img.giorno-note-img[data-align='float-left'] {
+  float: left;
+  margin: 4px 14px 8px 0;
+}
+
+.giornata-static-preview img.giorno-note-img[data-align='float-right'] {
+  float: right;
+  margin: 4px 0 8px 14px;
+}
+
 .giornata-empty-day-btn {
   display: inline-flex;
   align-items: center;
@@ -2889,8 +2924,7 @@ body.is-resizing-pane * {
   position: fixed;
   inset: 0;
   z-index: 55;
-  background: rgba(15, 18, 22, 0.42);
-  backdrop-filter: blur(5px);
+  background: rgba(15, 18, 22, 0.56);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2901,8 +2935,7 @@ body.is-resizing-pane * {
   position: fixed;
   inset: 0;
   z-index: 54;
-  background: rgba(15, 18, 22, 0.42);
-  backdrop-filter: blur(5px);
+  background: rgba(15, 18, 22, 0.56);
 }
 
 .editor-sheet.editor-sheet-fullscreen {
@@ -3958,8 +3991,7 @@ body.is-resizing-pane * {
 .note-date-fs-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(15, 18, 22, 0.45);
-  backdrop-filter: blur(4px);
+  background: rgba(15, 18, 22, 0.56);
   z-index: -1;
 }
 
@@ -7608,7 +7640,7 @@ body.is-resizing-pane * {
 /* ==================== MOBILE BREATHING ROOM & AUTO-HIDE TOPBAR ==================== */
 @media (max-width: 768px) {
   .top-bar {
-    transition: height 0.2s ease, opacity 0.16s ease, padding 0.2s ease;
+    transition: opacity 0.16s ease;
   }
 
   .app-shell.mobile-topbar-hidden .top-bar {
@@ -7824,12 +7856,6 @@ body.is-resizing-pane * {
   .giornata-note-card,
   .day-card {
     contain: layout style;
-    -webkit-transform: translateZ(0);
-  }
-
-  .giornata-day-header {
-    will-change: transform;
-    -webkit-transform: translateZ(0);
   }
 }
 
@@ -7884,8 +7910,7 @@ body.is-resizing-pane * {
     bottom: auto;
     height: var(--vvh, 100dvh);
     transform: translateY(var(--vvt, 0px));
-    transition: height 0.18s cubic-bezier(0.22, 1, 0.36, 1);
-    will-change: transform, height;
+    will-change: transform;
   }
 
   /* When virtual keyboard is open on iPhone, keep app below Dynamic Island/status bar and keep Giornata & NoteEditor headers visible */
@@ -7902,7 +7927,7 @@ body.is-resizing-pane * {
     overflow: hidden;
     border: none;
     pointer-events: none;
-    transition: height 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease;
+    transition: opacity 0.16s ease;
   }
 
   /* Extra bottom scroll space while keyboard is open so even the very last note scrolls cleanly above keyboard */
@@ -9378,8 +9403,7 @@ body.is-resizing-pane * {
   text-underline-offset: 2px;
   cursor: pointer;
 }
-[data-theme='dark'] .ProseMirror a,
-.dark .ProseMirror a {
+[data-theme='dark'] .ProseMirror a {
   color: #8ab4f8;
 }
 

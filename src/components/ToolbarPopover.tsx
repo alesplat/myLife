@@ -10,7 +10,7 @@ interface ToolbarPopoverProps {
   role?: string;
   ariaLabel?: string;
   align?: 'start' | 'end' | 'auto';
-  children: React.ReactNode;
+  children: React.ReactNode | (() => React.ReactNode);
 }
 
 export const ToolbarPopover: React.FC<ToolbarPopoverProps> = ({
@@ -39,6 +39,8 @@ export const ToolbarPopover: React.FC<ToolbarPopoverProps> = ({
       setCoords((prev) => (prev.ready ? { ...prev, ready: false } : prev));
       return;
     }
+
+    let rafId = 0;
 
     const updatePosition = () => {
       const anchor = anchorRef.current;
@@ -82,32 +84,49 @@ export const ToolbarPopover: React.FC<ToolbarPopoverProps> = ({
         top = Math.max(vpOffsetTop + margin, rect.top - Math.min(menuHeight, maxHeight) - 6);
       }
 
-      setCoords({
-        top: Math.round(top),
-        left: Math.round(left),
-        maxHeight,
-        ready: true,
+      const nextTop = Math.round(top);
+      const nextLeft = Math.round(left);
+      setCoords((prev) =>
+        prev.ready &&
+        prev.top === nextTop &&
+        prev.left === nextLeft &&
+        prev.maxHeight === maxHeight
+          ? prev
+          : {
+              top: nextTop,
+              left: nextLeft,
+              maxHeight,
+              ready: true,
+            }
+      );
+    };
+
+    const schedulePosition = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        updatePosition();
       });
     };
 
     updatePosition();
-    const raf = window.requestAnimationFrame(updatePosition);
+    schedulePosition();
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined' && menuRef.current) {
-      ro = new ResizeObserver(updatePosition);
+      ro = new ResizeObserver(schedulePosition);
       ro.observe(menuRef.current);
     }
-    window.addEventListener('resize', updatePosition);
-    window.addEventListener('scroll', updatePosition, true);
-    window.visualViewport?.addEventListener('resize', updatePosition);
-    window.visualViewport?.addEventListener('scroll', updatePosition);
+    window.addEventListener('resize', schedulePosition);
+    window.addEventListener('scroll', schedulePosition, { capture: true, passive: true });
+    window.visualViewport?.addEventListener('resize', schedulePosition);
+    window.visualViewport?.addEventListener('scroll', schedulePosition);
     return () => {
-      window.cancelAnimationFrame(raf);
+      if (rafId) window.cancelAnimationFrame(rafId);
       ro?.disconnect();
-      window.removeEventListener('resize', updatePosition);
-      window.removeEventListener('scroll', updatePosition, true);
-      window.visualViewport?.removeEventListener('resize', updatePosition);
-      window.visualViewport?.removeEventListener('scroll', updatePosition);
+      window.removeEventListener('resize', schedulePosition);
+      window.removeEventListener('scroll', schedulePosition, true);
+      window.visualViewport?.removeEventListener('resize', schedulePosition);
+      window.visualViewport?.removeEventListener('scroll', schedulePosition);
     };
   }, [open, anchorRef, align]);
 
@@ -165,7 +184,7 @@ export const ToolbarPopover: React.FC<ToolbarPopoverProps> = ({
         visibility: coords.ready ? 'visible' : 'hidden',
       }}
     >
-      {children}
+      {typeof children === 'function' ? children() : children}
     </div>,
     document.body
   );

@@ -1,5 +1,5 @@
 import { M3Select } from './M3Select';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   addMonths,
   eachDayOfInterval,
@@ -151,16 +151,27 @@ interface SearchResultItem {
   hasNotes?: boolean;
 }
 
-function hasRealNoteContent(html: string | undefined | null): boolean {
+const DATA_URI_ATTR_RE = /\b(?:src|href)\s*=\s*(?:"data:[^"]*"|'data:[^']*')/gi;
+
+function extractSearchPlainText(html: string | undefined | null): string {
+  if (!html) return '';
+  const withoutDataUris = html.includes('data:') ? html.replace(DATA_URI_ATTR_RE, '') : html;
+  return withoutDataUris
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function hasRealNoteContent(html: string | undefined | null, precomputedPlainText?: string): boolean {
   if (!html) return false;
   if (/<img\b/i.test(html) || /<table\b/i.test(html) || /data-note-textbox/i.test(html)) {
     return true;
   }
-  const plain = html
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/gi, '')
-    .replace(/\u200B/g, '')
-    .trim();
+  const plain =
+    precomputedPlainText !== undefined
+      ? precomputedPlainText.replace(/\u200B/g, '').trim()
+      : extractSearchPlainText(html).replace(/\u200B/g, '').trim();
   return plain.length > 0;
 }
 
@@ -213,9 +224,13 @@ function matchesCalendarFilter(ev: CalendarEvent | null | undefined, filter: str
   return true;
 }
 
-function buildTextSnippet(plainText: string, queryLower: string): string | undefined {
+function buildTextSnippet(
+  plainText: string,
+  plainTextLower: string,
+  queryLower: string
+): string | undefined {
   if (!queryLower || !plainText) return undefined;
-  const idx = plainText.toLowerCase().indexOf(queryLower);
+  const idx = plainTextLower.indexOf(queryLower);
   if (idx === -1) return undefined;
   const start = Math.max(0, idx - 42);
   const end = Math.min(plainText.length, idx + queryLower.length + 72);
@@ -239,6 +254,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onJumpToEvent,
 }) => {
   const [query, setQuery] = useState('');
+  const deferredQuery = useDeferredValue(query);
   const [showFilters, setShowFilters] = useState(false);
   const [openMenu, setOpenMenu] = useState<OpenSearchFilterMenu>(null);
   const filtersPanelRef = useRef<HTMLDivElement | null>(null);
@@ -591,63 +607,47 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     }
   };
 
-  const results = useMemo<SearchResultItem[]>(() => {
-    const q = query.trim().toLowerCase();
-    const activePeopleTokens = [
-      ...selectedPeople.map((p) => p.trim().toLowerCase()).filter(Boolean),
-      ...(personInput.trim() ? [personInput.trim().toLowerCase()] : []),
-    ];
-    const items: SearchResultItem[] = [];
-    const linkedEventIdsInNotes = new Set<string>();
-
-    const matchesSelectedCalendars = (ev: CalendarEvent | null | undefined): boolean => {
-      if (selectedCalendars.length === 0) return true;
-      if (!ev) return false;
-      return selectedCalendars.some((f) => matchesCalendarFilter(ev, f));
-    };
-
-    const matchesDateRange = (primaryIso: string, extraIsos: string[] = []): boolean => {
-      if (!dateFrom && !dateTo) return true;
-      const allDates = [primaryIso, ...extraIsos];
-      return allDates.some((d) => {
-        if (!d) return false;
-        if (dateFrom && d < dateFrom) return false;
-        if (dateTo && d > dateTo) return false;
-        return true;
-      });
-    };
-
-    const matchPeopleList = (people: string[]): { ok: boolean; matched: string[] } => {
-      if (activePeopleTokens.length === 0) {
-        const qMatched = q ? people.filter((p) => p.toLowerCase().includes(q)) : [];
-        return { ok: true, matched: qMatched };
+  // Pre-index notes once per data change so typing in Ctrl+K does zero HTML regex stripping per keystroke
+  const noteSearchIndex = useMemo(() => {
+    const hiddenByEnv = new Map<string, Set<string>>();
+    for (const env of environments) {
+      if (env.hiddenEventIds && env.hiddenEventIds.length > 0) {
+        hiddenByEnv.set(env.id, new Set(env.hiddenEventIds));
       }
-      const lowerPeople = people.map((p) => p.toLowerCase());
-      const tokenMatches = activePeopleTokens.map((tok) =>
-        lowerPeople.some((lp) => lp.includes(tok))
-      );
-      const ok =
-        peopleMatchMode === 'all' ? tokenMatches.every(Boolean) : tokenMatches.some(Boolean);
-      if (!ok) return { ok: false, matched: [] };
-      const matched = people.filter((p) => {
-        const lp = p.toLowerCase();
-        return activePeopleTokens.some((tok) => lp.includes(tok));
-      });
-      return { ok: true, matched };
-    };
+    }
 
-    // 1. Search Notes
+    const linkedEventIdsInActiveEnv = new Set<string>();
+    const entries: Array<{
+      note: Note;
+      envId: string;
+      envName: string;
+      secName: string;
+      secNameLower: string;
+      secColor: SectionColorKey;
+      mergedEv: CalendarEvent | null;
+      mergedEvTitleLower: string;
+      embeddedDates: string[];
+      people: string[];
+      peopleLower: string[];
+      plainText: string;
+      plainTextLower: string;
+      displayTitle: string;
+      displayTitleLower: string;
+      resolvedBadge?: ReturnType<typeof resolveCalendarBadge>;
+      hasNotes: boolean;
+    }> = [];
+
     for (const n of notes) {
       if (n.deleted) continue;
 
-      const nEnvId = getNoteEnvironmentId(n);
-      if (n.linkedEvent?.id && nEnvId === activeEnvironmentId) {
-        linkedEventIdsInNotes.add(n.linkedEvent.id);
-      }
+      const nEnvId =
+        n.sectionId === 'giornata'
+          ? n.environmentId || defaultEnvironmentId
+          : sectionMap.get(n.sectionId)?.environmentId || n.environmentId || defaultEnvironmentId;
 
-      if (envFilter !== '__all__' && nEnvId !== envFilter) continue;
-      if (sectionFilter !== '__all__' && n.sectionId !== sectionFilter) continue;
-      if (noteFilter !== '__all__' && n.id !== noteFilter) continue;
+      if (n.linkedEvent?.id && nEnvId === activeEnvironmentId) {
+        linkedEventIdsInActiveEnv.add(n.linkedEvent.id);
+      }
 
       const liveEv = n.linkedEvent ? liveEventById.get(n.linkedEvent.id) : undefined;
       const mergedEv: CalendarEvent | null = n.linkedEvent
@@ -674,7 +674,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
       const envObjForNote = envMap.get(nEnvId);
       if (mergedEv && n.sectionId === 'giornata') {
-        if (envObjForNote?.hiddenEventIds?.includes(mergedEv.id)) continue;
+        if (hiddenByEnv.get(nEnvId)?.has(mergedEv.id)) continue;
         if (
           !isCalendarEventEnabledInEnvironment(
             mergedEv,
@@ -688,67 +688,158 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         }
       }
 
-      if (!matchesSelectedCalendars(mergedEv)) continue;
-
-      const embeddedDates = extractEmbeddedDateIsos(n.contentHtml);
-      if (!matchesDateRange(n.dateIso, embeddedDates)) continue;
-
-      const people = getEventAllPeople(mergedEv);
-      const peopleCheck = matchPeopleList(people);
-      if (!peopleCheck.ok) continue;
-
       const sec = sectionMap.get(n.sectionId);
       const secName = sec?.name || 'Giornata';
-      const plainText = n.contentHtml
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/&nbsp;/gi, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
+      const embeddedDates = extractEmbeddedDateIsos(n.contentHtml);
+      const people = getEventAllPeople(mergedEv);
+      const plainText = extractSearchPlainText(n.contentHtml);
       const displayTitle =
         (mergedEv?.id && eventTitleOverrides[mergedEv.id]?.trim()) ||
         n.title.trim() ||
         mergedEv?.title?.trim() ||
         'Nota senza titolo';
-
-      if (q) {
-        const hit =
-          displayTitle.toLowerCase().includes(q) ||
-          plainText.toLowerCase().includes(q) ||
-          n.dateIso.includes(q) ||
-          embeddedDates.some((d) => d.includes(q)) ||
-          secName.toLowerCase().includes(q) ||
-          (mergedEv?.title.toLowerCase().includes(q) ?? false) ||
-          people.some((p) => p.toLowerCase().includes(q));
-        if (!hit) continue;
-      }
-
-      const envObj = envObjForNote;
       const resolvedBadge = mergedEv
         ? resolveCalendarBadge(mergedEv, availableGoogleCalendars)
         : undefined;
+
+      entries.push({
+        note: n,
+        envId: nEnvId,
+        envName: envObjForNote?.name || 'Lavoro',
+        secName,
+        secNameLower: secName.toLowerCase(),
+        secColor: sec?.color || 'sage',
+        mergedEv,
+        mergedEvTitleLower: mergedEv?.title ? mergedEv.title.toLowerCase() : '',
+        embeddedDates,
+        people,
+        peopleLower: people.map((p) => p.toLowerCase()),
+        plainText,
+        plainTextLower: plainText.toLowerCase(),
+        displayTitle,
+        displayTitleLower: displayTitle.toLowerCase(),
+        resolvedBadge,
+        hasNotes: hasRealNoteContent(n.contentHtml, plainText),
+      });
+    }
+
+    return { entries, linkedEventIdsInActiveEnv, hiddenByEnv };
+  }, [
+    notes,
+    environments,
+    sectionMap,
+    envMap,
+    liveEventById,
+    activeEnvironmentId,
+    defaultEnvironmentId,
+    globalGoogleCalendars,
+    availableGoogleCalendars,
+    eventTitleOverrides,
+  ]);
+
+  const results = useMemo<SearchResultItem[]>(() => {
+    const q = deferredQuery.trim().toLowerCase();
+    const activePeopleTokens = [
+      ...selectedPeople.map((p) => p.trim().toLowerCase()).filter(Boolean),
+      ...(personInput.trim() ? [personInput.trim().toLowerCase()] : []),
+    ];
+    const items: SearchResultItem[] = [];
+
+    const matchesSelectedCalendars = (ev: CalendarEvent | null | undefined): boolean => {
+      if (selectedCalendars.length === 0) return true;
+      if (!ev) return false;
+      return selectedCalendars.some((f) => matchesCalendarFilter(ev, f));
+    };
+
+    const matchesDateRange = (primaryIso: string, extraIsos: string[] = []): boolean => {
+      if (!dateFrom && !dateTo) return true;
+      const inRange = (d: string) => {
+        if (!d) return false;
+        if (dateFrom && d < dateFrom) return false;
+        if (dateTo && d > dateTo) return false;
+        return true;
+      };
+      if (inRange(primaryIso)) return true;
+      for (let i = 0; i < extraIsos.length; i++) {
+        if (inRange(extraIsos[i])) return true;
+      }
+      return false;
+    };
+
+    const matchPeopleList = (
+      people: string[],
+      lowerPeople: string[]
+    ): { ok: boolean; matched: string[] } => {
+      if (activePeopleTokens.length === 0) {
+        if (!q || people.length === 0) return { ok: true, matched: [] };
+        const qMatched: string[] = [];
+        for (let i = 0; i < people.length; i++) {
+          if (lowerPeople[i].includes(q)) qMatched.push(people[i]);
+        }
+        return { ok: true, matched: qMatched };
+      }
+      const tokenMatches = activePeopleTokens.map((tok) =>
+        lowerPeople.some((lp) => lp.includes(tok))
+      );
+      const ok =
+        peopleMatchMode === 'all' ? tokenMatches.every(Boolean) : tokenMatches.some(Boolean);
+      if (!ok) return { ok: false, matched: [] };
+      const matched: string[] = [];
+      for (let i = 0; i < people.length; i++) {
+        const lp = lowerPeople[i];
+        if (activePeopleTokens.some((tok) => lp.includes(tok))) {
+          matched.push(people[i]);
+        }
+      }
+      return { ok: true, matched };
+    };
+
+    // 1. Search Pre-Indexed Notes
+    for (const entry of noteSearchIndex.entries) {
+      const n = entry.note;
+      if (envFilter !== '__all__' && entry.envId !== envFilter) continue;
+      if (sectionFilter !== '__all__' && n.sectionId !== sectionFilter) continue;
+      if (noteFilter !== '__all__' && n.id !== noteFilter) continue;
+      if (!matchesSelectedCalendars(entry.mergedEv)) continue;
+      if (!matchesDateRange(n.dateIso, entry.embeddedDates)) continue;
+
+      const peopleCheck = matchPeopleList(entry.people, entry.peopleLower);
+      if (!peopleCheck.ok) continue;
+
+      if (q) {
+        const hit =
+          entry.displayTitleLower.includes(q) ||
+          entry.plainTextLower.includes(q) ||
+          n.dateIso.includes(q) ||
+          entry.embeddedDates.some((d) => d.includes(q)) ||
+          entry.secNameLower.includes(q) ||
+          entry.mergedEvTitleLower.includes(q) ||
+          entry.peopleLower.some((p) => p.includes(q));
+        if (!hit) continue;
+      }
 
       items.push({
         key: `note_${n.id}`,
         kind: 'note',
         note: n,
-        event: mergedEv || undefined,
-        title: displayTitle,
+        event: entry.mergedEv || undefined,
+        title: entry.displayTitle,
         dateIso: n.dateIso,
         sectionId: n.sectionId,
-        sectionName: secName,
-        sectionColor: sec?.color || 'sage',
-        envId: nEnvId,
-        envName: envObj?.name || 'Lavoro',
-        provider: mergedEv?.provider,
-        calendarLabel: resolvedBadge?.label,
-        calendarColor: resolvedBadge?.dotColor,
-        calendarStyle: resolvedBadge?.style,
-        people,
+        sectionName: entry.secName,
+        sectionColor: entry.secColor,
+        envId: entry.envId,
+        envName: entry.envName,
+        provider: entry.mergedEv?.provider,
+        calendarLabel: entry.resolvedBadge?.label,
+        calendarColor: entry.resolvedBadge?.dotColor,
+        calendarStyle: entry.resolvedBadge?.style,
+        people: entry.people,
         matchedPeople: peopleCheck.matched,
-        snippet: q ? buildTextSnippet(plainText, q) : undefined,
+        snippet: q ? buildTextSnippet(entry.plainText, entry.plainTextLower, q) : undefined,
         pinned: Boolean(n.pinned),
-        isCalendarEvent: Boolean(mergedEv),
-        hasNotes: hasRealNoteContent(n.contentHtml),
+        isCalendarEvent: Boolean(entry.mergedEv),
+        hasNotes: entry.hasNotes,
       });
     }
 
@@ -761,9 +852,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     if (includeLiveEvents) {
       const giornataSec = sectionMap.get('giornata');
       const activeEnvObj = envMap.get(activeEnvironmentId);
+      const hiddenActive = noteSearchIndex.hiddenByEnv.get(activeEnvironmentId);
       for (const ev of events) {
-        if (linkedEventIdsInNotes.has(ev.id)) continue;
-        if (activeEnvObj?.hiddenEventIds?.includes(ev.id)) continue;
+        if (noteSearchIndex.linkedEventIdsInActiveEnv.has(ev.id)) continue;
+        if (hiddenActive?.has(ev.id)) continue;
         if (
           !isCalendarEventEnabledInEnvironment(
             ev,
@@ -779,7 +871,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         if (!matchesDateRange(ev.dateIso)) continue;
 
         const people = getEventAllPeople(ev);
-        const peopleCheck = matchPeopleList(people);
+        const peopleLower = people.map((p) => p.toLowerCase());
+        const peopleCheck = matchPeopleList(people, peopleLower);
         if (!peopleCheck.ok) continue;
 
         const displayTitle = eventTitleOverrides[ev.id]?.trim() || ev.title || '(Senza titolo)';
@@ -790,7 +883,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             displayTitle.toLowerCase().includes(q) ||
             ev.dateIso.includes(q) ||
             resolvedBadge.label.toLowerCase().includes(q) ||
-            people.some((p) => p.toLowerCase().includes(q));
+            peopleLower.some((p) => p.includes(q));
           if (!hit) continue;
         }
 
@@ -821,9 +914,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       .sort((a, b) => b.dateIso.localeCompare(a.dateIso) || a.title.localeCompare(b.title, 'it'))
       .slice(0, 60);
   }, [
-    notes,
+    noteSearchIndex,
     events,
-    query,
+    deferredQuery,
     selectedPeople,
     personInput,
     peopleMatchMode,
@@ -837,7 +930,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     defaultEnvironmentId,
     sectionMap,
     envMap,
-    liveEventById,
     globalGoogleCalendars,
     availableGoogleCalendars,
     eventTitleOverrides,

@@ -1,6 +1,7 @@
 import { format, isValid, parseISO } from 'date-fns';
 import { it } from 'date-fns/locale';
 import { SECTION_PALETTES } from '../theme';
+import { sanitizeNoteHtml } from './sanitizeHtml';
 import type { Note, Section } from '../types';
 
 const WINDOWS_RESERVED_FILENAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
@@ -587,7 +588,7 @@ function sanitizeExportDom(root: HTMLElement): void {
 }
 
 function renderNoteContentHtml(html: string, accentColor: string, accentSubtle: string): string {
-  const doc = new DOMParser().parseFromString(html || '', 'text/html');
+  const doc = new DOMParser().parseFromString(sanitizeNoteHtml(html || ''), 'text/html');
   sanitizeExportDom(doc.body);
 
   // Transform TipTap task lists into Word-friendly clean checklists

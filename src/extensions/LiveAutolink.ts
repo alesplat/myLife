@@ -1,6 +1,6 @@
 import { Extension } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
-import type { Node as PMNode, MarkType } from '@tiptap/pm/model';
+import type { Mark, Node as PMNode, MarkType } from '@tiptap/pm/model';
 import type { Transaction } from '@tiptap/pm/state';
 import { find } from 'linkifyjs';
 
@@ -10,6 +10,7 @@ import { find } from 'linkifyjs';
  * edited and removes auto-generated links that are no longer valid URLs.
  */
 const key = new PluginKey('liveAutolink');
+const LINK_CANDIDATE_RE = /[.@:]/;
 
 /** Auto-generated if the href matches the visible URL/email text (or is an active edit of one). */
 function isAutoHref(href: string, text: string, allowPrefixEdit: boolean): boolean {
@@ -55,33 +56,55 @@ function processTextblock(
   if (block.type.spec.code || isInsideCodeBox(tr.doc, blockPos)) return;
   let text = '';
   const posAt: number[] = [];
+  const linkMarkAt: Array<Mark | null> = [];
+  const hasCodeAt: boolean[] = [];
+  const isTextAt: boolean[] = [];
+  let hasAnyLinkMark = false;
+
   block.forEach((child, offset) => {
     const start = blockPos + 1 + offset;
     if (child.isText && child.text) {
-      for (let i = 0; i < child.text.length; i++) posAt.push(start + i);
+      const linkMark = child.marks.find((m) => m.type === linkType) ?? null;
+      const hasCode = child.marks.some((m) => m.type.name === 'code');
+      if (linkMark) hasAnyLinkMark = true;
+      for (let i = 0; i < child.text.length; i++) {
+        posAt.push(start + i);
+        linkMarkAt.push(linkMark);
+        hasCodeAt.push(hasCode);
+        isTextAt.push(true);
+      }
       text += child.text;
     } else {
       posAt.push(start);
+      linkMarkAt.push(null);
+      hasCodeAt.push(false);
+      isTextAt.push(false);
       text += '\ufffc';
     }
   });
   if (!text.trim()) return;
+  if (!hasAnyLinkMark && !LINK_CANDIDATE_RE.test(text)) return;
 
-  const found = find(text).filter((m) => m.isLink && (m.type === 'url' || m.type === 'email'));
-  const valid = new Set(found.map((m) => `${m.start}:${m.end}`));
+  const found = LINK_CANDIDATE_RE.test(text)
+    ? find(text).filter((m) => m.isLink && (m.type === 'url' || m.type === 'email'))
+    : [];
+  const valid = found.length > 0 ? new Set(found.map((m) => `${m.start}:${m.end}`)) : null;
 
   // Remove stale auto-generated links (e.g. URL edited / partially deleted) during live edits
-  if (isLiveEdit) {
+  if (isLiveEdit && hasAnyLinkMark) {
     let i = 0;
     while (i < text.length) {
-      const pos = posAt[i];
-      const mark = tr.doc.nodeAt(pos)?.marks.find((m) => m.type === linkType);
-      if (!mark) { i++; continue; }
-      let j = i;
-      while (j < text.length && tr.doc.nodeAt(posAt[j])?.marks.some((m) => m.eq(mark))) j++;
+      const mark = linkMarkAt[i];
+      if (!mark) {
+        i++;
+        continue;
+      }
+      let j = i + 1;
+      while (j < text.length && linkMarkAt[j]?.eq(mark)) j++;
       const segText = text.slice(i, j);
-      if (isAutoHref(mark.attrs.href || '', segText, true) && !valid.has(`${i}:${j}`)) {
+      if (isAutoHref(mark.attrs.href || '', segText, true) && !(valid && valid.has(`${i}:${j}`))) {
         tr.removeMark(posAt[i], posAt[j - 1] + 1, linkType);
+        for (let k = i; k < j; k++) linkMarkAt[k] = null;
       }
       i = j;
     }
@@ -92,38 +115,48 @@ function processTextblock(
     const from = posAt[m.start];
     const to = posAt[m.end - 1] + 1;
     let hasCodeMark = false;
-    let existing: ReturnType<MarkType['isInSet']> = undefined;
-    tr.doc.nodesBetween(from, to, (n) => {
-      if (!n.isText) return;
-      if (n.marks.some((mk) => mk.type.name === 'code')) hasCodeMark = true;
-      if (!existing) {
-        const foundLink = n.marks.find((mk) => mk.type === linkType);
-        if (foundLink) existing = foundLink;
+    let existing: Mark | null = null;
+    for (let k = m.start; k < m.end; k++) {
+      if (!isTextAt[k]) continue;
+      if (hasCodeAt[k]) {
+        hasCodeMark = true;
+        break;
       }
-    });
+      if (!existing && linkMarkAt[k]) {
+        existing = linkMarkAt[k];
+      }
+    }
     if (hasCodeMark) continue;
 
     if (existing) {
       // On initial load, never overwrite existing links; during edits, only update auto-generated links
       if (!isLiveEdit) continue;
       let segStart = m.start;
-      while (segStart > 0 && tr.doc.nodeAt(posAt[segStart - 1])?.marks.some((mk) => mk.eq(existing!))) {
+      while (segStart > 0 && linkMarkAt[segStart - 1]?.eq(existing)) {
         segStart--;
       }
       let segEnd = m.start;
-      while (segEnd < text.length && tr.doc.nodeAt(posAt[segEnd])?.marks.some((mk) => mk.eq(existing!))) {
+      while (segEnd < text.length && linkMarkAt[segEnd]?.eq(existing)) {
         segEnd++;
       }
       if (!isAutoHref(existing.attrs.href || '', text.slice(segStart, segEnd), true)) continue;
     }
 
     let covered = true;
-    tr.doc.nodesBetween(from, to, (n) => {
-      if (n.isText && !n.marks.some((mk) => mk.type === linkType && mk.attrs.href === m.href)) covered = false;
-    });
+    for (let k = m.start; k < m.end; k++) {
+      if (isTextAt[k] && !(linkMarkAt[k] && linkMarkAt[k]!.attrs.href === m.href)) {
+        covered = false;
+        break;
+      }
+    }
     if (covered) continue;
+
+    const nextMark = linkType.create({ href: m.href });
     tr.removeMark(from, to, linkType);
-    tr.addMark(from, to, linkType.create({ href: m.href }));
+    tr.addMark(from, to, nextMark);
+    for (let k = m.start; k < m.end; k++) {
+      if (isTextAt[k]) linkMarkAt[k] = nextMark;
+    }
   }
 }
 

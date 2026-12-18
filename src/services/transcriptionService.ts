@@ -4,6 +4,7 @@ import {
   getActiveAudioModelName,
   getProviderDisplayName,
   resolveAiWorkerUrl,
+  resolveWorkerAiAuthHeaders,
   type AiConfig,
   type AiProvider,
 } from './aiService';
@@ -268,6 +269,8 @@ async function transcribeChunkWithGroq(
     form.append('provider', 'groq');
     res = await fetch(`${resolveAiWorkerUrl()}/ai/transcribe`, {
       method: 'POST',
+      credentials: 'include',
+      headers: await resolveWorkerAiAuthHeaders(),
       body: form,
       signal,
     });
@@ -322,10 +325,13 @@ async function transcribeChunkWithGemini(
 
     const callGeminiDirect = (withThinking: boolean) =>
       fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(trimmedKey)}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': trimmedKey,
+          },
           body: JSON.stringify({
             contents: [
               {
@@ -394,6 +400,8 @@ async function transcribeChunkWithGemini(
 
   const res = await fetch(`${resolveAiWorkerUrl()}/ai/transcribe`, {
     method: 'POST',
+    credentials: 'include',
+    headers: await resolveWorkerAiAuthHeaders(),
     body: form,
     signal,
   });

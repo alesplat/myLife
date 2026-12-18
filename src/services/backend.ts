@@ -438,7 +438,7 @@ function normalizeGoogleCalendars(
 }
 
 function normalizeUiSettings(raw: Partial<UiSettings> | null | undefined): UiSettings {
-  const base = buildDefaultUiSettings();
+  const base = buildCleanDefaultUiSettings();
   if (!raw || typeof raw !== 'object') return base;
   const sw = Number(raw.sidebarWidth);
   const nw = Number(raw.notesColWidth);
@@ -831,25 +831,65 @@ function readWebArchive(): Promise<void> {
   return queueWebArchive(refreshWebArchive);
 }
 
+function shallowNumberRecordEqual(
+  a: Record<string, number>,
+  b: Record<string, number>
+): boolean {
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (let i = 0; i < aKeys.length; i++) {
+    const k = aKeys[i];
+    if (a[k] !== b[k]) return false;
+  }
+  return true;
+}
+
 function writeWebArchive<T>(apply: () => T, clear = false): Promise<T> {
   pendingWebWrites += 1;
   return queueWebArchive(async () => {
     for (let attempt = 0; attempt < 12; attempt++) {
       await refreshWebArchive();
-      const saved = structuredClone(archiveMetadata());
+      const saved: WebArchiveMetadata = {
+        sections: memSections,
+        purged: memPurged,
+        dirty: {
+          sections: { ...memDirty.sections },
+          notes: { ...memDirty.notes },
+          purgedSections: { ...memDirty.purgedSections },
+          purgedNotes: { ...memDirty.purgedNotes },
+          uiSettingsRev: memDirty.uiSettingsRev,
+        },
+        uiSettings: memUiSettings,
+        revision: localRevision,
+        lastSyncedAt,
+        syncedNotes,
+        accountEpoch,
+      };
       const previousNotes = memNotes;
       try {
         const value = apply();
         const previousById = new Map(previousNotes.map((note) => [note.id, note]));
         const currentIds = new Set(memNotes.map((note) => note.id));
-        const changed = memNotes.filter((note) => {
-          const previous = previousById.get(note.id);
-          return previous !== note && JSON.stringify(previous) !== JSON.stringify(note);
-        });
+        const changed = memNotes.filter((note) => previousById.get(note.id) !== note);
         const removed = previousNotes.filter((note) => !currentIds.has(note.id)).map((note) => note.id);
         const metadata = archiveMetadata();
-        if (!clear && !changed.length && !removed.length &&
-            JSON.stringify(saved) === JSON.stringify(metadata)) return value;
+        const dirtyChanged =
+          saved.dirty.uiSettingsRev !== metadata.dirty.uiSettingsRev ||
+          !shallowNumberRecordEqual(saved.dirty.sections, metadata.dirty.sections) ||
+          !shallowNumberRecordEqual(saved.dirty.notes, metadata.dirty.notes) ||
+          !shallowNumberRecordEqual(saved.dirty.purgedSections, metadata.dirty.purgedSections) ||
+          !shallowNumberRecordEqual(saved.dirty.purgedNotes, metadata.dirty.purgedNotes);
+        const metaChanged =
+          saved.revision !== metadata.revision ||
+          saved.sections !== metadata.sections ||
+          saved.uiSettings !== metadata.uiSettings ||
+          saved.purged !== metadata.purged ||
+          saved.lastSyncedAt !== metadata.lastSyncedAt ||
+          saved.syncedNotes !== metadata.syncedNotes ||
+          saved.accountEpoch !== metadata.accountEpoch ||
+          dirtyChanged;
+        if (!clear && !changed.length && !removed.length && !metaChanged) return value;
         if (await webNoteStore.write(webGeneration, metadata, changed, removed, clear)) {
           webGeneration += 1;
           archiveChannel?.postMessage(webGeneration);
@@ -867,6 +907,13 @@ function writeWebArchive<T>(apply: () => T, clear = false): Promise<T> {
   }).finally(() => { pendingWebWrites -= 1; });
 }
 
+const MAX_PURGED_IDS = 1000;
+
+function capPurgedList(ids: string[]): string[] {
+  const unique = Array.from(new Set(ids));
+  return unique.length > MAX_PURGED_IDS ? unique.slice(unique.length - MAX_PURGED_IDS) : unique;
+}
+
 function recordPurgedIds(sectionIds: string[], noteIds: string[]): void {
   const validSecs = sectionIds.filter((id) => id && id !== 'giornata');
   const validNotes = noteIds.filter(Boolean);
@@ -881,8 +928,8 @@ function recordPurgedIds(sectionIds: string[], noteIds: string[]): void {
     memDirty.purgedNotes[nId] = rev;
   }
   memPurged = {
-    sections: Array.from(new Set([...memPurged.sections, ...validSecs])),
-    notes: Array.from(new Set([...memPurged.notes, ...validNotes])),
+    sections: capPurgedList([...memPurged.sections, ...validSecs]),
+    notes: capPurgedList([...memPurged.notes, ...validNotes]),
   };
 }
 
@@ -1920,6 +1967,7 @@ export const backend = {
       if (workerBase) {
         void fetch(`${workerBase}/oauth/logout`, {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ encrypted_session: session?.encryptedSession || undefined }),
         }).catch(() => {});
@@ -1929,7 +1977,13 @@ export const backend = {
     return navigator.locks
       ? navigator.locks.request(`${STORAGE_PREFIX}drive_sync`, logout)
       : logout();
+  },
 
+  async getWorkerSession(): Promise<string | null> {
+    if (isTauriRuntime()) {
+      return invoke<string | null>('get_worker_session').catch(() => null);
+    }
+    return getStoredWebSession('google')?.encryptedSession || null;
   },
 
   async syncGoogleDrive(mode: DriveSyncMode = 'normal'): Promise<ExtendedSyncResult> {

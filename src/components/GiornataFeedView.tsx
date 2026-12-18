@@ -69,7 +69,7 @@ import {
   exportSingleNotePdf,
 } from '../utils/exportNotes';
 import { NOTE_DRAG_MIME } from './CalendarColumn';
-import { SyncedCopiesBadge } from './SyncedCopiesBadge';
+import { SyncedCopiesBadge, buildSyncGroupIndex } from './SyncedCopiesBadge';
 import { EditableTimeChip } from './EditableTimeChip';
 import { TextColorButtons } from './TextColorButtons';
 import { TextAlignButton } from './TextAlignButton';
@@ -82,6 +82,7 @@ import { AiAssistButton } from './AiAssistButton';
 import { SelectionAiBubble } from './SelectionAiBubble';
 import { htmlToPlainText } from '../services/aiService';
 import { hasSyncedDateBlock, normalizeHtmlForEditorCompare } from '../utils/dateBlockSync';
+import { sanitizeNoteHtml } from '../utils/sanitizeHtml';
 import { createId } from '../utils/createId';
 import { isNoteContentEmpty } from '../utils/noteContent';
 import { resolveCalendarBadge } from '../utils/calendarBadge';
@@ -112,9 +113,32 @@ function timeSortKey(raw: string | undefined | null): number {
 }
 
 const NOTE_PREVIEW_HEIGHT = 248;
+const MAX_RECENT_LIVE_EDITORS = 4;
+
+/**
+ * Notes containing custom React NodeViews with absolute positioning, crops,
+ * code syntax highlighting, or embedded date blocks mount TipTap directly so
+ * their visuals match 1:1. All other notes use an ultra-fast sanitized HTML
+ * preview until clicked/focused.
+ */
+function needsLiveNodeViewPreview(html: string | undefined | null): boolean {
+  if (!html) return false;
+  return (
+    html.includes('data-note-textbox') ||
+    html.includes('data-align="free"') ||
+    html.includes('data-crop-') ||
+    html.includes('data-type="date-section"')
+  );
+}
+
+type PendingPreviewInteraction =
+  | { type: 'caret'; x: number; y: number }
+  | { type: 'checkbox'; index: number }
+  | { type: 'focus' };
 
 interface FeedNoteBodyProps {
   note: Note;
+  isLive: boolean;
   defaultNoteFontSize: number;
   defaultNoteFontFamily: string;
   defaultNoteLineHeight: string;
@@ -122,53 +146,54 @@ interface FeedNoteBodyProps {
   collapsible?: boolean;
   searchHighlightQuery?: string;
   searchHighlightToken?: number;
+  onActivate?: (noteId: string) => void;
+  onRequestMobileKbdBridge?: () => void;
   onPatchNote: (noteId: string, patch: NotePatch) => void;
   onEditorFocus: (editor: Editor, note: Note) => void;
   onEditorBlur?: (editor: Editor, note: Note, event?: FocusEvent) => void;
-  onSelectionStateChange: (editor: Editor) => void;
 }
 
-const FeedNoteBody: React.FC<FeedNoteBodyProps> = ({
+interface FeedNoteEditorProps {
+  note: Note;
+  noteTypography: { noteId: string; fontSize: number; fontFamily: string; lineHeight: string };
+  autoFocus: boolean;
+  collapsible: boolean;
+  searchHighlightQuery: string;
+  searchHighlightToken: number;
+  bodyRef: React.RefObject<HTMLDivElement | null>;
+  pendingInteractionRef: React.MutableRefObject<PendingPreviewInteraction | null>;
+  onPatchNote: (noteId: string, patch: NotePatch) => void;
+  onEditorFocus: (editor: Editor, note: Note) => void;
+  onEditorBlur?: (editor: Editor, note: Note, event?: FocusEvent) => void;
+  onOverflowChange: (overflows: boolean, shouldExpand: boolean) => void;
+}
+
+const FeedNoteEditor: React.FC<FeedNoteEditorProps> = ({
   note,
-  defaultNoteFontSize,
-  defaultNoteFontFamily,
-  defaultNoteLineHeight,
-  autoFocus = false,
-  collapsible = false,
-  searchHighlightQuery = '',
-  searchHighlightToken = 0,
+  noteTypography,
+  autoFocus,
+  collapsible,
+  searchHighlightQuery,
+  searchHighlightToken,
+  bodyRef,
+  pendingInteractionRef,
   onPatchNote,
   onEditorFocus,
   onEditorBlur,
-  onSelectionStateChange,
+  onOverflowChange,
 }) => {
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const scrollAfterCollapse = useRef(false);
-  const [hasOverflow, setHasOverflow] = useState(false);
-  const [expanded, setExpanded] = useState(false);
   const lockedNoteId = note.id;
   const noteRef = useRef<Note>(note);
   noteRef.current = note;
   const onPatchNoteRef = useRef(onPatchNote);
   const onEditorFocusRef = useRef(onEditorFocus);
   const onEditorBlurRef = useRef(onEditorBlur);
-  const onSelectionStateChangeRef = useRef(onSelectionStateChange);
+  const onOverflowChangeRef = useRef(onOverflowChange);
   onPatchNoteRef.current = onPatchNote;
   onEditorFocusRef.current = onEditorFocus;
   onEditorBlurRef.current = onEditorBlur;
-  onSelectionStateChangeRef.current = onSelectionStateChange;
-  const typographyNote = hasUnwrittenEventComment(note) ? null : note;
-  const fontSize = typographyNote?.defaultFontSize ?? defaultNoteFontSize;
-  const fontFamily = typographyNote?.defaultFontFamily ?? defaultNoteFontFamily;
-  const lineHeight = typographyNote?.defaultLineHeight ?? defaultNoteLineHeight;
-  const noteTypography = useMemo(
-    () => ({ noteId: note.id, fontSize, fontFamily, lineHeight }),
-    [note.id, fontSize, fontFamily, lineHeight]
-  );
-  const noteTypographyVars = useMemo(
-    () => buildNoteTypographyVars(fontSize, fontFamily, lineHeight) as React.CSSProperties,
-    [fontSize, fontFamily, lineHeight]
-  );
+  onOverflowChangeRef.current = onOverflowChange;
+
   const initialContentRef = useRef<string>(note.contentHtml || '');
   const lastKnownHtmlRef = useRef<string>(note.contentHtml || '');
   const lastIncomingHtmlRef = useRef<string>(note.contentHtml || '');
@@ -181,18 +206,12 @@ const FeedNoteBody: React.FC<FeedNoteBodyProps> = ({
     autofocus: autoFocus ? 'end' : false,
     onFocus: ({ editor: ed }) => {
       if (bodyRef.current && bodyRef.current.scrollHeight > NOTE_PREVIEW_HEIGHT) {
-        setExpanded(true);
+        onOverflowChangeRef.current(true, true);
       }
       onEditorFocusRef.current(ed, noteRef.current);
-      onSelectionStateChangeRef.current(ed);
     },
     onBlur: ({ editor: ed, event }) => {
       onEditorBlurRef.current?.(ed, noteRef.current, event);
-    },
-    onSelectionUpdate: ({ editor: ed }) => {
-      if (ed.isFocused) {
-        onSelectionStateChangeRef.current(ed);
-      }
     },
     onUpdate: ({ editor: ed }) => {
       if (isApplyingRemoteRef.current) return;
@@ -203,6 +222,61 @@ const FeedNoteBody: React.FC<FeedNoteBodyProps> = ({
       }
     },
   });
+
+  // Apply click-to-caret / first-click checkbox handoff captured from static preview
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const pending = pendingInteractionRef.current;
+    if (!pending) return;
+    pendingInteractionRef.current = null;
+    const isMobile = window.innerWidth <= 768;
+
+    if (pending.type === 'checkbox') {
+      let seen = 0;
+      let targetPos = -1;
+      let currentChecked = false;
+      editor.state.doc.descendants((node, pos) => {
+        if (targetPos >= 0) return false;
+        if (node.type.name === 'taskItem') {
+          if (seen === pending.index) {
+            targetPos = pos;
+            currentChecked = Boolean(node.attrs.checked);
+            return false;
+          }
+          seen += 1;
+        }
+        return true;
+      });
+      if (targetPos >= 0) {
+        const targetNode = editor.state.doc.nodeAt(targetPos);
+        if (targetNode) {
+          editor.view.dispatch(
+            editor.state.tr.setNodeMarkup(targetPos, undefined, {
+              ...targetNode.attrs,
+              checked: !currentChecked,
+            })
+          );
+        }
+      }
+      return;
+    }
+
+    if (pending.type === 'caret') {
+      const hit = editor.view.posAtCoords({ left: pending.x, top: pending.y });
+      editor.commands.focus(hit ? hit.pos : 'end', { scrollIntoView: false });
+      if (isMobile) {
+        requestAnimationFrame(() => {
+          if (!editor.isDestroyed) {
+            const retryHit = editor.view.posAtCoords({ left: pending.x, top: pending.y });
+            editor.commands.focus(retryHit ? retryHit.pos : 'end', { scrollIntoView: false });
+          }
+        });
+      }
+      return;
+    }
+
+    editor.commands.focus('end', isMobile ? { scrollIntoView: false } : undefined);
+  }, [editor, pendingInteractionRef]);
 
   // Ensure editor receives focus immediately when autoFocus is requested (including mobile keyboard handoff)
   useEffect(() => {
@@ -223,6 +297,7 @@ const FeedNoteBody: React.FC<FeedNoteBodyProps> = ({
     const incomingHtml = note.contentHtml || '';
     if (incomingHtml === lastIncomingHtmlRef.current) return;
     lastIncomingHtmlRef.current = incomingHtml;
+    if (incomingHtml === lastKnownHtmlRef.current) return;
 
     const currentEditorHtml = editor.getHTML();
     const normIncoming = normalizeHtmlForEditorCompare(incomingHtml);
@@ -257,14 +332,151 @@ const FeedNoteBody: React.FC<FeedNoteBodyProps> = ({
     if (!collapsible || !body) return;
     const measure = () => {
       const overflows = body.scrollHeight > NOTE_PREVIEW_HEIGHT;
-      setHasOverflow(overflows);
-      if (overflows && editor?.isFocused) setExpanded(true);
+      onOverflowChangeRef.current(overflows, Boolean(overflows && editor?.isFocused));
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(body);
     return () => observer.disconnect();
-  }, [collapsible, editor]);
+  }, [collapsible, editor, bodyRef]);
+
+  return (
+    <NoteTypographyContext.Provider value={noteTypography}>
+      <EditorContent editor={editor} />
+    </NoteTypographyContext.Provider>
+  );
+};
+
+interface FeedNoteStaticPreviewProps {
+  noteId: string;
+  contentHtml: string;
+  collapsible: boolean;
+  bodyRef: React.RefObject<HTMLDivElement | null>;
+  pendingInteractionRef: React.MutableRefObject<PendingPreviewInteraction | null>;
+  onActivate?: (noteId: string) => void;
+  onRequestMobileKbdBridge?: () => void;
+  onOverflowChange: (overflows: boolean, shouldExpand: boolean) => void;
+}
+
+const FeedNoteStaticPreview: React.FC<FeedNoteStaticPreviewProps> = React.memo(({
+  noteId,
+  contentHtml,
+  collapsible,
+  bodyRef,
+  pendingInteractionRef,
+  onActivate,
+  onRequestMobileKbdBridge,
+  onOverflowChange,
+}) => {
+  const sanitizedHtml = useMemo(
+    () => (contentHtml ? sanitizeNoteHtml(contentHtml) : '<p></p>'),
+    [contentHtml]
+  );
+  const onOverflowChangeRef = useRef(onOverflowChange);
+  onOverflowChangeRef.current = onOverflowChange;
+
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (!collapsible || !body) return;
+    onOverflowChangeRef.current(body.scrollHeight > NOTE_PREVIEW_HEIGHT, false);
+  }, [collapsible, sanitizedHtml, bodyRef]);
+
+  const handleLoadCapture = () => {
+    const body = bodyRef.current;
+    if (!collapsible || !body) return;
+    if (body.scrollHeight > NOTE_PREVIEW_HEIGHT) {
+      onOverflowChangeRef.current(true, false);
+    }
+  };
+
+  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 && event.pointerType === 'mouse') return;
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+    if (target.closest('a[href]')) return;
+
+    const checkboxEl = (
+      target.closest('input[type="checkbox"]') ||
+      target.closest('li[data-type="taskItem"] > label')?.querySelector('input[type="checkbox"]')
+    ) as HTMLInputElement | null;
+
+    if (checkboxEl && bodyRef.current) {
+      event.preventDefault();
+      event.stopPropagation();
+      const allCheckboxes = Array.from(
+        bodyRef.current.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')
+      );
+      const index = allCheckboxes.indexOf(checkboxEl);
+      if (index >= 0) {
+        pendingInteractionRef.current = { type: 'checkbox', index };
+        onActivate?.(noteId);
+        return;
+      }
+    }
+
+    pendingInteractionRef.current = { type: 'caret', x: event.clientX, y: event.clientY };
+    onRequestMobileKbdBridge?.();
+    onActivate?.(noteId);
+  };
+
+  const handleFocus = () => {
+    if (!pendingInteractionRef.current) {
+      pendingInteractionRef.current = { type: 'focus' };
+    }
+    onActivate?.(noteId);
+  };
+
+  return (
+    <div
+      className="tiptap ProseMirror giornata-static-preview"
+      tabIndex={0}
+      onPointerDown={handlePointerDown}
+      onFocus={handleFocus}
+      onLoadCapture={handleLoadCapture}
+      dangerouslySetInnerHTML={{ __html: sanitizedHtml }}
+    />
+  );
+});
+
+const FeedNoteBody: React.FC<FeedNoteBodyProps> = React.memo(({
+  note,
+  isLive,
+  defaultNoteFontSize,
+  defaultNoteFontFamily,
+  defaultNoteLineHeight,
+  autoFocus = false,
+  collapsible = false,
+  searchHighlightQuery = '',
+  searchHighlightToken = 0,
+  onActivate,
+  onRequestMobileKbdBridge,
+  onPatchNote,
+  onEditorFocus,
+  onEditorBlur,
+}) => {
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const scrollAfterCollapse = useRef(false);
+  const pendingInteractionRef = useRef<PendingPreviewInteraction | null>(null);
+  const [hasOverflow, setHasOverflow] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+
+  const typographyNote = hasUnwrittenEventComment(note) ? null : note;
+  const fontSize = typographyNote?.defaultFontSize ?? defaultNoteFontSize;
+  const fontFamily = typographyNote?.defaultFontFamily ?? defaultNoteFontFamily;
+  const lineHeight = typographyNote?.defaultLineHeight ?? defaultNoteLineHeight;
+  const noteTypography = useMemo(
+    () => ({ noteId: note.id, fontSize, fontFamily, lineHeight }),
+    [note.id, fontSize, fontFamily, lineHeight]
+  );
+  const noteTypographyVars = useMemo(
+    () => buildNoteTypographyVars(fontSize, fontFamily, lineHeight) as React.CSSProperties,
+    [fontSize, fontFamily, lineHeight]
+  );
+
+  const handleOverflowChange = useCallback((overflows: boolean, shouldExpand: boolean) => {
+    setHasOverflow((prev) => (prev === overflows ? prev : overflows));
+    if (shouldExpand) setExpanded(true);
+  }, []);
 
   useEffect(() => {
     if (collapsible && searchHighlightToken && searchHighlightQuery) setExpanded(true);
@@ -281,6 +493,7 @@ const FeedNoteBody: React.FC<FeedNoteBodyProps> = ({
     const headerHeight = dayHeader?.getBoundingClientRect().height ?? 0;
     feed.scrollTop += card.getBoundingClientRect().top - feed.getBoundingClientRect().top - headerHeight - 8;
   }, [collapsed]);
+
   return (
     <div className="giornata-note-body" style={noteTypographyVars}>
       <div
@@ -288,9 +501,33 @@ const FeedNoteBody: React.FC<FeedNoteBodyProps> = ({
         style={collapsed ? { maxHeight: NOTE_PREVIEW_HEIGHT } : undefined}
       >
         <div ref={bodyRef}>
-          <NoteTypographyContext.Provider value={noteTypography}>
-            <EditorContent editor={editor} />
-          </NoteTypographyContext.Provider>
+          {isLive ? (
+            <FeedNoteEditor
+              note={note}
+              noteTypography={noteTypography}
+              autoFocus={autoFocus}
+              collapsible={collapsible}
+              searchHighlightQuery={searchHighlightQuery}
+              searchHighlightToken={searchHighlightToken}
+              bodyRef={bodyRef}
+              pendingInteractionRef={pendingInteractionRef}
+              onPatchNote={onPatchNote}
+              onEditorFocus={onEditorFocus}
+              onEditorBlur={onEditorBlur}
+              onOverflowChange={handleOverflowChange}
+            />
+          ) : (
+            <FeedNoteStaticPreview
+              noteId={note.id}
+              contentHtml={note.contentHtml || ''}
+              collapsible={collapsible}
+              bodyRef={bodyRef}
+              pendingInteractionRef={pendingInteractionRef}
+              onActivate={onActivate}
+              onRequestMobileKbdBridge={onRequestMobileKbdBridge}
+              onOverflowChange={handleOverflowChange}
+            />
+          )}
         </div>
       </div>
       {collapsible && hasOverflow && (
@@ -306,7 +543,310 @@ const FeedNoteBody: React.FC<FeedNoteBodyProps> = ({
       )}
     </div>
   );
-};
+});
+
+interface GiornataFormattingToolbarProps {
+  editor: Editor | null;
+  baseFontSize: number;
+  baseFontFamily: string;
+  baseLineHeight: string;
+  onPickImage: () => void;
+  toolbarRef?: React.RefObject<HTMLDivElement | null>;
+  style?: React.CSSProperties;
+  compactMobile?: boolean;
+}
+
+const GiornataFormattingToolbar: React.FC<GiornataFormattingToolbarProps> = React.memo(({
+  editor,
+  baseFontSize,
+  baseFontFamily,
+  baseLineHeight,
+  onPickImage,
+  toolbarRef,
+  style,
+  compactMobile = false,
+}) => {
+  const [selectionFontSize, setSelectionFontSize] = useState<number>(baseFontSize);
+  const [selectionFontFamily, setSelectionFontFamily] = useState<string>(baseFontFamily);
+  const [selectionLineHeight, setSelectionLineHeight] = useState<string>(baseLineHeight);
+  const [, setToolbarTick] = useState(0);
+  const [mobileToolsExpanded, setMobileToolsExpanded] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    compactMobile && typeof window !== 'undefined'
+      ? window.matchMedia('(max-width: 768px)').matches
+      : false
+  );
+
+  useEffect(() => {
+    if (!compactMobile) {
+      setIsMobileViewport(false);
+      return;
+    }
+    const mq = window.matchMedia('(max-width: 768px)');
+    const onChange = () => setIsMobileViewport(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [compactMobile]);
+
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) {
+      setSelectionFontSize(baseFontSize);
+      setSelectionFontFamily(baseFontFamily);
+      setSelectionLineHeight(baseLineHeight);
+      return;
+    }
+
+    let rafId = 0;
+    const syncToolbar = () => {
+      if (editor.isDestroyed) return;
+      setSelectionFontSize(getSelectionFontSize(editor, baseFontSize));
+
+      const ffAttrs = editor.getAttributes('fontFamily');
+      if (ffAttrs?.family) {
+        setSelectionFontFamily(String(ffAttrs.family));
+      } else if (editor.isActive('resizableTextBox', { isCode: true })) {
+        setSelectionFontFamily(INCONSOLATA_FONT_FAMILY);
+      } else {
+        setSelectionFontFamily(baseFontFamily);
+      }
+
+      const pAttrs = editor.getAttributes('paragraph');
+      setSelectionLineHeight(
+        pAttrs?.lineHeight ? String(pAttrs.lineHeight) : baseLineHeight
+      );
+      setToolbarTick((t) => t + 1);
+    };
+
+    const scheduleSync = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        syncToolbar();
+      });
+    };
+
+    syncToolbar();
+    editor.on('transaction', scheduleSync);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      editor.off('transaction', scheduleSync);
+    };
+  }, [editor, baseFontSize, baseFontFamily, baseLineHeight]);
+
+  const editorReady = Boolean(editor && !editor.isDestroyed);
+  const showExtraTools = !compactMobile || !isMobileViewport || mobileToolsExpanded;
+
+  const toggleActiveMark = (mark: 'bold' | 'italic' | 'underline' | 'strike') => {
+    if (!editor || editor.isDestroyed) return;
+    if (hasMultiSelection(editor)) {
+      toggleMarkAcrossSelections(editor, mark);
+    } else if (mark === 'bold') {
+      editor.chain().focus().toggleBold().run();
+    } else if (mark === 'italic') {
+      editor.chain().focus().toggleItalic().run();
+    } else if (mark === 'underline') {
+      editor.chain().focus().toggleUnderline().run();
+    } else {
+      editor.chain().focus().toggleStrike().run();
+    }
+    setToolbarTick((t) => t + 1);
+  };
+
+  const applySelectionFontFamily = (nextFamily: string) => {
+    setSelectionFontFamily(nextFamily);
+    if (!editor || editor.isDestroyed) return;
+    const isDefault = nextFamily === baseFontFamily;
+    const resolvedVal = nextFamily === DEFAULT_FONT_FAMILY ? 'var(--font-sans)' : nextFamily;
+    if (hasMultiSelection(editor)) {
+      setFontFamilyAcrossSelections(editor, isDefault ? null : resolvedVal);
+      setToolbarTick((t) => t + 1);
+      return;
+    }
+    if (isDefault) {
+      editor.chain().focus().unsetFontFamily().run();
+    } else {
+      editor.chain().focus().setFontFamily(resolvedVal).run();
+    }
+    setToolbarTick((t) => t + 1);
+  };
+
+  const applySelectionFontSize = (nextPx: number) => {
+    const clamped = Math.min(36, Math.max(10, nextPx));
+    setSelectionFontSize(clamped);
+    if (!editor || editor.isDestroyed) return;
+    if (hasMultiSelection(editor)) {
+      setFontSizeAcrossSelections(
+        editor,
+        clamped === baseFontSize ? null : `${clamped}px`
+      );
+      setToolbarTick((t) => t + 1);
+      return;
+    }
+    if (clamped === baseFontSize) {
+      editor.chain().focus().unsetFontSize().run();
+    } else {
+      editor.chain().focus().setFontSize(`${clamped}px`).run();
+    }
+    setToolbarTick((t) => t + 1);
+  };
+
+  const applySelectionLineHeight = (nextLh: string) => {
+    setSelectionLineHeight(nextLh);
+    if (!editor || editor.isDestroyed) return;
+    if (hasMultiSelection(editor)) {
+      setLineHeightAcrossSelections(
+        editor,
+        nextLh === baseLineHeight ? null : nextLh
+      );
+      setToolbarTick((t) => t + 1);
+      return;
+    }
+    if (nextLh === baseLineHeight) {
+      editor.chain().focus().unsetLineHeight().run();
+    } else {
+      editor.chain().focus().setLineHeight(nextLh).run();
+    }
+    setToolbarTick((t) => t + 1);
+  };
+
+  const bumpTick = useCallback(() => setToolbarTick((t) => t + 1), []);
+
+  const toolbarClassName = compactMobile
+    ? `m3-toolbar giornata-toolbar ${editorReady ? '' : 'idle'} ${
+        mobileToolsExpanded ? 'mobile-expanded' : ''
+      }`
+    : 'm3-toolbar';
+
+  return (
+    <div
+      className={toolbarClassName}
+      ref={toolbarRef}
+      style={style}
+      role="toolbar"
+      aria-label="Formattazione testo"
+      aria-disabled={!editorReady}
+    >
+      {showExtraTools && (
+        <span className={compactMobile ? 'tb-mobile-extra-inline' : undefined} style={!compactMobile ? { display: 'contents' } : undefined}>
+          <TypographyMenuButton
+            selectionFontFamily={selectionFontFamily}
+            selectionFontSize={selectionFontSize}
+            selectionLineHeight={selectionLineHeight}
+            baseFontFamily={baseFontFamily}
+            baseFontSize={baseFontSize}
+            baseLineHeight={baseLineHeight}
+            disabled={!editorReady}
+            onChangeFontFamily={applySelectionFontFamily}
+            onChangeFontSize={applySelectionFontSize}
+            onChangeLineHeight={applySelectionLineHeight}
+          />
+          <span className="tb-divider" />
+        </span>
+      )}
+
+      <button
+        type="button"
+        className={`tb-btn ${editorReady && editor?.isActive('bold') ? 'active' : ''}`}
+        disabled={!editorReady}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => toggleActiveMark('bold')}
+        title="Grassetto (Ctrl+B)"
+      >
+        <Bold size={14} />
+      </button>
+      <button
+        type="button"
+        className={`tb-btn ${editorReady && editor?.isActive('italic') ? 'active' : ''}`}
+        disabled={!editorReady}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => toggleActiveMark('italic')}
+        title="Corsivo (Ctrl+I)"
+      >
+        <Italic size={14} />
+      </button>
+      {showExtraTools && (
+        <span className={compactMobile ? 'tb-mobile-extra-inline' : undefined} style={!compactMobile ? { display: 'contents' } : undefined}>
+          <button
+            type="button"
+            className={`tb-btn ${editorReady && editor?.isActive('underline') ? 'active' : ''}`}
+            disabled={!editorReady}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => toggleActiveMark('underline')}
+            title="Sottolineato (Ctrl+U)"
+          >
+            <UnderlineIcon size={14} />
+          </button>
+          <button
+            type="button"
+            className={`tb-btn ${editorReady && editor?.isActive('strike') ? 'active' : ''}`}
+            disabled={!editorReady}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => toggleActiveMark('strike')}
+            title="Barrato (Ctrl+Shift+S)"
+          >
+            <Strikethrough size={14} />
+          </button>
+
+          <TextColorButtons
+            editor={editor}
+            iconSize={14}
+            onApplied={bumpTick}
+          />
+          <TextAlignButton
+            editor={editor}
+            iconSize={14}
+            onApplied={bumpTick}
+          />
+        </span>
+      )}
+
+      <span className="tb-divider" />
+
+      <button
+        type="button"
+        className={`tb-btn ${editorReady && editor?.isActive('taskList') ? 'active' : ''}`}
+        disabled={!editorReady}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => editor?.chain().focus().toggleTaskList().run()}
+        title="Checkbox / Checklist"
+      >
+        <CheckSquare size={14} />
+      </button>
+      <BulletListButton
+        editor={editor}
+        iconSize={14}
+        onApplied={bumpTick}
+      />
+      <SymbolPickerButton editor={editor} />
+
+      {showExtraTools && (
+        <span className={compactMobile ? 'tb-mobile-extra-inline' : undefined} style={!compactMobile ? { display: 'contents' } : undefined}>
+          <span className="tb-divider" />
+          <InsertMenuButton
+            editor={editor}
+            onPickImage={onPickImage}
+            onApplied={bumpTick}
+          />
+        </span>
+      )}
+
+      {compactMobile && (
+        <button
+          type="button"
+          className={`tb-link-btn mobile-toolbar-more-btn ${mobileToolsExpanded ? 'active' : ''}`}
+          disabled={!editorReady}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => setMobileToolsExpanded((v) => !v)}
+          title={mobileToolsExpanded ? 'Nascondi strumenti aggiuntivi' : 'Mostra tutti gli strumenti di formattazione'}
+        >
+          <SlidersHorizontal size={13} />
+          <span>{mobileToolsExpanded ? 'Meno' : 'Strumenti'}</span>
+        </button>
+      )}
+    </div>
+  );
+});
 
 const NoteTrashButton = ({ onDelete }: { onDelete: () => void }) => (
   <button
@@ -329,6 +869,7 @@ interface NoteQuickActionsProps {
   section: Section;
   sections: Section[];
   allNotes: Note[];
+  syncGroupIndex?: Map<string, Note[]>;
   onTransferNote?: (note: Note) => void;
   onOpenFullscreen?: (note: Note) => void;
   onStoredAction?: (action: () => void) => void;
@@ -344,11 +885,12 @@ interface NoteQuickActionsProps {
   onRequestDeleteNote: (note: Note) => void;
 }
 
-const NoteQuickActions: React.FC<NoteQuickActionsProps> = ({
+const NoteQuickActions: React.FC<NoteQuickActionsProps> = React.memo(({
   note,
   section,
   sections,
   allNotes,
+  syncGroupIndex,
   onTransferNote,
   onOpenFullscreen,
   onStoredAction,
@@ -422,13 +964,17 @@ const NoteQuickActions: React.FC<NoteQuickActionsProps> = ({
     onOpenLinkSync &&
       !(
         note.syncGroupId &&
-        allNotes.some(
-          (n) =>
-            !n.deleted &&
-            n.id !== note.id &&
-            (n.syncGroupId === note.syncGroupId ||
-              hasSyncedDateBlock(n.contentHtml, note.syncGroupId!))
-        )
+        (syncGroupIndex
+          ? (syncGroupIndex.get(note.syncGroupId) || []).some(
+              (n) => !n.deleted && n.id !== note.id
+            )
+          : allNotes.some(
+              (n) =>
+                !n.deleted &&
+                n.id !== note.id &&
+                (n.syncGroupId === note.syncGroupId ||
+                  hasSyncedDateBlock(n.contentHtml, note.syncGroupId!))
+            ))
       )
   );
 
@@ -989,7 +1535,7 @@ const NoteQuickActions: React.FC<NoteQuickActionsProps> = ({
       </div>
     </div>
   );
-};
+});
 
 interface GiornataFeedViewProps {
   environmentId?: string;
@@ -1159,7 +1705,10 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
 
   // Shared sticky toolbar state bound to whichever TipTap editor is focused
   const [activeEditor, setActiveEditor] = useState<Editor | null>(null);
+  const activeEditorRef = useRef<Editor | null>(null);
+  activeEditorRef.current = activeEditor;
   const [focusedNoteId, setFocusedNoteId] = useState<string | null>(null);
+  const [recentLiveNoteIds, setRecentLiveNoteIds] = useState<string[]>([]);
   const [editingEventNoteId, setEditingEventNoteId] = useState<string | null>(null);
   const [eventCommentDraft, setEventCommentDraft] = useState<Note | null>(null);
   const eventCommentDraftRef = useRef<Note | null>(null);
@@ -1208,23 +1757,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     }
   }, [fullscreenNoteId, fullscreenNote]);
 
-  const [selectionFontSize, setSelectionFontSize] = useState<number>(defaultNoteFontSize);
-  const [selectionFontFamily, setSelectionFontFamily] = useState<string>(defaultNoteFontFamily);
-  const [selectionLineHeight, setSelectionLineHeight] = useState<string>(defaultNoteLineHeight);
-  const [, setToolbarTick] = useState(0);
   const [autoFocusNoteId, setAutoFocusNoteId] = useState<string | null>(null);
-  const [mobileToolsExpanded, setMobileToolsExpanded] = useState(false);
-  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.matchMedia('(max-width: 768px)').matches : false
-  );
-  useEffect(() => {
-    const mq = window.matchMedia('(max-width: 768px)');
-    const onChange = () => setIsMobileViewport(mq.matches);
-    onChange();
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
-  }, []);
-  const showExtraTools = !isMobileViewport || mobileToolsExpanded;
 
   const dayRefs = useRef<Map<string, HTMLElement>>(new Map());
   const noteCardRefs = useRef<Map<string, HTMLElement>>(new Map());
@@ -1258,10 +1791,11 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   useEffect(() => () => imagePickerCleanupRef.current?.(), []);
 
   const openImagePicker = useCallback(() => {
-    if (!activeEditor || activeEditor.isDestroyed) return;
+    const ed = activeEditorRef.current;
+    if (!ed || ed.isDestroyed) return;
     imagePickerCleanupRef.current?.();
     isPickingImageRef.current = true;
-    pendingImageEditorRef.current = activeEditor;
+    pendingImageEditorRef.current = ed;
     let resetTimer: number | null = null;
     const input = imageInputRef.current;
     const cleanup = () => {
@@ -1288,7 +1822,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     window.addEventListener('focus', onWindowFocus, { once: true });
     input?.addEventListener('cancel', onCancel, { once: true });
     input?.click();
-  }, [activeEditor]);
+  }, []);
 
   const handleEventTitleChange = useCallback(
     (ev: CalendarEvent, nextTitle: string, linkedNote?: Note) => {
@@ -1821,6 +2355,13 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     setShowCalendarPopover(true);
   }, []);
 
+  const syncGroupIndex = useMemo(() => buildSyncGroupIndex(allNotes), [allNotes]);
+  const sectionMap = useMemo(() => {
+    const map = new Map<string, Section>();
+    for (const s of sections) map.set(s.id, s);
+    return map;
+  }, [sections]);
+
   const activeBaseTypography = useMemo(() => {
     const targetId = fullscreenNoteId || focusedNoteId;
     const targetNote = targetId ? notesInSection.find((n) => n.id === targetId) : null;
@@ -1842,53 +2383,46 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   const activeBaseFontFamily = activeBaseTypography.fontFamily;
   const activeBaseLineHeight = activeBaseTypography.lineHeight;
 
-  const syncSelectionState = useCallback(
-    (ed: Editor) => {
-      setSelectionFontSize(getSelectionFontSize(ed, activeBaseFontSize));
+  const activateNoteEditor = useCallback((noteId: string) => {
+    setRecentLiveNoteIds((prev) => {
+      if (prev[0] === noteId) return prev;
+      return [noteId, ...prev.filter((id) => id !== noteId)].slice(0, MAX_RECENT_LIVE_EDITORS);
+    });
+    setFocusedNoteId((cur) => (cur === noteId ? cur : noteId));
+  }, []);
 
-      const ffAttrs = ed.getAttributes('fontFamily');
-      if (ffAttrs?.family) {
-        setSelectionFontFamily(String(ffAttrs.family));
-      } else if (ed.isActive('resizableTextBox', { isCode: true })) {
-        setSelectionFontFamily(INCONSOLATA_FONT_FAMILY);
-      } else {
-        setSelectionFontFamily(activeBaseFontFamily);
-      }
-
-      const pAttrs = ed.getAttributes('paragraph');
-      setSelectionLineHeight(
-        pAttrs?.lineHeight ? String(pAttrs.lineHeight) : activeBaseLineHeight
-      );
-      setToolbarTick((t) => t + 1);
-    },
-    [activeBaseFontSize, activeBaseFontFamily, activeBaseLineHeight]
-  );
-
-  useEffect(() => {
-    if (!activeEditor || activeEditor.isDestroyed) {
-      setSelectionFontSize(activeBaseFontSize);
-      setSelectionFontFamily(activeBaseFontFamily);
-      setSelectionLineHeight(activeBaseLineHeight);
-      return;
+  const requestMobileKeyboardBridge = useCallback(() => {
+    if (window.innerWidth <= 768) {
+      mobileKbdBridgeRef.current?.focus({ preventScroll: true });
     }
-    const attrs = activeEditor.getAttributes('fontSize');
-    if (!attrs?.size) setSelectionFontSize(activeBaseFontSize);
-    const ffAttrs = activeEditor.getAttributes('fontFamily');
-    if (!ffAttrs?.family) {
-      setSelectionFontFamily(
-        activeEditor.isActive('resizableTextBox', { isCode: true })
-          ? INCONSOLATA_FONT_FAMILY
-          : activeBaseFontFamily
-      );
-    }
-    const pAttrs = activeEditor.getAttributes('paragraph');
-    if (!pAttrs?.lineHeight) setSelectionLineHeight(activeBaseLineHeight);
-  }, [activeBaseFontSize, activeBaseFontFamily, activeBaseLineHeight, activeEditor]);
+  }, []);
+
+  const isNoteLive = (
+    noteId: string,
+    contentHtml: string,
+    isFocused: boolean,
+    hasSearchMatch: boolean,
+    wantsAutoFocus: boolean,
+    isFullscreenBg: boolean
+  ): boolean => {
+    if (isFullscreenBg) return false;
+    return (
+      isFocused ||
+      wantsAutoFocus ||
+      hasSearchMatch ||
+      recentLiveNoteIds.includes(noteId) ||
+      needsLiveNodeViewPreview(contentHtml)
+    );
+  };
 
   const handleEditorFocus = useCallback(
     (ed: Editor, note: Note) => {
       setActiveEditor(ed);
       setFocusedNoteId(note.id);
+      setRecentLiveNoteIds((prev) => {
+        if (prev[0] === note.id) return prev;
+        return [note.id, ...prev.filter((id) => id !== note.id)].slice(0, MAX_RECENT_LIVE_EDITORS);
+      });
       if (note.linkedEvent) {
         setEditingEventNoteId(note.id);
       } else {
@@ -1923,79 +2457,6 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     },
     []
   );
-
-  const toggleActiveMark = (mark: 'bold' | 'italic' | 'underline' | 'strike') => {
-    if (!activeEditor || activeEditor.isDestroyed) return;
-    if (hasMultiSelection(activeEditor)) {
-      toggleMarkAcrossSelections(activeEditor, mark);
-    } else if (mark === 'bold') {
-      activeEditor.chain().focus().toggleBold().run();
-    } else if (mark === 'italic') {
-      activeEditor.chain().focus().toggleItalic().run();
-    } else if (mark === 'underline') {
-      activeEditor.chain().focus().toggleUnderline().run();
-    } else {
-      activeEditor.chain().focus().toggleStrike().run();
-    }
-    setToolbarTick((t) => t + 1);
-  };
-
-  const applySelectionFontFamily = (nextFamily: string) => {
-    setSelectionFontFamily(nextFamily);
-    if (!activeEditor || activeEditor.isDestroyed) return;
-    const isDefault = nextFamily === activeBaseFontFamily;
-    const resolvedVal = nextFamily === DEFAULT_FONT_FAMILY ? 'var(--font-sans)' : nextFamily;
-    if (hasMultiSelection(activeEditor)) {
-      setFontFamilyAcrossSelections(activeEditor, isDefault ? null : resolvedVal);
-      setToolbarTick((t) => t + 1);
-      return;
-    }
-    if (isDefault) {
-      activeEditor.chain().focus().unsetFontFamily().run();
-    } else {
-      activeEditor.chain().focus().setFontFamily(resolvedVal).run();
-    }
-    setToolbarTick((t) => t + 1);
-  };
-
-  const applySelectionFontSize = (nextPx: number) => {
-    const clamped = Math.min(36, Math.max(10, nextPx));
-    setSelectionFontSize(clamped);
-    if (!activeEditor || activeEditor.isDestroyed) return;
-    if (hasMultiSelection(activeEditor)) {
-      setFontSizeAcrossSelections(
-        activeEditor,
-        clamped === activeBaseFontSize ? null : `${clamped}px`
-      );
-      setToolbarTick((t) => t + 1);
-      return;
-    }
-    if (clamped === activeBaseFontSize) {
-      activeEditor.chain().focus().unsetFontSize().run();
-    } else {
-      activeEditor.chain().focus().setFontSize(`${clamped}px`).run();
-    }
-    setToolbarTick((t) => t + 1);
-  };
-
-  const applySelectionLineHeight = (nextLh: string) => {
-    setSelectionLineHeight(nextLh);
-    if (!activeEditor || activeEditor.isDestroyed) return;
-    if (hasMultiSelection(activeEditor)) {
-      setLineHeightAcrossSelections(
-        activeEditor,
-        nextLh === activeBaseLineHeight ? null : nextLh
-      );
-      setToolbarTick((t) => t + 1);
-      return;
-    }
-    if (nextLh === activeBaseLineHeight) {
-      activeEditor.chain().focus().unsetLineHeight().run();
-    } else {
-      activeEditor.chain().focus().setLineHeight(nextLh).run();
-    }
-    setToolbarTick((t) => t + 1);
-  };
 
   const handleCreateAndFocus = (dateIso: string) => {
     if (window.innerWidth <= 768) {
@@ -2067,30 +2528,44 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     });
   };
 
-  const patchEventComment = (note: Note, patch: NotePatch) => {
-    const draft = eventCommentDraftRef.current;
-    if (draft?.id === note.id) {
-      if (patch.contentHtml !== undefined && !isNoteContentEmpty(patch.contentHtml)) {
-        const firstEdit = { ...draft, contentHtml: patch.contentHtml };
-        updateEventCommentDraft(firstEdit);
-        void saveEventCommentDraft(firstEdit)?.catch(() => {});
-      }
-      return;
-    }
-    const latestNote =
-      notesInSectionRef.current.find((n) => n.id === note.id && !n.deleted) ?? note;
-    if (hasUnwrittenEventComment(latestNote) && patch.contentHtml !== undefined) {
-      if (isNoteContentEmpty(patch.contentHtml)) return;
-      onPatchNote(latestNote.id, {
-        ...patch,
-        defaultFontSize: defaultNoteFontSize,
-        defaultFontFamily: defaultNoteFontFamily,
-        defaultLineHeight: defaultNoteLineHeight,
-      });
-    } else {
-      onPatchNote(latestNote.id, patch);
-    }
+  const defaultTypographyRef = useRef({
+    fontSize: defaultNoteFontSize,
+    fontFamily: defaultNoteFontFamily,
+    lineHeight: defaultNoteLineHeight,
+  });
+  defaultTypographyRef.current = {
+    fontSize: defaultNoteFontSize,
+    fontFamily: defaultNoteFontFamily,
+    lineHeight: defaultNoteLineHeight,
   };
+
+  const handlePatchFeedNote = useCallback(
+    (noteId: string, patch: NotePatch) => {
+      const draft = eventCommentDraftRef.current;
+      if (draft?.id === noteId) {
+        if (patch.contentHtml !== undefined && !isNoteContentEmpty(patch.contentHtml)) {
+          const firstEdit = { ...draft, contentHtml: patch.contentHtml };
+          updateEventCommentDraft(firstEdit);
+          void saveEventCommentDraft(firstEdit)?.catch(() => {});
+        }
+        return;
+      }
+      const latestNote = notesInSectionRef.current.find((n) => n.id === noteId && !n.deleted);
+      if (latestNote && hasUnwrittenEventComment(latestNote) && patch.contentHtml !== undefined) {
+        if (isNoteContentEmpty(patch.contentHtml)) return;
+        const defaults = defaultTypographyRef.current;
+        onPatchNote(latestNote.id, {
+          ...patch,
+          defaultFontSize: defaults.fontSize,
+          defaultFontFamily: defaults.fontFamily,
+          defaultLineHeight: defaults.lineHeight,
+        });
+      } else {
+        onPatchNote(noteId, patch);
+      }
+    },
+    [onPatchNote, saveEventCommentDraft, updateEventCommentDraft]
+  );
 
   useEffect(() => {
     if (!focusTitleNoteId) return;
@@ -2100,8 +2575,6 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
       onConsumeFocusTitle?.();
     }
   }, [focusTitleNoteId, notesInSection, onConsumeFocusTitle]);
-
-  const editorReady = Boolean(activeEditor && !activeEditor.isDestroyed);
 
   const currentHighlightedNoteId = focusedNoteId;
   const focusedNoteObj =
@@ -2261,159 +2734,42 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
           </div>
 
           {/* Shared Material 3 Expressive Pill Toolbar (targets focused note/appointment) */}
-          <div
-            className={`m3-toolbar giornata-toolbar ${editorReady ? '' : 'idle'} ${
-              mobileToolsExpanded ? 'mobile-expanded' : ''
-            }`}
-            ref={toolbarRef}
-            role="toolbar"
-            aria-label="Formattazione testo"
-            aria-disabled={!editorReady}
-          >
-            {showExtraTools && (
-              <span className="tb-mobile-extra-inline">
-                <TypographyMenuButton
-                  selectionFontFamily={selectionFontFamily}
-                  selectionFontSize={selectionFontSize}
-                  selectionLineHeight={selectionLineHeight}
-                  baseFontFamily={activeBaseFontFamily}
-                  baseFontSize={activeBaseFontSize}
-                  baseLineHeight={activeBaseLineHeight}
-                  disabled={!editorReady}
-                  onChangeFontFamily={applySelectionFontFamily}
-                  onChangeFontSize={applySelectionFontSize}
-                  onChangeLineHeight={applySelectionLineHeight}
-                />
-                <span className="tb-divider" />
-              </span>
-            )}
-
-            <button
-              type="button"
-              className={`tb-btn ${editorReady && activeEditor?.isActive('bold') ? 'active' : ''}`}
-              disabled={!editorReady}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => toggleActiveMark('bold')}
-              title="Grassetto (Ctrl+B)"
-            >
-              <Bold size={14} />
-            </button>
-            <button
-              type="button"
-              className={`tb-btn ${editorReady && activeEditor?.isActive('italic') ? 'active' : ''}`}
-              disabled={!editorReady}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => toggleActiveMark('italic')}
-              title="Corsivo (Ctrl+I)"
-            >
-              <Italic size={14} />
-            </button>
-            {showExtraTools && (
-              <span className="tb-mobile-extra-inline">
-                <button
-                  type="button"
-                  className={`tb-btn ${editorReady && activeEditor?.isActive('underline') ? 'active' : ''}`}
-                  disabled={!editorReady}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => toggleActiveMark('underline')}
-                  title="Sottolineato (Ctrl+U)"
-                >
-                  <UnderlineIcon size={14} />
-                </button>
-                <button
-                  type="button"
-                  className={`tb-btn ${editorReady && activeEditor?.isActive('strike') ? 'active' : ''}`}
-                  disabled={!editorReady}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => toggleActiveMark('strike')}
-                  title="Barrato (Ctrl+Shift+S)"
-                >
-                  <Strikethrough size={14} />
-                </button>
-
-                <TextColorButtons
-                  editor={activeEditor}
-                  iconSize={14}
-                  onApplied={() => setToolbarTick((t) => t + 1)}
-                />
-                <TextAlignButton
-                  editor={activeEditor}
-                  iconSize={14}
-                  onApplied={() => setToolbarTick((t) => t + 1)}
-                />
-              </span>
-            )}
-
-            <span className="tb-divider" />
-
-            <button
-              type="button"
-              className={`tb-btn ${editorReady && activeEditor?.isActive('taskList') ? 'active' : ''}`}
-              disabled={!editorReady}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => activeEditor?.chain().focus().toggleTaskList().run()}
-              title="Checkbox / Checklist"
-            >
-              <CheckSquare size={14} />
-            </button>
-            <BulletListButton
-              editor={activeEditor}
-              iconSize={14}
-              onApplied={() => setToolbarTick((t) => t + 1)}
-            />
-            <SymbolPickerButton editor={activeEditor} />
-
-            {showExtraTools && (
-              <span className="tb-mobile-extra-inline">
-                <span className="tb-divider" />
-                <InsertMenuButton
-                  editor={activeEditor}
-                  onPickImage={openImagePicker}
-                  onApplied={() => setToolbarTick((t) => t + 1)}
-                />
-              </span>
-            )}
-
-            <input
-              ref={imageInputRef}
-              type="file"
-              accept="image/*"
-              multiple
-              style={{ display: 'none' }}
-              onChange={async (e) => {
-                const files = Array.from(e.target.files || []);
-                e.target.value = '';
-                imagePickerCleanupRef.current?.();
-                const targetEd =
-                  pendingImageEditorRef.current && !pendingImageEditorRef.current.isDestroyed
-                    ? pendingImageEditorRef.current
-                    : activeEditor;
-                pendingImageEditorRef.current = null;
-                isPickingImageRef.current = false;
-                if (!targetEd || targetEd.isDestroyed || files.length === 0) return;
-                for (const f of files) {
-                  if (targetEd.isDestroyed) break;
-                  try {
-                    await insertImageFileIntoEditor(targetEd, f);
-                  } catch (err) {
-                    console.error('Errore caricamento immagine:', err);
-                  }
+          <GiornataFormattingToolbar
+            editor={activeEditor}
+            baseFontSize={activeBaseFontSize}
+            baseFontFamily={activeBaseFontFamily}
+            baseLineHeight={activeBaseLineHeight}
+            onPickImage={openImagePicker}
+            toolbarRef={toolbarRef}
+            compactMobile
+          />
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            style={{ display: 'none' }}
+            onChange={async (e) => {
+              const files = Array.from(e.target.files || []);
+              e.target.value = '';
+              imagePickerCleanupRef.current?.();
+              const targetEd =
+                pendingImageEditorRef.current && !pendingImageEditorRef.current.isDestroyed
+                  ? pendingImageEditorRef.current
+                  : activeEditorRef.current;
+              pendingImageEditorRef.current = null;
+              isPickingImageRef.current = false;
+              if (!targetEd || targetEd.isDestroyed || files.length === 0) return;
+              for (const f of files) {
+                if (targetEd.isDestroyed) break;
+                try {
+                  await insertImageFileIntoEditor(targetEd, f);
+                } catch (err) {
+                  console.error('Errore caricamento immagine:', err);
                 }
-              }}
-            />
-
-            <button
-              type="button"
-              className={`tb-link-btn mobile-toolbar-more-btn ${mobileToolsExpanded ? 'active' : ''}`}
-              disabled={!editorReady}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => setMobileToolsExpanded((v) => !v)}
-              title={mobileToolsExpanded ? 'Nascondi strumenti aggiuntivi' : 'Mostra tutti gli strumenti di formattazione'}
-            >
-              <SlidersHorizontal size={13} />
-              <span>{mobileToolsExpanded ? 'Meno' : 'Strumenti'}</span>
-            </button>
-          </div>
+              }
+            }}
+          />
         </div>
       </div>
 
@@ -2735,6 +3091,8 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                                   note={linkedNote}
                                   allNotes={allNotes}
                                   sections={sections}
+                                  syncGroupIndex={syncGroupIndex}
+                                  sectionMap={sectionMap}
                                   compact
                                   onJumpToNote={onJumpToNote}
                                   onUnlinkCopy={onUnlinkSyncedCopy}
@@ -2753,6 +3111,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                                 section={section}
                                 sections={sections}
                                 allNotes={allNotes}
+                                syncGroupIndex={syncGroupIndex}
                                 onOpenFullscreen={(n) => {
                                   setFullscreenNoteId(n.id);
                                   setEditingEventNoteId(n.id);
@@ -2766,7 +3125,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                                 onCopyNoteIntoNote={onCopyNoteIntoNote}
                                 onCopyNoteIntoNewNoteInSection={onCopyNoteIntoNewNoteInSection}
                                 onOpenLinkSync={onOpenLinkSync}
-                                onPatchNote={(_id, patch) => patchEventComment(linkedNote, patch)}
+                                onPatchNote={handlePatchFeedNote}
                                 onRequestDeleteNote={deleteEventComment}
                               />
                             ) : (
@@ -2786,6 +3145,14 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                             <FeedNoteBody
                               key={linkedNote.id}
                               note={linkedNote}
+                              isLive={isNoteLive(
+                                linkedNote.id,
+                                linkedNote.contentHtml,
+                                isFocused,
+                                Boolean(searchJumpTarget?.noteId === linkedNote.id && searchJumpTarget.query),
+                                autoFocusNoteId === linkedNote.id,
+                                fullscreenNoteId === linkedNote.id
+                              )}
                               collapsible
                               defaultNoteFontSize={defaultNoteFontSize}
                               defaultNoteFontFamily={defaultNoteFontFamily}
@@ -2797,10 +3164,11 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                                   : ''
                               }
                               searchHighlightToken={searchJumpTarget?.token || 0}
-                              onPatchNote={(_id, patch) => patchEventComment(linkedNote, patch)}
+                              onActivate={activateNoteEditor}
+                              onRequestMobileKbdBridge={requestMobileKeyboardBridge}
+                              onPatchNote={handlePatchFeedNote}
                               onEditorFocus={handleEditorFocus}
                               onEditorBlur={handleEditorBlur}
-                              onSelectionStateChange={syncSelectionState}
                             />
                           ) : (
                             <button
@@ -2889,6 +3257,8 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                               note={note}
                               allNotes={allNotes}
                               sections={sections}
+                              syncGroupIndex={syncGroupIndex}
+                              sectionMap={sectionMap}
                               compact
                               onJumpToNote={onJumpToNote}
                               onUnlinkCopy={onUnlinkSyncedCopy}
@@ -2926,6 +3296,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                                   section={section}
                                   sections={sections}
                                   allNotes={allNotes}
+                                  syncGroupIndex={syncGroupIndex}
                                   onOpenFullscreen={(n) => {
                                     setFullscreenNoteId(n.id);
                                     setFocusedNoteId(n.id);
@@ -2956,6 +3327,14 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                           <FeedNoteBody
                             key={note.id}
                             note={note}
+                            isLive={isNoteLive(
+                              note.id,
+                              note.contentHtml,
+                              isFocused,
+                              Boolean(searchJumpTarget?.noteId === note.id && searchJumpTarget.query),
+                              autoFocusNoteId === note.id || focusTitleNoteId === note.id,
+                              fullscreenNoteId === note.id
+                            )}
                             collapsible
                             autoFocus={autoFocusNoteId === note.id || focusTitleNoteId === note.id}
                             defaultNoteFontSize={defaultNoteFontSize}
@@ -2965,10 +3344,11 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                               searchJumpTarget?.noteId === note.id ? searchJumpTarget.query : ''
                             }
                             searchHighlightToken={searchJumpTarget?.token || 0}
-                            onPatchNote={onPatchNote}
+                            onActivate={activateNoteEditor}
+                            onRequestMobileKbdBridge={requestMobileKeyboardBridge}
+                            onPatchNote={handlePatchFeedNote}
                             onEditorFocus={handleEditorFocus}
                             onEditorBlur={handleEditorBlur}
-                            onSelectionStateChange={syncSelectionState}
                           />
                         </div>
                       );
@@ -3039,6 +3419,8 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                     note={fsNote}
                     allNotes={allNotes}
                     sections={sections}
+                    syncGroupIndex={syncGroupIndex}
+                    sectionMap={sectionMap}
                     compact
                     onJumpToNote={(target, syncId) => {
                       closeFullscreen(true);
@@ -3062,6 +3444,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                     section={section}
                     sections={sections}
                     allNotes={allNotes}
+                    syncGroupIndex={syncGroupIndex}
                     onMoveNoteToSection={(id, targetSec) => {
                       closeFullscreen(true);
                       onMoveNoteToSection(id, targetSec);
@@ -3091,7 +3474,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                           }
                         : undefined
                     }
-                    onPatchNote={(_id, patch) => patchEventComment(fsNote, patch)}
+                    onPatchNote={handlePatchFeedNote}
                     onRequestDeleteNote={(n) => {
                       deleteEventComment(n);
                     }}
@@ -3190,108 +3573,28 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                 )}
 
                 {/* Formatting toolbar inside fullscreen */}
-                <div className="m3-toolbar" style={{ marginTop: 6 }}>
-                  <TypographyMenuButton
-                    selectionFontFamily={selectionFontFamily}
-                    selectionFontSize={selectionFontSize}
-                    selectionLineHeight={selectionLineHeight}
-                    baseFontFamily={activeBaseFontFamily}
-                    baseFontSize={activeBaseFontSize}
-                    baseLineHeight={activeBaseLineHeight}
-                    disabled={!editorReady}
-                    onChangeFontFamily={applySelectionFontFamily}
-                    onChangeFontSize={applySelectionFontSize}
-                    onChangeLineHeight={applySelectionLineHeight}
-                  />
-                  <span className="tb-divider" />
-                  <button
-                    type="button"
-                    className={`tb-btn ${editorReady && activeEditor?.isActive('bold') ? 'active' : ''}`}
-                    disabled={!editorReady}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => toggleActiveMark('bold')}
-                    title="Grassetto"
-                  >
-                    <Bold size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    className={`tb-btn ${editorReady && activeEditor?.isActive('italic') ? 'active' : ''}`}
-                    disabled={!editorReady}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => toggleActiveMark('italic')}
-                    title="Corsivo"
-                  >
-                    <Italic size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    className={`tb-btn ${editorReady && activeEditor?.isActive('underline') ? 'active' : ''}`}
-                    disabled={!editorReady}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => toggleActiveMark('underline')}
-                    title="Sottolineato"
-                  >
-                    <UnderlineIcon size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    className={`tb-btn ${editorReady && activeEditor?.isActive('strike') ? 'active' : ''}`}
-                    disabled={!editorReady}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => toggleActiveMark('strike')}
-                    title="Barrato"
-                  >
-                    <Strikethrough size={14} />
-                  </button>
-                  <TextColorButtons
-                    editor={activeEditor}
-                    iconSize={14}
-                    onApplied={() => setToolbarTick((t) => t + 1)}
-                  />
-                  <TextAlignButton
-                    editor={activeEditor}
-                    iconSize={14}
-                    onApplied={() => setToolbarTick((t) => t + 1)}
-                  />
-                  <span className="tb-divider" />
-                  <button
-                    type="button"
-                    className={`tb-btn ${editorReady && activeEditor?.isActive('taskList') ? 'active' : ''}`}
-                    disabled={!editorReady}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => activeEditor?.chain().focus().toggleTaskList().run()}
-                    title="Checkbox"
-                  >
-                    <CheckSquare size={14} />
-                  </button>
-                  <BulletListButton
-                    editor={activeEditor}
-                    iconSize={14}
-                    onApplied={() => setToolbarTick((t) => t + 1)}
-                  />
-                  <SymbolPickerButton editor={activeEditor} />
-                  <span className="tb-divider" />
-                  <InsertMenuButton
-                    editor={activeEditor}
-                    onPickImage={openImagePicker}
-                    onApplied={() => setToolbarTick((t) => t + 1)}
-                  />
-                </div>
+                <GiornataFormattingToolbar
+                  editor={activeEditor}
+                  baseFontSize={activeBaseFontSize}
+                  baseFontFamily={activeBaseFontFamily}
+                  baseLineHeight={activeBaseLineHeight}
+                  onPickImage={openImagePicker}
+                  style={{ marginTop: 6 }}
+                />
               </div>
 
               <div className="giornata-fullscreen-body">
                 <FeedNoteBody
                   key={`fs_${fsNote.id}`}
                   note={fsNote}
+                  isLive
                   defaultNoteFontSize={defaultNoteFontSize}
                   defaultNoteFontFamily={defaultNoteFontFamily}
                   defaultNoteLineHeight={defaultNoteLineHeight}
                   autoFocus
-                  onPatchNote={(_id, patch) => patchEventComment(fsNote, patch)}
+                  onPatchNote={handlePatchFeedNote}
                   onEditorFocus={handleEditorFocus}
                   onEditorBlur={handleEditorBlur}
-                  onSelectionStateChange={syncSelectionState}
                 />
               </div>
             </div>

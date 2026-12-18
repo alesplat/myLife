@@ -301,6 +301,7 @@ pub async fn login_google(db: &Database) -> Result<StoredToken, String> {
     let (access_token, refresh_token, expires_in) = if use_worker {
         let token_res = client
             .post(format!("{worker_url}/oauth/exchange"))
+            .header("X-MyLife-Client", "desktop")
             .json(&serde_json::json!({
                 "code": code,
                 "redirect_uri": redirect_uri,
@@ -471,6 +472,16 @@ pub async fn login_microsoft(db: &Database) -> Result<StoredToken, String> {
     Ok(stored)
 }
 
+pub fn get_worker_session(db: &Database) -> Result<Option<String>, String> {
+    let Some(token) = db.get_token("google")? else {
+        return Ok(None);
+    };
+    let Some(rt) = token.refresh_token else {
+        return Ok(None);
+    };
+    Ok(rt.strip_prefix(WORKER_SESSION_PREFIX).map(|s| s.to_string()))
+}
+
 pub async fn ensure_valid_access_token(db: &Database, provider: &str) -> Result<String, String> {
     access_token(db, provider, false).await
 }
@@ -523,6 +534,7 @@ async fn access_token(db: &Database, provider: &str, force: bool) -> Result<Stri
             }
             let res = client
                 .post(format!("{worker_url}/oauth/refresh"))
+                .header("X-MyLife-Client", "desktop")
                 .json(&serde_json::json!({
                     "encrypted_session": encrypted_session,
                 }))

@@ -454,6 +454,7 @@ async function refreshGoogleTokenViaWorker(
     try {
       res = await fetchForDrive(`${base}/oauth/refresh`, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         cache: 'no-store',
         signal: controller.signal,
@@ -869,6 +870,7 @@ export async function webLoginGoogle(
     try {
       const exRes = await fetch(`${workerBase}/oauth/exchange`, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         cache: 'no-store',
         signal: controller.signal,
@@ -1540,6 +1542,7 @@ export async function webSyncGoogleDrive(
       );
       fileId = file.id;
       latestModifiedTime = file.modifiedTime ?? null;
+      void pruneOldDriveRevisions(request, REVISION_PREFIX, file.id);
     } else {
       // Keep the shared snapshot readable by Windows and older web clients. The
       // web history is a separate archive with attachments stored once.
@@ -1551,10 +1554,11 @@ export async function webSyncGoogleDrive(
       ];
       if (revisions.length) {
         const content = JSON.stringify({ notes: await attachmentStore.encode(revisions) });
-        await createArchiveFile(
+        const revFile = await createArchiveFile(
           request, `${REVISION_PREFIX}production`,
           new Blob([content], { type: 'application/json' }), 'Salvataggio cronologia myLife'
         );
+        void pruneOldDriveRevisions(request, REVISION_PREFIX, revFile.id);
       }
 
       if (!fileId) {
@@ -1672,30 +1676,73 @@ export async function webSyncGoogleDrive(
   };
 }
 
+const MAX_DRIVE_REVISIONS = 30;
+const MAX_PRUNE_DELETES_PER_SYNC = 15;
+
+async function pruneOldDriveRevisions(
+  request: (url: string, operation: string, init?: RequestInit) => Promise<Response>,
+  prefix: string,
+  keepFileId?: string | null
+): Promise<void> {
+  try {
+    const existing = await listArchiveFiles(request, `name contains '${prefix}'`);
+    const revisions = existing.filter((f) => f.name.startsWith(prefix));
+    if (revisions.length <= MAX_DRIVE_REVISIONS) return;
+    const toDelete = revisions
+      .slice(MAX_DRIVE_REVISIONS)
+      .filter((f) => f.id !== keepFileId)
+      .slice(0, MAX_PRUNE_DELETES_PER_SYNC);
+    if (!toDelete.length) return;
+    await Promise.allSettled(
+      toDelete.map((f) =>
+        request(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(f.id)}`, 'Pulizia vecchie revisioni Drive', {
+          method: 'DELETE',
+        }).catch(() => {})
+      )
+    );
+  } catch {
+    // Best-effort retention cleanup; never fail sync
+  }
+}
+
 export async function webListNoteHistory(noteId: string, clientId: string, workerUrl: string) {
   const request = await createDriveRequester(clientId, workerUrl);
   const files = await listArchiveFiles(request, `name contains '${REVISION_PREFIX}' or name = '${DRIVE_SYNC_FILENAME}'`);
   const seen = new Set<string>();
   const history: Array<{ noteId: string; fileId: string; title: string; updatedAt: string; deleted: boolean }> = [];
-  // Prefer immutable copies when a version is also present in the shared snapshot.
-  const sorted = [...files.filter((file) => file.name.startsWith(REVISION_PREFIX)),
-    ...files.filter((file) => !file.name.startsWith(REVISION_PREFIX))];
-  for (const file of sorted) {
-    const response = await request(`https://www.googleapis.com/drive/v3/files/${file.id}?alt=media`, 'Cronologia nota');
-    const text = await response.text();
-    if (!text.trim()) continue;
-    let snapshot: { notes?: Note[] };
-    try {
-      snapshot = JSON.parse(text) as { notes?: Note[] };
-    } catch {
-      continue;
+  // Prefer immutable copies when a version is also present in the shared snapshot, bounded to recent revisions.
+  const revFiles = files.filter((file) => file.name.startsWith(REVISION_PREFIX)).slice(0, MAX_DRIVE_REVISIONS);
+  const snapFiles = files.filter((file) => !file.name.startsWith(REVISION_PREFIX)).slice(0, 3);
+  const sorted = [...revFiles, ...snapFiles];
+
+  const CONCURRENCY = 6;
+  const fetched: Array<{ fileId: string; notes: Note[] }> = new Array(sorted.length);
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < sorted.length) {
+      const idx = cursor++;
+      const file = sorted[idx];
+      try {
+        const response = await request(`https://www.googleapis.com/drive/v3/files/${file.id}?alt=media`, 'Cronologia nota');
+        const text = await response.text();
+        if (!text.trim()) continue;
+        const snapshot = JSON.parse(text) as { notes?: Note[] };
+        fetched[idx] = { fileId: file.id, notes: snapshot.notes ?? [] };
+      } catch {
+        // skip unreadable revision file
+      }
     }
-    for (const note of snapshot.notes ?? []) {
+  };
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, sorted.length) }, worker));
+
+  for (const item of fetched) {
+    if (!item) continue;
+    for (const note of item.notes) {
       if (noteId && note.id !== noteId) continue;
       const key = `${note.id}:${note.updatedAt}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      history.push({ noteId: note.id, fileId: file.id, title: note.title, updatedAt: note.updatedAt, deleted: Boolean(note.deleted) });
+      history.push({ noteId: note.id, fileId: item.fileId, title: note.title, updatedAt: note.updatedAt, deleted: Boolean(note.deleted) });
     }
   }
   history.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));

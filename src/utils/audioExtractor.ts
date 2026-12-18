@@ -46,8 +46,8 @@ export function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-function encodeWav16BitMono(samples: Float32Array, sampleRate: number): Blob {
-  const numSamples = samples.length;
+function encodeWavBufferSync(samples: Float32Array, start: number, end: number, sampleRate: number): ArrayBuffer {
+  const numSamples = Math.max(0, end - start);
   const dataBytes = numSamples * 2;
   const buffer = new ArrayBuffer(44 + dataBytes);
   const view = new DataView(buffer);
@@ -73,14 +73,155 @@ function encodeWav16BitMono(samples: Float32Array, sampleRate: number): Blob {
   view.setUint32(40, dataBytes, true);
 
   let offset = 44;
-  for (let i = 0; i < numSamples; i++) {
-    const clamped = Math.max(-1, Math.min(1, samples[i]));
+  for (let i = start; i < end; i++) {
+    const s = samples[i];
+    const clamped = s < -1 ? -1 : s > 1 ? 1 : s;
     const int16 = clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff);
     view.setInt16(offset, int16, true);
     offset += 2;
   }
 
-  return new Blob([buffer], { type: 'audio/wav' });
+  return buffer;
+}
+
+const WAV_WORKER_SOURCE = `
+self.onmessage = function(e) {
+  try {
+    const { samplesBuffer, byteOffset, length, sampleRate, ranges } = e.data;
+    const samples = new Float32Array(samplesBuffer, byteOffset, length);
+    const buffers = [];
+    for (let idx = 0; idx < ranges.length; idx++) {
+      const start = ranges[idx].start;
+      const end = ranges[idx].end;
+      const numSamples = Math.max(0, end - start);
+      const dataBytes = numSamples * 2;
+      const buffer = new ArrayBuffer(44 + dataBytes);
+      const view = new DataView(buffer);
+      const writeStr = (offset, str) => {
+        for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+      };
+      writeStr(0, 'RIFF');
+      view.setUint32(4, 36 + dataBytes, true);
+      writeStr(8, 'WAVE');
+      writeStr(12, 'fmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, sampleRate, true);
+      view.setUint32(28, sampleRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, 'data');
+      view.setUint32(40, dataBytes, true);
+      let offset = 44;
+      for (let i = start; i < end; i++) {
+        const s = samples[i];
+        const clamped = s < -1 ? -1 : s > 1 ? 1 : s;
+        const int16 = clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff);
+        view.setInt16(offset, int16, true);
+        offset += 2;
+      }
+      buffers.push(buffer);
+    }
+    self.postMessage({ ok: true, buffers }, buffers);
+  } catch (err) {
+    self.postMessage({ ok: false, error: String(err && err.message ? err.message : err) });
+  }
+};
+`;
+
+async function encodeWavChunksOffThread(
+  samples: Float32Array,
+  sampleRate: number,
+  ranges: Array<{ start: number; end: number }>,
+  signal?: AbortSignal
+): Promise<Blob[]> {
+  if (signal?.aborted) {
+    throw new DOMException('Operazione annullata.', 'AbortError');
+  }
+
+  if (typeof Worker !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
+    let workerUrl = '';
+    let worker: Worker | null = null;
+    try {
+      workerUrl = URL.createObjectURL(
+        new Blob([WAV_WORKER_SOURCE], { type: 'application/javascript' })
+      );
+      worker = new Worker(workerUrl);
+
+      // Copy only if samples is a view onto a shared larger buffer so transfer is always safe
+      const transferable =
+        samples.byteOffset === 0 && samples.byteLength === samples.buffer.byteLength
+          ? samples
+          : samples.slice();
+
+      const buffers = await new Promise<ArrayBuffer[]>((resolve, reject) => {
+        const w = worker!;
+        const onAbort = () => {
+          cleanup();
+          reject(new DOMException('Operazione annullata.', 'AbortError'));
+        };
+        const cleanup = () => {
+          signal?.removeEventListener('abort', onAbort);
+          w.onmessage = null;
+          w.onerror = null;
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+
+        w.onmessage = (ev: MessageEvent<{ ok: boolean; buffers?: ArrayBuffer[]; error?: string }>) => {
+          cleanup();
+          if (ev.data?.ok && Array.isArray(ev.data.buffers)) {
+            resolve(ev.data.buffers);
+          } else {
+            reject(new Error(ev.data?.error || 'Errore codifica WAV nel Web Worker.'));
+          }
+        };
+        w.onerror = (err) => {
+          cleanup();
+          reject(new Error(err.message || 'Errore Web Worker audio.'));
+        };
+
+        w.postMessage(
+          {
+            samplesBuffer: transferable.buffer,
+            byteOffset: transferable.byteOffset,
+            length: transferable.length,
+            sampleRate,
+            ranges,
+          },
+          [transferable.buffer]
+        );
+      });
+
+      return buffers.map((buf) => new Blob([buf], { type: 'audio/wav' }));
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') throw err;
+      // Fall through to yielding main-thread fallback if Worker creation is blocked
+    } finally {
+      if (worker) {
+        try {
+          worker.terminate();
+        } catch {
+          // ignore
+        }
+      }
+      if (workerUrl) URL.revokeObjectURL(workerUrl);
+    }
+  }
+
+  // Graceful non-blocking fallback yielding between chunks so UI/Cancel stays responsive
+  const blobs: Blob[] = [];
+  for (let i = 0; i < ranges.length; i++) {
+    if (signal?.aborted) {
+      throw new DOMException('Operazione annullata.', 'AbortError');
+    }
+    if (i > 0) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    const buf = encodeWavBufferSync(samples, ranges[i].start, ranges[i].end, sampleRate);
+    blobs.push(new Blob([buf], { type: 'audio/wav' }));
+  }
+  return blobs;
 }
 
 async function resampleBufferTo16kMono(decoded: AudioBuffer): Promise<Float32Array> {
@@ -144,7 +285,7 @@ function getExtensionForMime(mime: string, fallbackName = ''): string {
 
 /**
  * Decodes the audio track from any browser-supported video or audio file entirely client-side,
- * resamples to 16 kHz mono WAV, and splits into safe chunks for Groq Whisper & Gemini Audio.
+ * resamples to 16 kHz mono WAV off the main thread, and splits into safe chunks for Groq Whisper & Gemini Audio.
  * Never persists the source media anywhere.
  */
 export async function extractAudioChunks(
@@ -171,7 +312,7 @@ export async function extractAudioChunks(
     (file.type.startsWith('audio/') ||
       /\.(mp3|m4a|wav|ogg|opus|flac|aac|webm)$/i.test(file.name));
 
-  let arrayBuffer: ArrayBuffer;
+  let arrayBuffer: ArrayBuffer | null;
   try {
     arrayBuffer = await file.arrayBuffer();
   } catch {
@@ -222,7 +363,7 @@ export async function extractAudioChunks(
   checkAborted();
 
   if (!decoded) {
-    if (isAudioFile && file.size <= 16 * 1024 * 1024) {
+    if (isAudioFile && file.size <= 16 * 1024 * 1024 && arrayBuffer) {
       const mime = file.type || 'audio/mpeg';
       onProgress?.(28, 'Audio pronto per l’invio...');
       return {
@@ -245,44 +386,50 @@ export async function extractAudioChunks(
     );
   }
 
+  // Release raw file ArrayBuffer immediately before resampling & WAV allocation
+  arrayBuffer = null;
+
   if (decoded.duration < 0.25) {
     throw new Error('La traccia audio è troppo breve o silenziosa per essere trascritta.');
   }
 
-  onProgress?.(26, 'Ottimizzazione audio (16 kHz mono)...');
+  onProgress?.(24, 'Ottimizzazione audio (16 kHz mono)...');
   const mono16k = await resampleBufferTo16kMono(decoded);
+  // Release multi-channel full-rate AudioBuffer promptly before encoding WAV chunks
+  decoded = null;
   checkAborted();
 
-  const totalDurationSec = mono16k.length / TARGET_SAMPLE_RATE;
+  const totalSamples = mono16k.length;
+  const totalDurationSec = totalSamples / TARGET_SAMPLE_RATE;
   const maxSamplesPerChunk = Math.max(1, Math.floor(maxChunkSec * TARGET_SAMPLE_RATE));
   const overlapSamples = Math.max(0, Math.floor(overlapSec * TARGET_SAMPLE_RATE));
 
   const ranges: Array<{ start: number; end: number }> = [];
-  if (mono16k.length <= maxSamplesPerChunk) {
-    ranges.push({ start: 0, end: mono16k.length });
+  if (totalSamples <= maxSamplesPerChunk) {
+    ranges.push({ start: 0, end: totalSamples });
   } else {
     let cursor = 0;
     const step = Math.max(1, maxSamplesPerChunk - overlapSamples);
-    while (cursor < mono16k.length) {
-      const end = Math.min(mono16k.length, cursor + maxSamplesPerChunk);
+    while (cursor < totalSamples) {
+      const end = Math.min(totalSamples, cursor + maxSamplesPerChunk);
       ranges.push({ start: cursor, end });
-      if (end >= mono16k.length) break;
+      if (end >= totalSamples) break;
       cursor += step;
     }
   }
 
-  const chunks: ExtractedAudioChunk[] = ranges.map((r, idx) => {
-    const slice = mono16k.subarray(r.start, r.end);
-    const wavBlob = encodeWav16BitMono(slice, TARGET_SAMPLE_RATE);
-    return {
-      blob: wavBlob,
-      mimeType: 'audio/wav',
-      filename: `audio_part_${idx + 1}.wav`,
-      durationSec: slice.length / TARGET_SAMPLE_RATE,
-      index: idx,
-      total: ranges.length,
-    };
-  });
+  onProgress?.(30, 'Codifica blocchi audio in background...');
+  const wavBlobs = await encodeWavChunksOffThread(mono16k, TARGET_SAMPLE_RATE, ranges, signal);
+  checkAborted();
+
+  const chunks: ExtractedAudioChunk[] = ranges.map((r, idx) => ({
+    blob: wavBlobs[idx],
+    mimeType: 'audio/wav',
+    filename: `audio_part_${idx + 1}.wav`,
+    durationSec: (r.end - r.start) / TARGET_SAMPLE_RATE,
+    index: idx,
+    total: ranges.length,
+  }));
 
   onProgress?.(34, ranges.length > 1 ? `Audio diviso in ${ranges.length} blocchi` : 'Audio pronto');
 
