@@ -5,6 +5,8 @@ import { M3Select } from './M3Select';
 export type BulkKind = 'note' | 'section';
 export type BulkAction = 'move' | 'copy' | 'trash';
 
+export const bulkCalendarEventKey = (eventId: string): string => `calendar:${eventId}`;
+
 export interface BulkSelectionControls {
   selected: ReadonlySet<string> | null;
   toggleMode: () => void;

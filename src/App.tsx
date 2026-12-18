@@ -1,4 +1,4 @@
-import { BulkActionDialog, type BulkAction, type BulkKind, type BulkSelectionControls } from './components/BulkSelection';
+import { BulkActionDialog, bulkCalendarEventKey, type BulkAction, type BulkKind, type BulkSelectionControls } from './components/BulkSelection';
 import { exportRecoveryNote } from './utils/exportNotes';
 import type { CalendarEventLookup } from './utils/calendarCancellation';
 import { giornataCalendarRange } from './utils/calendarMonthDays';
@@ -2056,6 +2056,19 @@ export const App: React.FC = () => {
     availableGoogleCalendars,
   ]);
 
+  const selectableCalendarEvents = useMemo(() => {
+    const unannotated = new Map<string, CalendarEvent>();
+    if (!isGiornataActive) return unannotated;
+    const linkedEvents = new Set(notesInActiveSection.flatMap((note) =>
+      note.linkedEvent ? [`${note.dateIso}/${note.linkedEvent.id}`] : []));
+    for (const event of visibleEvents) {
+      if (!linkedEvents.has(`${event.dateIso}/${event.id}`)) {
+        unannotated.set(bulkCalendarEventKey(event.id), event);
+      }
+    }
+    return unannotated;
+  }, [isGiornataActive, notesInActiveSection, visibleEvents]);
+
   // Synchronously resolve the active note with ZERO render lag
   const activeNote = useMemo(() => {
     if (isGiornataActive) {
@@ -3150,6 +3163,29 @@ export const App: React.FC = () => {
     const { kind, action, ids } = request;
     const [storedSections, storedNotes] = await Promise.all([backend.listAllSections(), backend.listAllNotes()]);
     const selectedIds = new Set(ids);
+    const now = nextUpdatedAt();
+    const activeGiornataNotes = kind === 'note' && request.sectionId === 'giornata'
+      ? storedNotes.filter((note) => !note.deleted && note.sectionId === request.sectionId &&
+          (note.environmentId || DEFAULT_ENVIRONMENT_ID) === request.environmentId)
+      : [];
+    const calendarBlocks: Note[] = [];
+    for (const id of ids) {
+      const event = selectableCalendarEvents.get(id);
+      if (!event || request.environmentId !== activeEnvironment.id ||
+          activeGiornataNotes.some((note) => note.dateIso === event.dateIso && note.linkedEvent?.id === event.id)) continue;
+      const title = activeEnvEventTitleOverrides[event.id]?.trim() || event.title;
+      calendarBlocks.push({
+        id: createId('note'),
+        sectionId: request.sectionId,
+        environmentId: request.environmentId,
+        dateIso: event.dateIso,
+        title,
+        contentHtml: '',
+        linkedEvent: { ...event, title },
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
     const sourceSections = kind === 'section'
       ? storedSections.filter((section) => selectedIds.has(section.id) && !section.deleted &&
           !isPinnedSection(section) && (section.environmentId || DEFAULT_ENVIRONMENT_ID) === request.environmentId)
@@ -3159,7 +3195,7 @@ export const App: React.FC = () => {
       : storedNotes.filter((note) => selectedIds.has(note.id) && !note.deleted && note.sectionId === request.sectionId &&
           (note.sectionId !== 'giornata' || (note.environmentId || DEFAULT_ENVIRONMENT_ID) === request.environmentId));
 
-    if ((kind === 'section' ? sourceSections.length : sourceNotes.length) !== ids.length) {
+    if ((kind === 'section' ? sourceSections.length : sourceNotes.length + calendarBlocks.length) !== ids.length) {
       throw new Error('La selezione è cambiata. Chiudi la finestra e seleziona di nuovo gli elementi.');
     }
     if (sourceNotes.some((note) => localDrafts.current.has(note.id))) {
@@ -3176,7 +3212,6 @@ export const App: React.FC = () => {
     }
 
     const isCopy = action === 'copy';
-    const now = nextUpdatedAt();
     const trash = <T extends Section | Note>(item: T): T => ({
       ...item, deleted: true, deletedAt: now, updatedAt: nextUpdatedAt(item.updatedAt, now),
     });
@@ -3199,7 +3234,7 @@ export const App: React.FC = () => {
       groupIds.set(id, group);
       return group;
     };
-    const updatedNotes = sourceNotes.map((note) => {
+    const updatedNotes = [...sourceNotes, ...calendarBlocks].map((note) => {
       if (action === 'trash') return trash(note);
       const linkedEvent = kind === 'note' && destination && isPinnedSection(destination) &&
         note.linkedEvent && (isCopy || environmentId !== request.environmentId)
@@ -3230,9 +3265,11 @@ export const App: React.FC = () => {
       notes: sourceNotes.map((note) => [note.id, note.updatedAt]),
     });
 
-    if (kind === 'note' && (action === 'trash' || (action === 'move' && environmentId !== request.environmentId))) {
-      const eventsToHide = sourceNotes.flatMap((note) =>
-        note.sectionId === 'giornata' && note.linkedEvent && !note.linkedEvent.id.startsWith('local_')
+    if (kind === 'note' && request.sectionId === 'giornata' && !isCopy) {
+      const remainingEvents = new Set(activeGiornataNotes.filter((note) => !selectedIds.has(note.id))
+        .map((note) => note.linkedEvent?.id));
+      const eventsToHide = [...sourceNotes, ...calendarBlocks].flatMap((note) =>
+        note.linkedEvent && !note.linkedEvent.id.startsWith('local_') && !remainingEvents.has(note.linkedEvent.id)
           ? [note.linkedEvent.id] : []);
       if (eventsToHide.length) {
         updateEnvHiddenEventIds(request.environmentId, (current) => [...new Set([...current, ...eventsToHide])]);
@@ -4313,7 +4350,10 @@ export const App: React.FC = () => {
     ? 'Modifiche in attesa di connessione.'
     : 'Modifiche in attesa di conferma da Google Drive.';
   const sectionBulk = getBulkControls('section', sections.filter((section) => !isPinnedSection(section)).map((section) => section.id));
-  const noteBulk = getBulkControls('note', notesInActiveSection.map((note) => note.id));
+  const noteBulk = getBulkControls('note', [
+    ...notesInActiveSection.map((note) => note.id),
+    ...selectableCalendarEvents.keys(),
+  ]);
   const failedDraft = [...localDrafts.current.values()].find((draft) => draft.error);
   const getNoteSaveLabel = (noteId: string) => localWrites[noteId] === 'error'
     ? 'Salvataggio locale fallito'

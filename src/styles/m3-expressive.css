@@ -9672,6 +9672,10 @@ body.is-resizing-pane iframe {
   outline-offset: -1px;
 }
 
+.bulk-selecting :is(.giornata-event-head, .giornata-note-head, .giornata-event-title-input, .giornata-note-title-input) {
+  cursor: pointer;
+}
+
 .bulk-action-dialog {
   position: fixed;
   inset: 0;

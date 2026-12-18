@@ -1,4 +1,4 @@
-import { BulkItemCheckbox, BulkSelectionBar, BulkSelectionToggle, type BulkSelectionControls } from './BulkSelection';
+import { BulkItemCheckbox, BulkSelectionBar, BulkSelectionToggle, bulkCalendarEventKey, type BulkSelectionControls } from './BulkSelection';
 import { unwrapPastedDateBlocks } from '../extensions/DateSectionBlock';
 import { calendarMonthDays, giornataCalendarRange } from '../utils/calendarMonthDays';
 import { CalendarMonthNavigation } from './CalendarMonthNavigation';
@@ -1678,6 +1678,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
 
   const hideDaysWithoutNotes = dateVisibility !== 'all';
   const includeCalendarEvents = dateVisibility === 'notes-and-events';
+  const isBulkSelecting = bulk.selected !== null;
   const envScrollKey = environmentId || 'default';
   const envScrollKeyRef = useRef(envScrollKey);
   envScrollKeyRef.current = envScrollKey;
@@ -2032,6 +2033,11 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   const visibleDays = useMemo(() => {
     if (hideDaysWithoutNotes) {
       const dates = new Set([todayIso, ...daysWithNotes]);
+      if (isBulkSelecting) {
+        for (const note of notesInSection) {
+          if (!note.deleted) dates.add(note.dateIso);
+        }
+      }
       if (includeCalendarEvents) {
         for (const day of daysWithEvents) dates.add(day);
       }
@@ -2051,6 +2057,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   }, [
     rangeStartIso, rangeEndIso, selectedDateIso, hideDaysWithoutNotes,
     daysWithNotes, daysWithEvents, includeCalendarEvents, revealedDateIso, editingDateIso, historyStartIso, todayIso,
+    isBulkSelecting, notesInSection,
   ]);
 
   const feedDays = useMemo(() => {
@@ -2352,6 +2359,13 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     },
     [onSelectDate, rangeStartIso, rangeEndIso, scrollToDayElement]
   );
+
+  const handleBulkHeaderClick = (event: React.MouseEvent, id: string) => {
+    if (!isBulkSelecting || (event.target as HTMLElement).closest('.bulk-item-checkbox')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    bulk.toggleItem(id);
+  };
 
   const openCalendarOnDate = useCallback((iso: string) => {
     setCalendarMonthDate(parseISO(iso));
@@ -2787,7 +2801,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
         onWheel={cancelInitialPin}
         onPointerDown={cancelInitialPin}
       >
-        <div className="giornata-feed-inner">
+        <div className={`giornata-feed-inner${isBulkSelecting ? ' bulk-selecting' : ''}`}>
           <div className="giornata-range-loader">
             <button
               type="button"
@@ -2813,7 +2827,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
             const showUnannotatedEvents = showAllEntries || includeCalendarEvents;
             const rawDayEvents = eventsByDate.get(dayIso) || [];
             const savedDayNotes = notesByDate.get(dayIso) || [];
-            const dayNotes = showAllEntries ? savedDayNotes : savedDayNotes.filter((note) =>
+            const dayNotes = showAllEntries || isBulkSelecting ? savedDayNotes : savedDayNotes.filter((note) =>
               hasGiornataNoteContent(note) ||
               note.id === focusedNoteId ||
               note.id === focusTitleNoteId ||
@@ -2913,6 +2927,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                     <div className="giornata-events-list">
                       {dayEvents.map((ev) => {
                         const savedNote = eventNoteMap.get(ev.id);
+                        const selectionId = savedNote?.id ?? bulkCalendarEventKey(ev.id);
                         const draft =
                           eventCommentDraft?.linkedEvent?.id === ev.id ? eventCommentDraft : null;
                         const linkedNote = savedNote ?? draft;
@@ -2948,7 +2963,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                               else noteCardRefs.current.delete(linkedNote.id);
                             }}
                             tabIndex={-1}
-                            draggable={Boolean(linkedNote && hasContent)}
+                            draggable={!isBulkSelecting && Boolean(linkedNote && hasContent)}
                             onDragStart={
                               linkedNote && hasContent
                                 ? (e) => {
@@ -2962,7 +2977,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                                   }
                                 : undefined
                             }
-                            className={`giornata-event-card ${savedNote && bulk.selected?.has(savedNote.id) ? 'bulk-item-selected' : ''} ${isFocused ? 'focused' : ''} ${
+                            className={`giornata-event-card ${bulk.selected?.has(selectionId) ? 'bulk-item-selected' : ''} ${isFocused ? 'focused' : ''} ${
                               linkedNote && searchJumpTarget?.noteId === linkedNote.id
                                 ? 'search-jump-card'
                                 : ''
@@ -3007,9 +3022,9 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                             }
                           }}
                         >
-                          <div className="giornata-event-head">
+                          <div className="giornata-event-head" onClickCapture={(event) => handleBulkHeaderClick(event, selectionId)}>
                             <div className="giornata-event-head-left">
-                              {savedNote && <BulkItemCheckbox id={savedNote.id} label={displayEventTitle} controls={bulk} />}
+                              <BulkItemCheckbox id={selectionId} label={displayEventTitle.trim() || effectiveEvent.title || 'Appuntamento'} controls={bulk} />
                               {isFocused && (
                                 <span
                                   className="giornata-focus-pill"
@@ -3062,9 +3077,12 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                                 className="giornata-event-title-input"
                                 value={displayEventTitle}
                                 placeholder={ev.title}
-                                title="Clicca per rinominare questa riunione solo in myLife (non modifica Google Calendar / Teams)"
+                                readOnly={isBulkSelecting}
+                                tabIndex={isBulkSelecting ? -1 : undefined}
+                                title={isBulkSelecting ? undefined : 'Clicca per rinominare questa riunione solo in myLife (non modifica Google Calendar / Teams)'}
                                 onClick={(e) => e.stopPropagation()}
                                 onFocus={() => {
+                                  if (isBulkSelecting) return;
                                   setActiveEditor(null);
                                   onSelectDate(dayIso);
                                   if (linkedNote && showEventEditor) {
@@ -3076,6 +3094,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                                   handleEventTitleChange(ev, e.target.value, savedNote)
                                 }
                                 onKeyDown={(e) => {
+                                  if (isBulkSelecting) return;
                                   if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
                                     e.preventDefault();
                                     if (linkedNote && showEventEditor) {
@@ -3106,7 +3125,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                               )}
                             </div>
 
-                            {linkedNote && isFocused ? (
+                            {!isBulkSelecting && (linkedNote && isFocused ? (
                               <NoteQuickActions
                                 onTransferNote={openNoteTransfer}
                                 note={linkedNote}
@@ -3141,7 +3160,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                                   else onRequestDeleteNote(createEventCommentDraft(dayIso, effectiveEvent));
                                 }} />
                               </div>
-                            )}
+                            ))}
                           </div>
 
                           {showEventEditor && savedNote && (
@@ -3176,7 +3195,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                               onEditorFocus={handleEditorFocus}
                               onEditorBlur={handleEditorBlur}
                             />
-                          ) : (
+                          ) : !isBulkSelecting && (
                             <button
                               type="button"
                               className="giornata-event-prompt"
@@ -3207,7 +3226,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                             if (el) noteCardRefs.current.set(note.id, el);
                             else noteCardRefs.current.delete(note.id);
                           }}
-                          draggable
+                          draggable={!isBulkSelecting}
                           onDragStart={(e) => {
                             if ((e.target as HTMLElement | null)?.closest('.note-image-node, .ProseMirror')) {
                               return;
@@ -3250,7 +3269,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                             onSelectNote(note.id);
                           }}
                         >
-                          <div className="giornata-note-head">
+                          <div className="giornata-note-head" onClickCapture={(event) => handleBulkHeaderClick(event, note.id)}>
                             <BulkItemCheckbox id={note.id} label={note.title.trim() || 'Nota senza titolo'} controls={bulk} />
                             {isFocused && (
                               <span
@@ -3278,13 +3297,17 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                               className="giornata-note-title-input"
                               value={note.title}
                               placeholder="Titolo della nota..."
+                              readOnly={isBulkSelecting}
+                              tabIndex={isBulkSelecting ? -1 : undefined}
                               onFocus={() => {
+                                if (isBulkSelecting) return;
                                 setActiveEditor(null);
                                 onSelectDate(dayIso);
                                 setFocusedNoteId(note.id);
                                 onSelectNote(note.id);
                               }}
                               onKeyDown={(e) => {
+                                if (isBulkSelecting) return;
                                 if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
                                   e.preventDefault();
                                   const bodyEl = noteCardRefs.current
@@ -3295,7 +3318,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                               }}
                               onChange={(e) => onPatchNote(note.id, { title: e.target.value })}
                             />
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                            {!isBulkSelecting && <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                               {isFocused ? (
                                 <NoteQuickActions
                                   onTransferNote={openNoteTransfer}
@@ -3325,7 +3348,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                                   <NoteTrashButton onDelete={() => onRequestDeleteNote(note)} />
                                 </div>
                               )}
-                            </div>
+                            </div>}
                           </div>
 
                           {isFocused && (
