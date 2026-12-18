@@ -52,6 +52,7 @@ const ALLOWED_AUDIO_MIME_TYPES = new Set([
 ]);
 
 const GEMINI_MODEL_RE = /^gemini-[a-z0-9._-]{1,60}$/i;
+const GEMMA_TEXT_MODEL_RE = /^gemma-[a-z0-9._-]{1,60}$/i;
 const GROQ_CHAT_MODEL_RE = /^[a-z0-9][a-z0-9._/-]{1,78}$/i;
 const GROQ_AUDIO_MODEL_RE = /^whisper-[a-z0-9._-]{1,60}$/i;
 
@@ -130,7 +131,10 @@ function isModelAllowed(provider, model, mode = 'text') {
   if (!model) return true;
   if (model.includes('..') || /[\s?#%]/.test(model)) return false;
   if (provider === 'gemini') {
-    return GEMINI_MODEL_RE.test(model);
+    if (mode === 'audio') {
+      return GEMINI_MODEL_RE.test(model);
+    }
+    return GEMINI_MODEL_RE.test(model) || GEMMA_TEXT_MODEL_RE.test(model);
   }
   if (provider === 'groq') {
     if (mode === 'audio') {
@@ -474,8 +478,9 @@ export default {
           }
           const targetModelRaw = model || 'gemini-2.5-flash';
           const targetModel = encodeURIComponent(targetModelRaw);
+          const isGemma = targetModelRaw.toLowerCase().startsWith('gemma-');
           let thinkingConfig;
-          if (thinkingLevel === 'low' || thinkingLevel === 'medium' || thinkingLevel === 'high') {
+          if (!isGemma && (thinkingLevel === 'low' || thinkingLevel === 'medium' || thinkingLevel === 'high')) {
             if (targetModelRaw.toLowerCase().includes('gemini-2.5')) {
               const budget = thinkingLevel === 'low' ? 1024 : thinkingLevel === 'medium' ? 8192 : 24576;
               thinkingConfig = { thinkingBudget: budget };
@@ -484,8 +489,10 @@ export default {
             }
           }
 
-          const sendGemini = (withThinking) =>
-            fetch(
+          const sendGemini = (withThinking, inlineSystem = false) => {
+            const mergedUserMessage =
+              inlineSystem && systemPrompt ? `${systemPrompt}\n\n${userMessage}` : userMessage;
+            return fetch(
               `https://generativelanguage.googleapis.com/v1beta/models/${targetModel}:generateContent`,
               {
                 method: 'POST',
@@ -494,10 +501,10 @@ export default {
                   'x-goog-api-key': env.GEMINI_API_KEY,
                 },
                 body: JSON.stringify({
-                  ...(systemPrompt
+                  ...(!inlineSystem && systemPrompt
                     ? { systemInstruction: { parts: [{ text: systemPrompt }] } }
                     : {}),
-                  contents: [{ role: 'user', parts: [{ text: userMessage }] }],
+                  contents: [{ role: 'user', parts: [{ text: mergedUserMessage }] }],
                   generationConfig: {
                     temperature: 0.35,
                     ...(withThinking && thinkingConfig ? { thinkingConfig } : {}),
@@ -505,12 +512,20 @@ export default {
                 }),
               }
             );
+          };
 
-          let res = await sendGemini(true);
+          let res = await sendGemini(true, false);
           let data = await res.json().catch(() => ({}));
-          if (res.status === 400 && thinkingConfig && /thinking/i.test(data?.error?.message || '')) {
-            res = await sendGemini(false);
-            data = await res.json().catch(() => ({}));
+          if (res.status === 400) {
+            const errMsg = data?.error?.message || '';
+            const unsupportedThinking = Boolean(thinkingConfig && /thinking/i.test(errMsg));
+            const unsupportedSystem = Boolean(
+              systemPrompt && /developer instruction|system.?instruction/i.test(errMsg)
+            );
+            if (unsupportedThinking || unsupportedSystem) {
+              res = await sendGemini(!unsupportedThinking, unsupportedSystem);
+              data = await res.json().catch(() => ({}));
+            }
           }
           if (!res.ok) {
             return jsonResponse(

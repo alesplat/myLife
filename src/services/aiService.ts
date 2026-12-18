@@ -879,21 +879,27 @@ export async function runAiTransform(params: RunAiTransformParams): Promise<stri
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${targetModel}:generateContent`;
   const thinkingConfig = buildGeminiThinkingConfig(targetModelRaw, thinkingLevel);
 
-  const sendGeminiRequest = (withThinking: boolean) =>
-    fetch(url, {
+  const sendGeminiRequest = (withThinking: boolean, inlineSystem = false) => {
+    const mergedUserMessage =
+      inlineSystem && systemPrompt ? `${systemPrompt}\n\n${userMessage}` : userMessage;
+    return fetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'x-goog-api-key': personalKey,
       },
       body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: systemPrompt }],
-        },
+        ...(!inlineSystem && systemPrompt
+          ? {
+              systemInstruction: {
+                parts: [{ text: systemPrompt }],
+              },
+            }
+          : {}),
         contents: [
           {
             role: 'user',
-            parts: [{ text: userMessage }],
+            parts: [{ text: mergedUserMessage }],
           },
         ],
         generationConfig: {
@@ -902,14 +908,20 @@ export async function runAiTransform(params: RunAiTransformParams): Promise<stri
         },
       }),
     });
+  };
 
-  let res = await sendGeminiRequest(true);
-  if (res.status === 400 && thinkingConfig) {
+  let res = await sendGeminiRequest(true, false);
+  if (res.status === 400) {
     const probeErr = (await res.clone().json().catch(() => null)) as {
       error?: { message?: string };
     } | null;
-    if (/thinking/i.test(probeErr?.error?.message || '')) {
-      res = await sendGeminiRequest(false);
+    const errMsg = probeErr?.error?.message || '';
+    const unsupportedThinking = Boolean(thinkingConfig && /thinking/i.test(errMsg));
+    const unsupportedSystem = Boolean(
+      systemPrompt && /developer instruction|system.?instruction/i.test(errMsg)
+    );
+    if (unsupportedThinking || unsupportedSystem) {
+      res = await sendGeminiRequest(!unsupportedThinking, unsupportedSystem);
     }
   }
   if (!res.ok) {
