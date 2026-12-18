@@ -83,6 +83,10 @@ export function getGeminiThinkingLabel(level: GeminiThinkingLevel): string {
   return GEMINI_THINKING_LEVELS.find((l) => l.value === level)?.label || 'Basso';
 }
 
+export function isGemmaModel(model: string): boolean {
+  return model.trim().toLowerCase().startsWith('gemma-');
+}
+
 export function inferModelSupportsThinking(provider: AiProvider, model: string): boolean {
   const lower = (model || '').trim().toLowerCase();
   if (!lower) return false;
@@ -92,7 +96,7 @@ export function inferModelSupportsThinking(provider: AiProvider, model: string):
       lower.includes('transcribe') ||
       lower.includes('embedding') ||
       lower.includes('audio') ||
-      lower.includes('gemma')
+      isGemmaModel(lower)
     ) {
       return false;
     }
@@ -241,6 +245,8 @@ export const GEMINI_MODELS: AiModelOption[] = [
   { value: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', supportsThinking: true },
   { value: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite', supportsThinking: true },
   { value: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', supportsThinking: true },
+  { value: 'gemma-4-31b-it', label: 'Gemma 4 31B', supportsThinking: false },
+  { value: 'gemma-4-26b-a4b-it', label: 'Gemma 4 26B A4B', supportsThinking: false },
 ];
 
 export const DEFAULT_AI_WORKER_URL = 'https://giorno-oauth-worker.alesplat98.workers.dev';
@@ -376,7 +382,8 @@ export async function listGeminiModels(apiKey: string): Promise<AiModelOption[]>
     const rawName = (m.name || '').replace(/^models\//, '').trim();
     if (!rawName || seen.has(rawName)) continue;
     const lower = rawName.toLowerCase();
-    if (!lower.includes('gemini')) continue;
+    const isGemma = isGemmaModel(lower);
+    if (!lower.includes('gemini') && !lower.startsWith('gemma-4-')) continue;
     if (
       lower.includes('embedding') ||
       lower.includes('tts') ||
@@ -390,10 +397,9 @@ export async function listGeminiModels(apiKey: string): Promise<AiModelOption[]>
     }
     seen.add(rawName);
     const label = m.displayName ? `${m.displayName} (${rawName})` : rawName;
-    const supportsThinking =
-      typeof m.thinking === 'boolean'
-        ? m.thinking
-        : inferModelSupportsThinking('gemini', rawName);
+    const supportsThinking = !isGemma && (
+      typeof m.thinking === 'boolean' ? m.thinking : inferModelSupportsThinking('gemini', rawName)
+    );
     out.push({ value: rawName, label, supportsThinking });
   }
   out.sort((a, b) => b.value.localeCompare(a.value));
@@ -544,9 +550,9 @@ export function getActiveAudioModelName(
   cfg: AiConfig,
   provider: AiProvider = cfg.audioProvider
 ): string {
-  return provider === 'groq'
-    ? cfg.groqAudioModel || DEFAULT_GROQ_AUDIO_MODEL
-    : cfg.geminiAudioModel || cfg.geminiModel || DEFAULT_GEMINI_AUDIO_MODEL;
+  if (provider === 'groq') return cfg.groqAudioModel || DEFAULT_GROQ_AUDIO_MODEL;
+  const model = cfg.geminiAudioModel || cfg.geminiModel;
+  return model && !isGemmaModel(model) ? model : DEFAULT_GEMINI_AUDIO_MODEL;
 }
 
 export function htmlToPlainText(html: string): string {

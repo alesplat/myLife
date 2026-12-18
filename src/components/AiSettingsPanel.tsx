@@ -314,6 +314,7 @@ export const AiSettingsPanel: React.FC = () => {
     groqModels,
     groqAudioModels,
     geminiModels,
+    geminiAudioModels,
     loadingGroqModels,
     loadingGeminiModels,
   } = useAiModels(modelsQueryConfig, workerAiStatus, true);
@@ -712,7 +713,7 @@ export const AiSettingsPanel: React.FC = () => {
                 header="Modelli Gemini (Audio & Video)"
                 ariaLabel="Modello Gemini per Audio e Video"
                 value={aiConfig.geminiAudioModel}
-                options={geminiModels}
+                options={geminiAudioModels}
                 onSelect={(val) => setAiConfig((prev) => ({ ...prev, geminiAudioModel: val }))}
               />
             )}
