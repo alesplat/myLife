@@ -444,7 +444,7 @@ export async function probeOAuthWorker(workerUrl: string, force = false): Promis
 async function refreshGoogleTokenViaWorker(
   workerUrl: string,
   session: WebToken,
-  timeoutMs = 4500
+  timeoutMs = 8000
 ): Promise<WebToken> {
   const base = normalizeWorkerUrl(workerUrl);
   const controller = new AbortController();
@@ -658,6 +658,9 @@ async function getGoogleDriveToken(
   if (outcome.ok) return outcome.token;
 
   if (!forceRefresh && sessionStillValid) return session;
+  if (outcome.workerError instanceof DriveSyncError && outcome.workerError.kind === 'temporary') {
+    throw outcome.workerError;
+  }
   if (outcome.interactionRequired) {
     throw createAuthExpiredError('Sessione Google scaduta. Riconnetti Google Drive.');
   }
@@ -969,11 +972,16 @@ export async function webReconnectGoogleInteractive(
   const workerBase = normalizeWorkerUrl(workerUrl);
 
   if (workerBase && session?.encryptedSession && shouldTryWorker(workerBase)) {
-    const renewed = await refreshGoogleTokenViaWorker(workerBase, session, 1800).catch(() => null);
+    const renewed = await refreshGoogleTokenViaWorker(workerBase, session, 4000).catch(() => null);
     if (renewed) return renewed;
   }
 
-  if (clientId.trim() && session) {
+  const workerReachable = workerBase ? await isWorkerHealthy(workerBase, 1500) : false;
+
+  // Only fall back to 60-minute GIS tokens when the OAuth Worker is unavailable/unconfigured.
+  // If the Worker is healthy but encryptedSession is missing or invalid, go straight to
+  // webLoginGoogle so we obtain a fresh permanent encryptedSession instead of looping hourly.
+  if (!workerReachable && clientId.trim() && session) {
     const gisResult = await refreshGoogleTokenViaGis(clientId, session, 2800);
     if (gisResult.ok) return gisResult.token;
   }
@@ -1234,9 +1242,17 @@ export async function webSyncGoogleDrive(
   const remotePurgedNoteSet = new Set<string>();
 
   for (const fileEntry of files) {
-    const dlRes = await request(
-      `https://www.googleapis.com/drive/v3/files/${fileEntry.id}?alt=media`, 'Download Google Drive'
-    );
+    let dlRes: Response;
+    try {
+      dlRes = await request(
+        `https://www.googleapis.com/drive/v3/files/${fileEntry.id}?alt=media`, 'Download Google Drive'
+      );
+    } catch (err) {
+      if (err instanceof DriveSyncError && err.kind === 'request' && /\(HTTP 404\)/.test(err.message)) {
+        throw temporaryDriveError();
+      }
+      throw err;
+    }
     const remoteText = await dlRes.text().catch(() => { throw temporaryDriveError(); });
     // Older builds created empty placeholders before uploading. All other invalid snapshots
     // are treated as errors to avoid quietly replacing potentially recoverable data.
