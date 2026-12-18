@@ -1,3 +1,4 @@
+import { BulkItemCheckbox, BulkSelectionBar, BulkSelectionToggle, type BulkSelectionControls } from './BulkSelection';
 import { unwrapPastedDateBlocks } from '../extensions/DateSectionBlock';
 import { calendarMonthDays, giornataCalendarRange } from '../utils/calendarMonthDays';
 import { CalendarMonthNavigation } from './CalendarMonthNavigation';
@@ -1538,6 +1539,7 @@ const NoteQuickActions: React.FC<NoteQuickActionsProps> = React.memo(({
 });
 
 interface GiornataFeedViewProps {
+  bulk: BulkSelectionControls;
   environmentId?: string;
   section: Section;
   sections: Section[];
@@ -1618,6 +1620,7 @@ function safeFormatDateIso(iso: string, pattern: string): string {
 }
 
 export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
+  bulk,
   environmentId = 'default',
   section,
   sections,
@@ -2620,6 +2623,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
       />
       {/* Sticky Top Header + Shared Formatting Toolbar */}
       <div className="giornata-sticky-header" ref={stickyHeaderRef}>
+        <BulkSelectionBar controls={bulk} />
         <div className="giornata-header-bar">
           <div className="giornata-header-left" ref={calPopoverRef}>
             <button
@@ -2646,6 +2650,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
             >
               Oggi
             </button>
+            <BulkSelectionToggle kind="note" controls={bulk} />
 
             {searchJumpTarget?.query && onClearSearchHighlight && (
               <span className="meta-chip search-highlight-chip">
@@ -2957,7 +2962,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                                   }
                                 : undefined
                             }
-                            className={`giornata-event-card ${isFocused ? 'focused' : ''} ${
+                            className={`giornata-event-card ${savedNote && bulk.selected?.has(savedNote.id) ? 'bulk-item-selected' : ''} ${isFocused ? 'focused' : ''} ${
                               linkedNote && searchJumpTarget?.noteId === linkedNote.id
                                 ? 'search-jump-card'
                                 : ''
@@ -3004,6 +3009,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                         >
                           <div className="giornata-event-head">
                             <div className="giornata-event-head-left">
+                              {savedNote && <BulkItemCheckbox id={savedNote.id} label={displayEventTitle} controls={bulk} />}
                               {isFocused && (
                                 <span
                                   className="giornata-focus-pill"
@@ -3210,7 +3216,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                             e.dataTransfer.setData(NOTE_DRAG_MIME, note.id);
                             e.dataTransfer.setData('text/plain', note.id);
                           }}
-                          className={`giornata-note-card ${isFocused ? 'focused' : ''} ${
+                          className={`giornata-note-card ${bulk.selected?.has(note.id) ? 'bulk-item-selected' : ''} ${isFocused ? 'focused' : ''} ${
                             searchJumpTarget?.noteId === note.id ? 'search-jump-card' : ''
                           }`}
                           tabIndex={-1}
@@ -3245,6 +3251,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                           }}
                         >
                           <div className="giornata-note-head">
+                            <BulkItemCheckbox id={note.id} label={note.title.trim() || 'Nota senza titolo'} controls={bulk} />
                             {isFocused && (
                               <span
                                 className="giornata-focus-pill"

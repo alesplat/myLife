@@ -74,10 +74,14 @@ async fn upsert_note(state: State<'_, AppState>, note: Note) -> Result<Note, Str
 #[tauri::command]
 async fn save_transferred_content(
     state: State<'_, AppState>,
-    section: Option<Section>,
+    sections: Vec<Section>,
     notes: Vec<Note>,
+    expected_sections: Vec<(String, String)>,
+    expected_notes: Vec<(String, String)>,
 ) -> Result<(), String> {
-    run_db(&state.db, move |db| db.save_transferred_content(section.as_ref(), &notes)).await
+    run_db(&state.db, move |db| {
+        db.save_transferred_content(&sections, &notes, &expected_sections, &expected_notes)
+    }).await
 }
 
 #[tauri::command]

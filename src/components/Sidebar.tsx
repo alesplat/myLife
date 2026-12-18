@@ -1,3 +1,4 @@
+import { BulkItemCheckbox, BulkSelectionBar, BulkSelectionToggle, type BulkSelectionControls } from './BulkSelection';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   CalendarDays,
@@ -34,6 +35,7 @@ import type {
 const SECTION_DRAG_MIME = 'application/x-giorno-section-id';
 
 interface SidebarProps {
+  bulk: BulkSelectionControls;
   environments: WorkspaceEnvironment[];
   activeEnvironmentId: string;
   onSwitchEnvironment: (envId: string) => void;
@@ -66,6 +68,7 @@ interface SidebarProps {
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
+  bulk,
   environments,
   activeEnvironmentId,
   onSwitchEnvironment,
@@ -406,6 +409,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="sidebar-header-row" ref={sortMenuRef}>
           <div className="sidebar-label">Sezioni</div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+            {!isTrashView && <BulkSelectionToggle kind="section" controls={bulk} />}
             <button
               type="button"
               className={`icon-btn-sm sidebar-sort-btn ${showSortMenu || sortMode !== 'manual' ? 'active' : ''}`}
@@ -487,6 +491,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
+      <BulkSelectionBar controls={bulk} />
       <div className="section-list">
         {sections.map((section) => {
           const isPinned = section.isDefault || section.id === 'giornata';
@@ -501,8 +506,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           return (
             <div
               key={section.id}
-              draggable={!isPinned}
-              className={`section-item ${isActive ? 'active' : ''} ${!isPinned ? 'draggable' : ''} ${
+              draggable={!isPinned && !bulk.selected}
+              className={`section-item ${bulk.selected?.has(section.id) ? 'bulk-item-selected' : ''} ${isActive ? 'active' : ''} ${!isPinned ? 'draggable' : ''} ${
                 isDragging ? 'dragging' : ''
               } ${isDropBefore ? 'drop-before' : ''} ${isDropAfter ? 'drop-after' : ''} ${
                 isNoteDropTarget ? 'note-drop-target' : ''
@@ -580,6 +585,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 setNoteDropSectionId(null);
               }}
               onClick={() => {
+                if (bulk.selected && !isPinned) {
+                  bulk.toggleItem(section.id);
+                  return;
+                }
                 onSelectSection(section.id);
                 setShowExportMenu(false);
               }}
@@ -589,15 +598,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 if (e.target !== e.currentTarget) return;
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
-                  onSelectSection(section.id);
+                  if (bulk.selected && !isPinned) bulk.toggleItem(section.id);
+                  else onSelectSection(section.id);
                 }
               }}
             >
+              {!isPinned && <BulkItemCheckbox id={section.id} label={section.name} controls={bulk} />}
               {isPinned ? (
                 <CalendarDays size={15} style={{ flexShrink: 0, color: palette.dot }} />
               ) : (
                 <>
-                  <GripVertical size={12} className="section-drag-handle" aria-hidden="true" />
+                  {!bulk.selected && <GripVertical size={12} className="section-drag-handle" aria-hidden="true" />}
                   <span className="section-dot" style={{ background: palette.dot }} />
                 </>
               )}
@@ -638,7 +649,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <span className="section-name">{section.name}</span>
               )}
 
-              {isPinned ? (
+              {bulk.selected && !isPinned ? null : isPinned ? (
                 <button
                   type="button"
                   data-section-menu-trigger={section.id}

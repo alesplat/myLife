@@ -579,10 +579,29 @@ impl Database {
         Ok(note.clone())
     }
 
-    pub fn save_transferred_content(&self, section: Option<&Section>, notes: &[Note]) -> Result<(), String> {
+    pub fn save_transferred_content(
+        &self,
+        sections: &[Section],
+        notes: &[Note],
+        expected_sections: &[(String, String)],
+        expected_notes: &[(String, String)],
+    ) -> Result<(), String> {
         let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
-        if let Some(section) = section {
+        for (sql, revisions) in [
+            ("SELECT updated_at FROM sections WHERE id = ?1", expected_sections),
+            ("SELECT updated_at FROM notes WHERE id = ?1", expected_notes),
+        ] {
+            let mut statement = tx.prepare(sql).map_err(|e| e.to_string())?;
+            for (id, expected) in revisions {
+                let current: Option<String> = statement.query_row(params![id], |row| row.get(0))
+                    .optional().map_err(|e| e.to_string())?;
+                if current.as_ref() != Some(expected) {
+                    return Err("La selezione è cambiata. Riprova per applicare le modifiche alla versione più recente.".to_string());
+                }
+            }
+        }
+        for section in sections {
             Self::upsert_section_on(&tx, section)?;
         }
         for note in notes {

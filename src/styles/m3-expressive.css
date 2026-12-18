@@ -9638,3 +9638,65 @@ body.is-resizing-pane iframe {
     display: none;
   }
 }
+
+.bulk-selection-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  margin: 4px 8px 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--outline-subtle);
+  border-radius: 12px;
+  background: var(--surface-container-low);
+}
+
+.bulk-selection-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.bulk-item-checkbox {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  margin: 0 3px 0 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.bulk-item-selected {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.bulk-action-dialog {
+  position: fixed;
+  inset: 0;
+  width: min(460px, calc(100vw - 24px));
+  margin: auto;
+  color: var(--text-primary);
+}
+
+.bulk-action-dialog:not([open]) {
+  display: none;
+}
+
+.bulk-action-dialog::backdrop {
+  background: rgba(15, 22, 18, 0.36);
+  backdrop-filter: blur(4px);
+}
+
+.bulk-action-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.bulk-action-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

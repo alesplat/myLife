@@ -1,3 +1,4 @@
+import { BulkActionDialog, type BulkAction, type BulkKind, type BulkSelectionControls } from './components/BulkSelection';
 import { exportRecoveryNote } from './utils/exportNotes';
 import type { CalendarEventLookup } from './utils/calendarCancellation';
 import { giornataCalendarRange } from './utils/calendarMonthDays';
@@ -186,6 +187,10 @@ export const App: React.FC = () => {
     microsoft: { connected: false },
   });
 
+  const [bulkSelection, setBulkSelection] = useState<{ kind: BulkKind; scope: string; ids: Set<string> } | null>(null);
+  const [bulkRequest, setBulkRequest] = useState<{
+    kind: BulkKind; action: BulkAction; ids: string[]; environmentId: string; sectionId: string;
+  } | null>(null);
   const [activeSectionId, setActiveSectionId] = useState<string>('giornata');
   const [isTrashView, setIsTrashView] = useState<boolean>(false);
   const [selectedDateIso, setSelectedDateIso] = useState<string>(() =>
@@ -1943,6 +1948,14 @@ export const App: React.FC = () => {
     [sections, activeSectionId]
   );
 
+  useEffect(() => {
+    setBulkSelection((current) => {
+      if (!current) return current;
+      const scope = current.kind === 'section' ? activeEnvironment.id : `${activeEnvironment.id}/${activeSection.id}`;
+      return !isTrashView && current.scope === scope ? current : null;
+    });
+  }, [activeEnvironment.id, activeSection.id, isTrashView]);
+
   // Dynamic M3 Expressive section tonal CSS variables
   const accentVars = useMemo(() => {
     const pal = SECTION_PALETTES[activeSection.color] || SECTION_PALETTES.slate;
@@ -3052,7 +3065,7 @@ export const App: React.FC = () => {
       }
     }
 
-    await backend.saveTransferredContent(updatedSection, updatedNotes);
+    await backend.saveTransferredContent(updatedSection ? [updatedSection] : [], updatedNotes);
     if (updatedSection) {
       const section = updatedSection;
       setAllSections((prev) => [...prev.filter((item) => item.id !== section.id), section]);
@@ -3087,6 +3100,155 @@ export const App: React.FC = () => {
       });
     }
   };
+
+  function getBulkDestinations(kind: BulkKind, action: BulkAction, sourceEnvironmentId: string, sourceSectionId: string) {
+    return environments.flatMap((env) => {
+      if (kind === 'section' && action === 'move' && env.id === sourceEnvironmentId) return [];
+      const targets = kind === 'note' ? allSections.filter((section) => (
+        !section.deleted &&
+        (isPinnedSection(section) || (section.environmentId || DEFAULT_ENVIRONMENT_ID) === env.id) &&
+        !(action === 'move' && env.id === sourceEnvironmentId && section.id === sourceSectionId)
+      )) : [];
+      if (kind === 'note' && targets.length === 0) return [];
+      return [{
+        environmentId: env.id,
+        label: env.name,
+        sections: targets.map((section) => ({ value: section.id, label: section.name })),
+      }];
+    });
+  }
+
+  function getBulkControls(kind: BulkKind, availableIds: string[]): BulkSelectionControls {
+    const scope = kind === 'section' ? activeEnvironment.id : `${activeEnvironment.id}/${activeSection.id}`;
+    const current = bulkSelection?.kind === kind && bulkSelection.scope === scope && !isTrashView
+      ? bulkSelection : null;
+    const available = current ? new Set(availableIds) : null;
+    const selected = current ? new Set([...current.ids].filter((id) => available?.has(id))) : null;
+    return {
+      selected,
+      toggleMode: () => setBulkSelection(current ? null : { kind, scope, ids: new Set<string>() }),
+      toggleItem: (id) => {
+        if (!available?.has(id)) return;
+        setBulkSelection((previous) => {
+          if (previous?.kind !== kind || previous.scope !== scope) return previous;
+          const ids = new Set(previous.ids);
+          if (ids.has(id)) ids.delete(id);
+          else ids.add(id);
+          return { ...previous, ids };
+        });
+      },
+      onAction: (action) => {
+        if (selected?.size) {
+          setBulkRequest({ kind, action, ids: [...selected], environmentId: activeEnvironment.id, sectionId: activeSection.id });
+        }
+      },
+      canMove: getBulkDestinations(kind, 'move', activeEnvironment.id, activeSection.id).length > 0,
+    };
+  }
+
+  async function applyBulkAction(request: NonNullable<typeof bulkRequest>, environmentId: string, sectionId?: string) {
+    const { kind, action, ids } = request;
+    const [storedSections, storedNotes] = await Promise.all([backend.listAllSections(), backend.listAllNotes()]);
+    const selectedIds = new Set(ids);
+    const sourceSections = kind === 'section'
+      ? storedSections.filter((section) => selectedIds.has(section.id) && !section.deleted &&
+          !isPinnedSection(section) && (section.environmentId || DEFAULT_ENVIRONMENT_ID) === request.environmentId)
+      : [];
+    const sourceNotes = kind === 'section'
+      ? storedNotes.filter((note) => selectedIds.has(note.sectionId) && (action === 'move' || !note.deleted))
+      : storedNotes.filter((note) => selectedIds.has(note.id) && !note.deleted && note.sectionId === request.sectionId &&
+          (note.sectionId !== 'giornata' || (note.environmentId || DEFAULT_ENVIRONMENT_ID) === request.environmentId));
+
+    if ((kind === 'section' ? sourceSections.length : sourceNotes.length) !== ids.length) {
+      throw new Error('La selezione è cambiata. Chiudi la finestra e seleziona di nuovo gli elementi.');
+    }
+    if (sourceNotes.some((note) => localDrafts.current.has(note.id))) {
+      throw new Error('Attendi il salvataggio delle note o risolvi eventuali errori prima di riprovare.');
+    }
+
+    const destination = storedSections.find((section) => section.id === sectionId && !section.deleted);
+    if (action !== 'trash' && (!backend.getUiSettings().environments.some((env) => env.id === environmentId) ||
+      (kind === 'section' && action === 'move' && environmentId === request.environmentId) ||
+      (kind === 'note' && (!destination || (!isPinnedSection(destination) &&
+        (destination.environmentId || DEFAULT_ENVIRONMENT_ID) !== environmentId) ||
+        (action === 'move' && environmentId === request.environmentId && sectionId === request.sectionId))))) {
+      throw new Error('La destinazione non è più disponibile.');
+    }
+
+    const isCopy = action === 'copy';
+    const now = nextUpdatedAt();
+    const trash = <T extends Section | Note>(item: T): T => ({
+      ...item, deleted: true, deletedAt: now, updatedAt: nextUpdatedAt(item.updatedAt, now),
+    });
+    let lastOrder = storedSections.reduce((max, section) =>
+      (section.environmentId || DEFAULT_ENVIRONMENT_ID) === environmentId ? Math.max(max, section.sortOrder) : max, 0);
+    const updatedSections = sourceSections.map((section) => action === 'trash' ? trash(section) : {
+      ...section,
+      id: isCopy ? createId('sec') : section.id,
+      name: isCopy && environmentId === request.environmentId ? `${section.name} (copia)` : section.name,
+      environmentId,
+      sortOrder: ++lastOrder,
+      createdAt: isCopy ? now : section.createdAt,
+      updatedAt: nextUpdatedAt(section.updatedAt, now),
+    });
+    const targetSectionIds = new Map(sourceSections.map((section, index) => [section.id, updatedSections[index].id]));
+    const groupIds = new Map<string, string>();
+    const copyLink = (id: string) => {
+      if (kind === 'note') return null;
+      const group = groupIds.get(id) ?? createId('syncgrp');
+      groupIds.set(id, group);
+      return group;
+    };
+    const updatedNotes = sourceNotes.map((note) => {
+      if (action === 'trash') return trash(note);
+      const linkedEvent = kind === 'note' && destination && isPinnedSection(destination) &&
+        note.linkedEvent && (isCopy || environmentId !== request.environmentId)
+        ? { ...note.linkedEvent, id: createId('local'), calendarId: undefined }
+        : note.linkedEvent;
+      return {
+        ...note,
+        id: isCopy ? createId('note') : note.id,
+        sectionId: targetSectionIds.get(note.sectionId) ?? destination?.id ?? note.sectionId,
+        environmentId,
+        linkedEvent,
+        pinned: kind === 'section' ? note.pinned : false,
+        sortOrder: kind === 'section' ? note.sortOrder : undefined,
+        defaultFontSize: note.defaultFontSize ?? defaultNoteFontSize,
+        defaultFontFamily: note.defaultFontFamily ?? defaultNoteFontFamily,
+        defaultLineHeight: note.defaultLineHeight ?? defaultNoteLineHeight,
+        syncGroupId: isCopy && note.syncGroupId ? copyLink(note.syncGroupId) : note.syncGroupId,
+        contentHtml: isCopy ? remapDateBlockLinks(note.contentHtml, copyLink) : note.contentHtml,
+        calendarCancelledAt: isCopy ? null : note.calendarCancelledAt,
+        createdAt: isCopy ? now : note.createdAt,
+        updatedAt: nextUpdatedAt(note.updatedAt, now),
+      };
+    });
+
+    await backend.saveTransferredContent(updatedSections, updatedNotes, {
+      sections: [...sourceSections, ...(destination && action !== 'trash' ? [destination] : [])]
+        .map((section) => [section.id, section.updatedAt]),
+      notes: sourceNotes.map((note) => [note.id, note.updatedAt]),
+    });
+
+    if (kind === 'note' && (action === 'trash' || (action === 'move' && environmentId !== request.environmentId))) {
+      const eventsToHide = sourceNotes.flatMap((note) =>
+        note.sectionId === 'giornata' && note.linkedEvent && !note.linkedEvent.id.startsWith('local_')
+          ? [note.linkedEvent.id] : []);
+      if (eventsToHide.length) {
+        updateEnvHiddenEventIds(request.environmentId, (current) => [...new Set([...current, ...eventsToHide])]);
+      }
+    }
+    const [nextSections, nextNotes] = await Promise.all([backend.listAllSections(), backend.listAllNotes()]);
+    setAllSections(nextSections);
+    setAllNotes(sortNotesDeterministic(withLocalDrafts(nextNotes)));
+    if (!isCopy) {
+      if (kind === 'section') setActiveSectionId((id) => selectedIds.has(id) ? 'giornata' : id);
+      setActiveNoteId((id) => id && sourceNotes.some((note) => note.id === id) ? null : id);
+    }
+    setBulkSelection(null);
+    scheduleDriveSync();
+    showToast(action === 'trash' ? 'Selezione spostata nel Cestino' : isCopy ? 'Copia completata' : 'Spostamento completato');
+  }
 
   // Keep embedded DateSectionBlocks in sync with live sections & notes list
   useEffect(() => {
@@ -4150,6 +4312,8 @@ export const App: React.FC = () => {
   const pendingDriveMessage = !online
     ? 'Modifiche in attesa di connessione.'
     : 'Modifiche in attesa di conferma da Google Drive.';
+  const sectionBulk = getBulkControls('section', sections.filter((section) => !isPinnedSection(section)).map((section) => section.id));
+  const noteBulk = getBulkControls('note', notesInActiveSection.map((note) => note.id));
   const failedDraft = [...localDrafts.current.values()].find((draft) => draft.error);
   const getNoteSaveLabel = (noteId: string) => localWrites[noteId] === 'error'
     ? 'Salvataggio locale fallito'
@@ -4384,6 +4548,7 @@ export const App: React.FC = () => {
         }
       >
         <Sidebar
+          bulk={sectionBulk}
           environments={environments}
           activeEnvironmentId={activeEnvironment.id}
           onSwitchEnvironment={handleSwitchEnvironment}
@@ -4465,6 +4630,7 @@ export const App: React.FC = () => {
           />
         ) : isGiornataActive ? (
           <GiornataFeedView
+            bulk={noteBulk}
             key={activeEnvironment.id}
             environmentId={activeEnvironment.id}
             dateVisibility={giornataDateVisibility}
@@ -4513,6 +4679,7 @@ export const App: React.FC = () => {
         ) : (
           <>
             <CalendarColumn
+              bulk={noteBulk}
               activeSection={activeSection}
               notesInSection={notesInActiveSection}
               activeNoteId={resolvedActiveNoteId}
@@ -4722,6 +4889,13 @@ export const App: React.FC = () => {
           onRefreshGoogleCalendars={refreshAvailableGoogleCalendars}
           onChangeGoogleCalendars={handleChangeGoogleCalendars}
         />
+      )}
+
+      {bulkRequest && (
+        <BulkActionDialog kind={bulkRequest.kind} action={bulkRequest.action} count={bulkRequest.ids.length}
+          destinations={getBulkDestinations(bulkRequest.kind, bulkRequest.action, bulkRequest.environmentId, bulkRequest.sectionId)}
+          onClose={() => setBulkRequest(null)}
+          onConfirm={(environmentId, sectionId) => applyBulkAction(bulkRequest, environmentId, sectionId)} />
       )}
 
       {transferSource && (

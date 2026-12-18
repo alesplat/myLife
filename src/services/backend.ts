@@ -1172,28 +1172,39 @@ export const backend = {
     });
   },
 
-  async saveTransferredContent(section: Section | null, notes: Note[]): Promise<void> {
+  async saveTransferredContent(
+    sections: Section[],
+    notes: Note[],
+    versions: { sections: [string, string][]; notes: [string, string][] } = { sections: [], notes: [] }
+  ): Promise<void> {
     if (isTauriRuntime()) {
-      return enqueueTauriWrite(() => invoke<void>('save_transferred_content', { section, notes }));
+      return enqueueTauriWrite(() => invoke<void>('save_transferred_content', {
+        sections, notes, expectedSections: versions.sections, expectedNotes: versions.notes,
+      }));
     }
     return writeWebArchive(() => {
-      if (section) {
-        const existingSec = memSections.find((item) => item.id === section.id);
-        const safeSec: Section = {
+      const currentSections = new Map(memSections.map((section) => [section.id, section]));
+      const currentNotes = new Map(memNotes.map((note) => [note.id, note]));
+      if (versions.sections.some(([id, revision]) => currentSections.get(id)?.updatedAt !== revision) ||
+          versions.notes.some(([id, revision]) => currentNotes.get(id)?.updatedAt !== revision)) {
+        throw new Error('La selezione è cambiata. Riprova per applicare le modifiche alla versione più recente.');
+      }
+      if (sections.length) {
+        const updated = new Set(sections.map((section) => section.id));
+        const safeSections = sections.map((section) => ({
           ...section,
-          updatedAt: nextUpdatedAt(existingSec?.updatedAt, section.updatedAt),
-        };
+          updatedAt: nextUpdatedAt(currentSections.get(section.id)?.updatedAt, section.updatedAt),
+        }));
         memSections = ensureDefaultGiornata([
-          ...memSections.filter((item) => item.id !== section.id),
-          safeSec,
+          ...memSections.filter((section) => !updated.has(section.id)),
+          ...safeSections,
         ]);
-        markSectionsDirty([section.id]);
+        markSectionsDirty([...updated]);
       }
       if (notes.length) {
-        const existingById = new Map(memNotes.map((n) => [n.id, n]));
         const safeNotes = notes.map((note) => ({
           ...note,
-          updatedAt: nextUpdatedAt(existingById.get(note.id)?.updatedAt, note.updatedAt),
+          updatedAt: nextUpdatedAt(currentNotes.get(note.id)?.updatedAt, note.updatedAt),
         }));
         const updated = new Set(safeNotes.map((note) => note.id));
         memNotes = sortNotesStable([
@@ -2209,7 +2220,11 @@ export const backend = {
           invoke<string[]>('list_purged_note_ids'),
         ]);
         const changes = collectChanges(notes, new Set(purgedIds));
-        if (changes.length > 0) await invoke('save_transferred_content', { section: null, notes: changes });
+        if (changes.length > 0) {
+          await invoke('save_transferred_content', {
+            sections: [], notes: changes, expectedSections: [], expectedNotes: [],
+          });
+        }
         return changes;
       });
     }

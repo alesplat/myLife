@@ -1,3 +1,4 @@
+import { BulkItemCheckbox, BulkSelectionBar, BulkSelectionToggle, type BulkSelectionControls } from './BulkSelection';
 import React, { useEffect, useRef, useState } from 'react';
 import { format, parseISO } from 'date-fns';
 import { it } from 'date-fns/locale';
@@ -21,6 +22,7 @@ import type { GoogleCalendarInfo, Note, NoteSortMode, Section } from '../types';
 export const NOTE_DRAG_MIME = 'application/x-giorno-note-id';
 
 interface CalendarColumnProps {
+  bulk: BulkSelectionControls;
   activeSection: Section;
   notesInSection: Note[];
   activeNoteId: string | null;
@@ -37,6 +39,7 @@ interface CalendarColumnProps {
 }
 
 export const CalendarColumn: React.FC<CalendarColumnProps> = ({
+  bulk,
   activeSection,
   notesInSection,
   activeNoteId,
@@ -128,6 +131,7 @@ export const CalendarColumn: React.FC<CalendarColumnProps> = ({
               Note · {activeSection.name}
             </div>
             <div className="pane-header-actions">
+              <BulkSelectionToggle kind="note" controls={bulk} />
               <button
                 type="button"
                 className={`icon-btn-sm sidebar-sort-btn ${showSortMenu || sortMode !== 'manual' ? 'active' : ''}`}
@@ -222,6 +226,8 @@ export const CalendarColumn: React.FC<CalendarColumnProps> = ({
           )}
         </div>
 
+        <BulkSelectionBar controls={bulk} />
+
         {/* Full scrollable list of all notes in this custom section */}
         <div className="day-items-scroll">
           {notesInSection.length === 0 ? (
@@ -262,7 +268,7 @@ export const CalendarColumn: React.FC<CalendarColumnProps> = ({
                 <div
                   role="button"
                   tabIndex={0}
-                  draggable
+                  draggable={!bulk.selected}
                   onDragStart={(e) => {
                     setDraggedId(note.id);
                     e.dataTransfer.effectAllowed = 'copyMove';
@@ -299,27 +305,30 @@ export const CalendarColumn: React.FC<CalendarColumnProps> = ({
                     setDraggedId(null);
                     setDropTarget(null);
                   }}
-                  onClick={() => onSelectNote(note.id)}
+                  onClick={() => bulk.selected ? bulk.toggleItem(note.id) : onSelectNote(note.id)}
                   onKeyDown={(e) => {
                     if (e.target !== e.currentTarget) return;
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      onSelectNote(note.id);
+                      if (bulk.selected) bulk.toggleItem(note.id);
+                      else onSelectNote(note.id);
                     }
                   }}
-                  title="Trascina per riordinare, oppure su una sezione a sinistra per spostare (Alt/Ctrl per copiare)"
-                  className={`day-card note-sortable-card ${isPinned ? 'pinned' : ''} ${isSelected ? 'selected' : ''} ${
+                  title={bulk.selected ? undefined : 'Trascina per riordinare, oppure su una sezione a sinistra per spostare (Alt/Ctrl per copiare)'}
+                  className={`day-card note-sortable-card ${bulk.selected?.has(note.id) ? 'bulk-item-selected' : ''} ${isPinned ? 'pinned' : ''} ${isSelected ? 'selected' : ''} ${
                     isDragging ? 'dragging' : ''
                   } ${isDropBefore ? 'drop-before' : ''} ${isDropAfter ? 'drop-after' : ''}`}
                 >
                   <div className="day-card-top">
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                      <GripVertical size={12} className="note-drag-handle" aria-hidden="true" />
+                      {bulk.selected
+                        ? <BulkItemCheckbox id={note.id} label={note.title.trim() || 'Nota senza titolo'} controls={bulk} />
+                        : <GripVertical size={12} className="note-drag-handle" aria-hidden="true" />}
                       <span className="day-card-title">
                         {note.title.trim() || 'Nota senza titolo'}
                       </span>
                     </div>
-                    <div className="note-card-actions">
+                    {!bulk.selected && <div className="note-card-actions">
                     <button
                       type="button"
                       className={`note-card-pin-btn ${isPinned ? 'active' : ''}`}
@@ -345,7 +354,7 @@ export const CalendarColumn: React.FC<CalendarColumnProps> = ({
                     >
                       <Trash2 size={12} />
                     </button>
-                    </div>
+                    </div>}
                   </div>
                   <div className="day-card-meta" style={{ paddingLeft: 18 }}>
                     <span className="day-card-time" style={{ textTransform: 'capitalize' }}>
