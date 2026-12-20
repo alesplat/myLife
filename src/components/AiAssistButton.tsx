@@ -1,5 +1,6 @@
 import { AI_CONFIG_UPDATED_EVENT } from '../services/aiPreferences';
 import { useAiModels } from './useAiModels';
+import { AiModelPickerPill } from './AiModelPickerPill';
 import React, { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -83,6 +84,8 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
   const [configuredAi, setConfig] = useState<AiConfig>(() => loadAiConfig());
   const [providerOverride, setProvider] = useState<AiProvider | null>(null);
   const [audioProviderOverride, setAudioProvider] = useState<AiProvider | null>(null);
+  const [modelOverride, setModelOverride] = useState<Partial<Record<AiProvider, string>>>({});
+  const [audioModelOverride, setAudioModelOverride] = useState<Partial<Record<AiProvider, string>>>({});
   const [workerAiStatus, setWorkerAiStatus] = useState<WorkerAiStatus>(() =>
     getCachedWorkerAiStatus()
   );
@@ -129,6 +132,8 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
     setConfig(freshCfg);
     setProvider(null);
     setAudioProvider(null);
+    setModelOverride({});
+    setAudioModelOverride({});
     setSourceText(getSourceText());
     setSelectedAction(null);
     setCustomPrompt('');
@@ -267,6 +272,7 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
       if (!target) return;
       if (triggerRef.current?.contains(target)) return;
       if (popoverRef.current?.contains(target)) return;
+      if (target instanceof Element && target.closest('[data-ai-model-menu="true"]')) return;
       setOpen(false);
     };
     const onKey = (ev: KeyboardEvent) => {
@@ -297,11 +303,28 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
     window.dispatchEvent(new CustomEvent('giorno:open-ai-settings'));
   };
 
-  const { effective: config } = useAiModels(configuredAi, workerAiStatus, open);
+  const {
+    effective: config,
+    groqModels,
+    groqAudioModels,
+    geminiModels,
+    geminiAudioModels,
+    loadingGroqModels,
+    loadingGeminiModels,
+  } = useAiModels(configuredAi, workerAiStatus, open);
   const provider = providerOverride ?? getAvailableAiProvider(config, config.provider, workerAiStatus);
   const audioProvider = audioProviderOverride ?? getAvailableAiProvider(config, config.audioProvider, workerAiStatus);
   const providerReady = isAiProviderReady(config, provider, workerAiStatus);
-  const activeModel = getActiveModelName(config, provider);
+  const textModelOptions = provider === 'groq' ? groqModels : geminiModels;
+  const audioModelOptions = audioProvider === 'groq' ? groqAudioModels : geminiAudioModels;
+  const activeModel =
+    modelOverride[provider] && textModelOptions.some((m) => m.value === modelOverride[provider])
+      ? modelOverride[provider]!
+      : getActiveModelName(config, provider);
+  const activeAudioModel =
+    audioModelOverride[audioProvider] && audioModelOptions.some((m) => m.value === audioModelOverride[audioProvider])
+      ? audioModelOverride[audioProvider]!
+      : getActiveAudioModelName(config, audioProvider);
 
   const executeAi = async (action: AiActionId, promptText?: string) => {
     const reqId = ++requestIdRef.current;
@@ -312,6 +335,7 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
       const out = await runAiTransform({
         config,
         providerOverride: provider,
+        modelOverride: activeModel,
         action,
         customPrompt: promptText ?? customPrompt,
         sourceText,
@@ -730,14 +754,19 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
                       const lvlLabel = getGeminiThinkingLabel(lvl);
                       const modelDesc = hasThinking ? `${activeModel} · ${lvlLabel}` : activeModel;
                       return (
-                        <span
-                          className="ai-model-inline"
-                          style={{ maxWidth: '100%' }}
-                          title={`Modello testo: ${getProviderDisplayName(provider)} · ${modelDesc}`}
-                        >
-                          <span className="ai-model-tag-prefix">Testo:</span>
-                          {modelDesc}
-                        </span>
+                        <AiModelPickerPill
+                          prefix="Testo:"
+                          value={activeModel}
+                          displayValue={modelDesc}
+                          options={textModelOptions}
+                          loading={provider === 'groq' ? loadingGroqModels : loadingGeminiModels}
+                          ariaLabel={`Scegli modello testo (${getProviderDisplayName(provider)})`}
+                          title={`Modello testo: ${getProviderDisplayName(provider)} · ${modelDesc} — clicca per cambiare`}
+                          onSelect={(val) => {
+                            setModelOverride((prev) => ({ ...prev, [provider]: val }));
+                            setError(null);
+                          }}
+                        />
                       );
                     })()}
                   </div>
@@ -792,19 +821,17 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
                     </button>
 
                     <div className="ai-popover-foot" style={{ paddingTop: 0 }}>
-                      {(() => {
-                        const audioModel = getActiveAudioModelName(config, audioProvider);
-                        return (
-                          <span
-                            className="ai-model-inline"
-                            style={{ maxWidth: '100%' }}
-                            title={`Modello Audio/Video: ${getProviderDisplayName(audioProvider)} · ${audioModel}`}
-                          >
-                            <span className="ai-model-tag-prefix">Audio/Video:</span>
-                            {audioModel}
-                          </span>
-                        );
-                      })()}
+                      <AiModelPickerPill
+                        prefix="Audio/Video:"
+                        value={activeAudioModel}
+                        options={audioModelOptions}
+                        loading={audioProvider === 'groq' ? loadingGroqModels : loadingGeminiModels}
+                        ariaLabel={`Scegli modello Audio/Video (${getProviderDisplayName(audioProvider)})`}
+                        title={`Modello Audio/Video: ${getProviderDisplayName(audioProvider)} · ${activeAudioModel} — clicca per cambiare`}
+                        onSelect={(val) => {
+                          setAudioModelOverride((prev) => ({ ...prev, [audioProvider]: val }));
+                        }}
+                      />
                     </div>
                   </div>
                 </>
@@ -825,6 +852,7 @@ export const AiAssistButton: React.FC<AiAssistButtonProps> = ({
           <AudioTranscribeModal
             open
             initialProvider={audioProvider}
+            initialModel={activeAudioModel}
             onApplyHtml={onApplyHtml}
             onClose={() => setTranscribeOpen(false)}
           />
