@@ -1,5 +1,6 @@
 import { AI_CONFIG_UPDATED_EVENT } from '../services/aiPreferences';
 import { useAiModels } from './useAiModels';
+import { AiModelPickerPill } from './AiModelPickerPill';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Editor } from '@tiptap/react';
@@ -41,6 +42,7 @@ export interface AudioTranscribeModalProps {
   editor?: Editor | null;
   onApplyHtml?: (html: string, mode: 'replace' | 'append') => void;
   initialProvider?: AiProvider;
+  initialModel?: string;
   onClose: () => void;
   onInserted?: () => void;
 }
@@ -67,6 +69,7 @@ export const AudioTranscribeModal: React.FC<AudioTranscribeModalProps> = ({
   editor = null,
   onApplyHtml,
   initialProvider,
+  initialModel,
   onClose,
   onInserted,
 }) => {
@@ -93,6 +96,7 @@ export const AudioTranscribeModal: React.FC<AudioTranscribeModalProps> = ({
     getCachedWorkerAiStatus()
   );
   const [providerOverride, setProvider] = useState<AiProvider | null>(null);
+  const [modelOverride, setModelOverride] = useState<Partial<Record<AiProvider, string>>>({});
 
   const [inputTab, setInputTab] = useState<'file' | 'mic'>('file');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -120,7 +124,13 @@ export const AudioTranscribeModal: React.FC<AudioTranscribeModalProps> = ({
   const [copied, setCopied] = useState(false);
 
   // Must be called unconditionally before any early return (Rules of Hooks)
-  const { effective: config } = useAiModels(configuredAi, workerAiStatus, open);
+  const {
+    effective: config,
+    groqAudioModels,
+    geminiAudioModels,
+    loadingGroqModels,
+    loadingGeminiModels,
+  } = useAiModels(configuredAi, workerAiStatus, open);
 
   const resultHtml = useMemo(
     () => (resultMarkdown ? markdownToNoteHtml(resultMarkdown) : ''),
@@ -188,6 +198,8 @@ export const AudioTranscribeModal: React.FC<AudioTranscribeModalProps> = ({
 
     setWorkerAiStatus(getCachedWorkerAiStatus());
     setProvider(null);
+    const seedProvider = initialProvider ?? freshCfg.audioProvider;
+    setModelOverride(initialModel ? { [seedProvider]: initialModel } : {});
     void fetchWorkerAiStatus().then((status) => {
       if (!cancelled && mountedRef.current) setWorkerAiStatus(status);
     });
@@ -198,7 +210,7 @@ export const AudioTranscribeModal: React.FC<AudioTranscribeModalProps> = ({
       cancelled = true;
       window.removeEventListener(AI_CONFIG_UPDATED_EVENT, onConfigUpdated);
     };
-  }, [open, initialProvider]);
+  }, [open, initialProvider, initialModel]);
 
   // If transcription finishes while the interrupt prompt is open, automatically dismiss the prompt
   useEffect(() => {
@@ -242,7 +254,11 @@ export const AudioTranscribeModal: React.FC<AudioTranscribeModalProps> = ({
 
   const provider = providerOverride ?? getAvailableAiProvider(config, initialProvider ?? config.audioProvider, workerAiStatus);
   const providerReady = isAiProviderReady(config, provider, workerAiStatus);
-  const activeModelLabel = getActiveAudioModelName(config, provider);
+  const audioModelOptions = provider === 'groq' ? groqAudioModels : geminiAudioModels;
+  const activeModelLabel =
+    modelOverride[provider] && audioModelOptions.some((m) => m.value === modelOverride[provider])
+      ? modelOverride[provider]!
+      : getActiveAudioModelName(config, provider);
 
   const isVideoSelected = Boolean(
     selectedFile &&
@@ -367,9 +383,13 @@ export const AudioTranscribeModal: React.FC<AudioTranscribeModalProps> = ({
     abortRef.current = controller;
 
     try {
+      const effectiveConfig: AiConfig =
+        provider === 'groq'
+          ? { ...config, groqAudioModel: activeModelLabel }
+          : { ...config, geminiAudioModel: activeModelLabel };
       const res = await transcribeMediaFile({
         file: selectedFile,
-        config,
+        config: effectiveConfig,
         provider,
         language,
         signal: controller.signal,
@@ -526,9 +546,18 @@ export const AudioTranscribeModal: React.FC<AudioTranscribeModalProps> = ({
               </div>
             </div>
             <div className="transcribe-provider-right">
-              <span className="ai-model-inline" title={`Modello: ${activeModelLabel}`}>
-                {activeModelLabel}
-              </span>
+              <AiModelPickerPill
+                value={activeModelLabel}
+                options={audioModelOptions}
+                loading={provider === 'groq' ? loadingGroqModels : loadingGeminiModels}
+                disabled={loading || isRecording}
+                ariaLabel={`Scegli modello Audio/Video (${getProviderDisplayName(provider)})`}
+                title={`Modello: ${activeModelLabel} — clicca per cambiare`}
+                onSelect={(val) => {
+                  setModelOverride((prev) => ({ ...prev, [provider]: val }));
+                  setError(null);
+                }}
+              />
               <button
                 type="button"
                 className="icon-btn-sm"
