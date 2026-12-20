@@ -1936,6 +1936,58 @@ body.is-resizing-pane iframe {
   color: var(--text-muted);
 }
 
+/* Static HTML previews (lazy Giornata cards & AI result preview) have no TipTap <label><input> wrapper */
+.giornata-static-preview ul[data-type='taskList'],
+.ai-result-preview ul[data-type='taskList'] {
+  list-style: none;
+  padding: 0;
+  margin: 6px 0 10px;
+}
+
+.giornata-static-preview ul[data-type='taskList'] li,
+.ai-result-preview ul[data-type='taskList'] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.giornata-static-preview ul[data-type='taskList'] li::before,
+.ai-result-preview ul[data-type='taskList'] li::before {
+  content: '';
+  flex: 0 0 15px;
+  width: 15px;
+  height: 15px;
+  margin-top: calc((var(--note-default-line-height, 1.2) * 1em - 15px) / 2);
+  border-radius: 5px;
+  border: 1.6px solid var(--outline);
+  background: var(--surface-container-low);
+  box-sizing: border-box;
+}
+
+.giornata-static-preview ul[data-type='taskList'] li[data-checked='true']::before,
+.ai-result-preview ul[data-type='taskList'] li[data-checked='true']::before {
+  border-color: var(--accent);
+  background-color: var(--accent);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6.2 5 8.7 9.5 3.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 11px 11px;
+}
+
+.giornata-static-preview ul[data-type='taskList'] li > p,
+.ai-result-preview ul[data-type='taskList'] li > p {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+}
+
+.giornata-static-preview ul[data-type='taskList'] li[data-checked='true'] > p,
+.ai-result-preview ul[data-type='taskList'] li[data-checked='true'] > p {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
 .empty-editor {
   flex: 1;
   display: flex;

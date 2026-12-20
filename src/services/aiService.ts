@@ -663,8 +663,10 @@ export function markdownToNoteHtml(markdown: string): string {
     const hMatch = line.match(/^(#{1,3})\s+(.+)$/);
     if (hMatch) {
       const level = Math.min(3, hMatch[1].length);
-      const tag = level === 1 ? 'h2' : 'h3';
-      out.push(`<${tag}>${formatInlineMarkdown(hMatch[2])}</${tag}>`);
+      const px = level === 1 ? '18px' : level === 2 ? '16px' : '15px';
+      out.push(
+        `<p><span style="font-size: ${px}"><strong>${formatInlineMarkdown(hMatch[2])}</strong></span></p>`
+      );
       continue;
     }
 
