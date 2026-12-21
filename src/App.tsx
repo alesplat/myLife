@@ -339,6 +339,7 @@ export const App: React.FC = () => {
   // On mobile, hide TopBar when scrolling down and reveal it again when scrolling up (passive + rAF for 120Hz smoothness)
   useEffect(() => {
     const lastScrollByEl = new WeakMap<HTMLElement, number>();
+    const accumDeltaByEl = new WeakMap<HTMLElement, number>();
     let rafId = 0;
     let pendingTarget: HTMLElement | null = null;
 
@@ -352,15 +353,35 @@ export const App: React.FC = () => {
         return;
       }
       const top = target.scrollTop;
+      const maxScroll = target.scrollHeight - target.clientHeight;
       const prev = lastScrollByEl.get(target);
       lastScrollByEl.set(target, top);
       if (prev === undefined) return;
+
+      // Ignore iOS rubber-band overscroll at the bottom edge
+      if (maxScroll > 0 && top >= maxScroll - 2 && prev >= maxScroll - 2) {
+        return;
+      }
+
       const delta = top - prev;
+      if (Math.abs(delta) < 1) return;
+
+      const prevAccum = accumDeltaByEl.get(target) ?? 0;
+      // Reset accumulator whenever scroll direction reverses
+      const nextAccum =
+        prevAccum !== 0 && Math.sign(prevAccum) !== Math.sign(delta)
+          ? delta
+          : prevAccum + delta;
+      accumDeltaByEl.set(target, nextAccum);
+
       if (top <= 16) {
+        accumDeltaByEl.set(target, 0);
         setMobileTopBarHidden(false);
-      } else if (delta > 14 && top > 56) {
+      } else if (nextAccum > 20 && top > 56) {
+        accumDeltaByEl.set(target, 0);
         setMobileTopBarHidden(true);
-      } else if (delta < -10) {
+      } else if (nextAccum < -14) {
+        accumDeltaByEl.set(target, 0);
         setMobileTopBarHidden(false);
       }
     };
@@ -368,8 +389,10 @@ export const App: React.FC = () => {
     const onScroll = (e: Event) => {
       const target = e.target;
       if (!(target instanceof HTMLElement)) return;
-      // Keep TopBar always visible in Giornata & notes list; only auto-hide on scroll inside open NoteEditor
-      if (!target.classList.contains('editor-body-scroll')) {
+      if (
+        !target.classList.contains('editor-body-scroll') &&
+        !target.classList.contains('giornata-feed-scroll')
+      ) {
         return;
       }
       pendingTarget = target;
@@ -4491,7 +4514,7 @@ export const App: React.FC = () => {
   return (
     <div
       className={`app-shell ${
-        mobileTopBarHidden && !isGiornataActive && mobileEditorOpen ? 'mobile-topbar-hidden' : ''
+        mobileTopBarHidden && (isGiornataActive || mobileEditorOpen) ? 'mobile-topbar-hidden' : ''
       }`}
       style={accentVars}
     >

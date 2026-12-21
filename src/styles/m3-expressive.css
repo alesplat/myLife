@@ -7793,7 +7793,13 @@ body.is-resizing-pane iframe {
 /* ==================== MOBILE BREATHING ROOM & AUTO-HIDE TOPBAR ==================== */
 @media (max-width: 768px) {
   .top-bar {
-    transition: opacity 0.16s ease;
+    overflow: hidden;
+    transition:
+      height 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+      padding-top 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+      padding-bottom 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 0.2s ease,
+      transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .app-shell.mobile-topbar-hidden .top-bar {
@@ -7802,6 +7808,7 @@ body.is-resizing-pane iframe {
     padding-top: 0 !important;
     padding-bottom: 0 !important;
     opacity: 0;
+    transform: translateY(-10px);
     overflow: hidden;
     border: none;
     pointer-events: none;
