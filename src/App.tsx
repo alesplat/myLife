@@ -56,6 +56,12 @@ import { CalendarColumn } from './components/CalendarColumn';
 import { NoteEditor, type NotePatch } from './components/NoteEditor';
 import { GiornataFeedView } from './components/GiornataFeedView';
 import { TrashView } from './components/TrashView';
+import { TodoBoardView } from './components/TodoBoardView';
+import {
+  DEFAULT_TODO_CHECKLIST_HTML,
+  getEffectiveTodoStatus,
+  resolveAutoTodoStatusOnEdit,
+} from './utils/todoChecklist';
 import type {
   EnvironmentTransferSource,
   EnvironmentTransferTarget,
@@ -101,6 +107,7 @@ import type {
   StaticSurfaceColor,
   SurfaceTintMode,
   ThemeMode,
+  TodoStatus,
   UiFontScale,
   UiSettings,
   WorkspaceEnvironment,
@@ -193,7 +200,13 @@ export const App: React.FC = () => {
     kind: BulkKind; action: BulkAction; ids: string[]; environmentId: string; sectionId: string;
   } | null>(null);
   const [activeSectionId, setActiveSectionId] = useState<string>('giornata');
-  const [isTrashView, setIsTrashView] = useState<boolean>(false);
+  const [isTrashView, setIsTrashViewRaw] = useState<boolean>(false);
+  const [isTodoView, setIsTodoView] = useState<boolean>(false);
+  // Every navigation path already resets the trash view: reuse it to leave the To-Do board too.
+  const setIsTrashView = useCallback((value: boolean) => {
+    setIsTodoView(false);
+    setIsTrashViewRaw(value);
+  }, []);
   const [selectedDateIso, setSelectedDateIso] = useState<string>(() =>
     format(new Date(), 'yyyy-MM-dd')
   );
@@ -2482,6 +2495,50 @@ export const App: React.FC = () => {
     ]
   );
 
+  const handleCreateTodo = useCallback(
+    async (status: TodoStatus, title: string) => {
+      const now = nextUpdatedAt();
+      const newNote: Note = {
+        id: createId('note'),
+        sectionId: 'giornata',
+        environmentId: activeEnvironment.id,
+        dateIso: format(new Date(), 'yyyy-MM-dd'),
+        title,
+        contentHtml: DEFAULT_TODO_CHECKLIST_HTML,
+        linkedEvent: null,
+        todoStatus: status,
+        defaultFontSize: defaultNoteFontSize,
+        defaultFontFamily: defaultNoteFontFamily,
+        defaultLineHeight: defaultNoteLineHeight,
+        createdAt: now,
+        updatedAt: now,
+        deleted: false,
+        deletedAt: null,
+      };
+      const nextNotes = sortNotesDeterministic([newNote, ...allNotesRef.current]);
+      allNotesRef.current = nextNotes;
+      setAllNotes(nextNotes);
+      uncreatedNotes.current.add(newNote.id);
+      await persistNoteDraft(newNote, async () => {
+        const saved = await backend.upsertNote(newNote);
+        uncreatedNotes.current.delete(newNote.id);
+        return saved;
+      });
+    },
+    [activeEnvironment.id, defaultNoteFontSize, defaultNoteFontFamily, defaultNoteLineHeight, persistNoteDraft]
+  );
+
+  const todoCount = useMemo(
+    () =>
+      notes.filter(
+        (n) =>
+          (n.environmentId || DEFAULT_ENVIRONMENT_ID) === activeEnvironment.id &&
+          getEffectiveTodoStatus(n) !== null &&
+          getEffectiveTodoStatus(n) !== 'done'
+      ).length,
+    [notes, activeEnvironment.id]
+  );
+
   const handleSortNotes = useCallback(
     async (mode: Exclude<NoteSortMode, 'manual'>) => {
       // The chosen sort applies ONLY to unpinned notes; pinned notes keep their manual order
@@ -2607,9 +2664,14 @@ export const App: React.FC = () => {
   // (avoiding React 18/19 batched-updater races) and persists all touched notes in one atomic
   // backend revision so Google Drive sync can never upload half-propagated state.
   const handlePatchNote = useCallback(
-    (noteId: string, patch: NotePatch) => {
+    (noteId: string, rawPatch: NotePatch) => {
       const cur = allNotesRef.current.find((n) => n.id === noteId);
       const updatedAt = nextUpdatedAt(cur?.updatedAt);
+      let patch = rawPatch;
+      if (cur && rawPatch.contentHtml !== undefined && rawPatch.todoStatus === undefined) {
+        const autoStatus = resolveAutoTodoStatusOnEdit(cur, rawPatch.contentHtml);
+        if (autoStatus) patch = { ...rawPatch, todoStatus: autoStatus };
+      }
 
       const { nextNotes, primaryNote } = computeSyncedNotePatches(
         allNotesRef.current,
@@ -4846,7 +4908,7 @@ export const App: React.FC = () => {
       <div
         ref={workspaceRef}
         className={`workspace ${
-          !isTrashView && !isGiornataActive
+          !isTrashView && !isTodoView && !isGiornataActive
             ? mobileEditorOpen && activeNote
               ? 'mobile-editor-open'
               : 'mobile-list-open'
@@ -4871,6 +4933,14 @@ export const App: React.FC = () => {
           notes={notes}
           activeSectionId={activeSection.id}
           isTrashView={isTrashView}
+          isTodoView={isTodoView}
+          todoCount={todoCount}
+          onSelectTodo={() => {
+            setIsTrashViewRaw(false);
+            setIsTodoView(true);
+            setMobileNavOpen(false);
+            setMobileEditorOpen(false);
+          }}
           trashCount={trashedSections.length + trashedNotes.length}
           sortMode={sectionSortMode}
           onSortSections={handleSortSections}
@@ -4928,7 +4998,17 @@ export const App: React.FC = () => {
           />
         )}
 
-        {isTrashView ? (
+        {isTodoView ? (
+          <TodoBoardView
+            notes={notes}
+            environmentId={activeEnvironment.id}
+            defaultEnvironmentId={DEFAULT_ENVIRONMENT_ID}
+            onPatchNote={handlePatchNote}
+            onCreateTodo={(status, title) => { void handleCreateTodo(status, title).catch(() => {}); }}
+            onOpenInGiornata={(note) => handleJumpToNote(note)}
+            onRequestDeleteNote={(note) => handleRequestDeleteNote(note)}
+          />
+        ) : isTrashView ? (
           <TrashView
             environmentName={activeEnvironment.name}
             trashedSections={trashedSections}

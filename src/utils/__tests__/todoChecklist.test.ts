@@ -1,0 +1,72 @@
+import { describe, it, expect } from 'vitest';
+import {
+  appendChecklistItem,
+  countChecklistItems,
+  extractChecklistItems,
+  getEffectiveTodoStatus,
+  resolveAutoTodoStatusOnEdit,
+  setChecklistItemChecked,
+} from '../todoChecklist';
+import type { Note } from '../../types';
+
+const list = (...items: Array<[string, boolean]>) =>
+  `<ul data-type="taskList">${items
+    .map(([t, c]) => `<li data-type="taskItem" data-checked="${c}"><label><input type="checkbox"${c ? ' checked="checked"' : ''}></label><div><p>${t}</p></div></li>`)
+    .join('')}</ul>`;
+
+function note(overrides: Partial<Note> = {}): Note {
+  return {
+    id: 'n1',
+    sectionId: 'giornata',
+    dateIso: '2026-12-21',
+    title: 'Box',
+    contentHtml: '<p>testo</p>',
+    createdAt: '2026-12-21T08:00:00.000Z',
+    updatedAt: '2026-12-21T08:00:00.000Z',
+    ...overrides,
+  };
+}
+
+describe('todoChecklist', () => {
+  it('counts checklist items', () => {
+    expect(countChecklistItems(list(['a', true], ['b', false]))).toEqual({ total: 2, checked: 1 });
+    expect(countChecklistItems('<p>nessuna</p>')).toEqual({ total: 0, checked: 0 });
+  });
+
+  it('puts a Giornata box with a checklist in "Da fare" automatically', () => {
+    expect(getEffectiveTodoStatus(note({ contentHtml: list(['a', false]) }))).toBe('todo');
+    expect(getEffectiveTodoStatus(note())).toBeNull();
+    expect(getEffectiveTodoStatus(note({ sectionId: 'sec', contentHtml: list(['a', false]) }))).toBeNull();
+  });
+
+  it('respects the explicit column chosen by the user', () => {
+    expect(getEffectiveTodoStatus(note({ todoStatus: 'in_progress', contentHtml: list(['a', true]) }))).toBe('in_progress');
+  });
+
+  it('auto-moves to "Completate" when every item is checked and reopens when unchecked', () => {
+    const open = note({ todoStatus: 'in_progress', contentHtml: list(['a', true], ['b', false]) });
+    expect(resolveAutoTodoStatusOnEdit(open, list(['a', true], ['b', true]))).toBe('done');
+
+    const done = note({ todoStatus: 'done', contentHtml: list(['a', true], ['b', true]) });
+    expect(resolveAutoTodoStatusOnEdit(done, list(['a', true], ['b', false]))).toBe('in_progress');
+    expect(resolveAutoTodoStatusOnEdit(done, list(['a', false], ['b', false]))).toBe('todo');
+  });
+
+  it('assigns "Da fare" the first time a checklist is written in Giornata', () => {
+    expect(resolveAutoTodoStatusOnEdit(note(), list(['nuova', false]))).toBe('todo');
+    expect(resolveAutoTodoStatusOnEdit(note({ sectionId: 'sec' }), list(['x', false]))).toBeUndefined();
+  });
+
+  it('toggles and appends checklist items in the HTML', () => {
+    const html = list(['a', false], ['b', false]);
+    const toggled = setChecklistItemChecked(html, 1, true)!;
+    expect(extractChecklistItems(toggled).map((i) => i.checked)).toEqual([false, true]);
+    expect(setChecklistItemChecked(toggled, 1, true)).toBeNull();
+
+    const appended = appendChecklistItem(toggled, 'c <x>');
+    const items = extractChecklistItems(appended);
+    expect(items).toHaveLength(3);
+    expect(items[2]).toMatchObject({ text: 'c <x>', checked: false });
+    expect(appended).toContain('&lt;x&gt;');
+  });
+});

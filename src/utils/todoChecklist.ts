@@ -1,0 +1,220 @@
+import type { Note, TodoStatus } from '../types';
+
+export interface ChecklistCounts {
+  total: number;
+  checked: number;
+}
+
+export const DEFAULT_TODO_CHECKLIST_HTML =
+  '<ul data-type="taskList"><li data-type="taskItem" data-checked="false"><p></p></li></ul>';
+
+export const TODO_STATUS_META: Record<
+  TodoStatus,
+  { id: TodoStatus; label: string; shortLabel: string; emptyHint: string }
+> = {
+  todo: {
+    id: 'todo',
+    label: 'Da fare',
+    shortLabel: 'Da fare',
+    emptyHint: 'Le checklist scritte in Giornata appaiono qui in automatico.',
+  },
+  in_progress: {
+    id: 'in_progress',
+    label: 'In corso',
+    shortLabel: 'In corso',
+    emptyHint: 'Trascina qui un box data o creane uno nuovo per tracciare i lavori in corso.',
+  },
+  done: {
+    id: 'done',
+    label: 'Completate',
+    shortLabel: 'Completate',
+    emptyHint: 'Quando tutte le checklist di un box sono spuntate, arriva qui in automatico.',
+  },
+};
+
+export const TODO_STATUS_ORDER: TodoStatus[] = ['todo', 'in_progress', 'done'];
+
+/**
+ * Counts TipTap taskItem checkboxes inside a note's HTML.
+ * Fast-paths notes that don't contain taskItem markup.
+ */
+export function countChecklistItems(html: string | undefined | null): ChecklistCounts {
+  if (!html || !html.includes('taskItem')) {
+    return { total: 0, checked: 0 };
+  }
+
+  if (typeof DOMParser !== 'undefined') {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const items = doc.body.querySelectorAll('li[data-type="taskItem"]');
+    let checked = 0;
+    items.forEach((item) => {
+      if ((item.getAttribute('data-checked') || '').toLowerCase() === 'true') {
+        checked += 1;
+      }
+    });
+    return { total: items.length, checked };
+  }
+
+  // Fallback regex for non-DOM environments
+  const matches = html.match(/<li\b[^>]*data-type=["']taskItem["'][^>]*>/gi) || [];
+  let checked = 0;
+  for (const tag of matches) {
+    if (/data-checked=["']true["']/i.test(tag)) checked += 1;
+  }
+  return { total: matches.length, checked };
+}
+
+export function hasChecklistItems(html: string | undefined | null): boolean {
+  return countChecklistItems(html).total > 0;
+}
+
+/**
+ * Determines which To-Do column a note belongs to, or null if it is not a To-Do box.
+ * - Any Giornata date-box with at least one checklist item automatically appears in To-Do.
+ * - Any note with an explicit `todoStatus` also appears in To-Do (even before adding items).
+ * - If all checklist items in a box are checked, it automatically resolves to 'done'.
+ */
+export function getEffectiveTodoStatus(note: Note): TodoStatus | null {
+  if (note.deleted) return null;
+  const counts = countChecklistItems(note.contentHtml);
+  const explicit = note.todoStatus ?? null;
+
+  if (explicit) {
+    return explicit;
+  }
+
+  if (note.sectionId === 'giornata' && counts.total > 0) {
+    return counts.checked === counts.total ? 'done' : 'todo';
+  }
+
+  return null;
+}
+
+/**
+ * Computes an automatic `todoStatus` update when a note's HTML changes.
+ * Returns the new `TodoStatus` if an automatic transition should occur, or `undefined` otherwise.
+ */
+export function resolveAutoTodoStatusOnEdit(
+  note: Pick<Note, 'sectionId' | 'contentHtml' | 'todoStatus'>,
+  nextHtml: string
+): TodoStatus | undefined {
+  const isTracked = note.sectionId === 'giornata' || Boolean(note.todoStatus);
+  if (!isTracked) return undefined;
+
+  const prev = countChecklistItems(note.contentHtml);
+  const next = countChecklistItems(nextHtml);
+
+  if (next.total === 0) {
+    return undefined;
+  }
+
+  // All checklist items checked -> automatically move to 'done'
+  if (next.checked === next.total) {
+    return note.todoStatus === 'done' ? undefined : 'done';
+  }
+
+  // Some items are unchecked:
+  // 1) First time a checklist is added to a Giornata box -> automatically place in 'todo'
+  if (!note.todoStatus) {
+    return 'todo';
+  }
+
+  // 2) Box was in 'done' and user unchecked an item or added a new unchecked item -> reopen
+  if (
+    note.todoStatus === 'done' &&
+    (prev.checked !== next.checked || prev.total !== next.total)
+  ) {
+    return next.checked > 0 ? 'in_progress' : 'todo';
+  }
+
+  return undefined;
+}
+
+export interface ChecklistItemInfo {
+  index: number;
+  text: string;
+  checked: boolean;
+}
+
+function parseBody(html: string): HTMLElement | null {
+  if (typeof DOMParser === 'undefined') return null;
+  return new DOMParser().parseFromString(html || '', 'text/html').body;
+}
+
+/** Lists every TipTap taskItem (text + checked) in document order. */
+export function extractChecklistItems(html: string | undefined | null): ChecklistItemInfo[] {
+  if (!html || !html.includes('taskItem')) return [];
+  const body = parseBody(html);
+  if (!body) return [];
+  const result: ChecklistItemInfo[] = [];
+  body.querySelectorAll('li[data-type="taskItem"]').forEach((li, index) => {
+    const content = li.querySelector(':scope > div') || li;
+    // Ignore nested sub-lists when reading the item label
+    const clone = content.cloneNode(true) as HTMLElement;
+    clone.querySelectorAll('ul, ol, label').forEach((n) => n.remove());
+    result.push({
+      index,
+      text: (clone.textContent || '').trim(),
+      checked: (li.getAttribute('data-checked') || '').toLowerCase() === 'true',
+    });
+  });
+  return result;
+}
+
+/** Toggles (or sets) the checked state of the n-th taskItem. Returns null if nothing changed. */
+export function setChecklistItemChecked(
+  html: string,
+  index: number,
+  checked: boolean
+): string | null {
+  const body = parseBody(html);
+  if (!body) return null;
+  const items = body.querySelectorAll('li[data-type="taskItem"]');
+  const li = items[index];
+  if (!li) return null;
+  const current = (li.getAttribute('data-checked') || '').toLowerCase() === 'true';
+  if (current === checked) return null;
+  li.setAttribute('data-checked', checked ? 'true' : 'false');
+  const input = li.querySelector(':scope > label input[type="checkbox"]');
+  if (input) {
+    if (checked) input.setAttribute('checked', 'checked');
+    else input.removeAttribute('checked');
+  }
+  return body.innerHTML;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/** Appends a new unchecked item to the last checklist (or creates one). */
+export function appendChecklistItem(html: string, text: string): string {
+  const label = text.trim();
+  const itemHtml = `<li data-type="taskItem" data-checked="false"><p>${escapeHtml(label)}</p></li>`;
+  const body = parseBody(html);
+  if (!body) {
+    return `${html || ''}<ul data-type="taskList">${itemHtml}</ul>`;
+  }
+  const lists = body.querySelectorAll('ul[data-type="taskList"]');
+  const last = lists[lists.length - 1];
+  if (last) {
+    // Replace a single empty placeholder item instead of keeping it
+    const only = last.querySelectorAll(':scope > li[data-type="taskItem"]');
+    if (only.length === 1 && !(only[0].textContent || '').trim()) {
+      only[0].remove();
+    }
+    last.insertAdjacentHTML('beforeend', itemHtml);
+  } else {
+    const onlyEmptyP =
+      body.childNodes.length === 1 &&
+      body.firstElementChild?.tagName === 'P' &&
+      !(body.firstElementChild.textContent || '').trim();
+    if (onlyEmptyP || !body.innerHTML.trim()) body.innerHTML = '';
+    body.insertAdjacentHTML('beforeend', `<ul data-type="taskList">${itemHtml}</ul>`);
+  }
+  return body.innerHTML;
+}

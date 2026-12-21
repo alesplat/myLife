@@ -52,6 +52,8 @@ export interface CalendarEvent {
   calendarColor?: string;
 }
 
+export type TodoStatus = 'todo' | 'in_progress' | 'done';
+
 export interface Note {
   id: string;
   sectionId: string;
@@ -69,6 +71,8 @@ export interface Note {
   defaultFontSize?: number | null;
   defaultFontFamily?: string | null;
   defaultLineHeight?: string | null;
+  /** Optional workflow column in the To-Do board ('todo' | 'in_progress' | 'done') */
+  todoStatus?: TodoStatus | null;
   createdAt: string;
   updatedAt: string;
   deleted?: boolean;

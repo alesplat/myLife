@@ -14,6 +14,7 @@ import {
   MoreVertical,
   ChevronDown,
   Layers,
+  ListTodo,
   Menu,
   Palette,
   Pencil,
@@ -65,6 +66,9 @@ interface SidebarProps {
   onToggleCollapse?: () => void;
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
+  isTodoView?: boolean;
+  todoCount?: number;
+  onSelectTodo?: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -98,6 +102,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onToggleCollapse,
   mobileOpen = false,
   onCloseMobile,
+  isTodoView = false,
+  todoCount = 0,
+  onSelectTodo,
 }) => {
   const [showEnvMenu, setShowEnvMenu] = useState(false);
   const [renamingEnvId, setRenamingEnvId] = useState<string | null>(null);
@@ -495,7 +502,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="section-list">
         {sections.map((section) => {
           const isPinned = section.isDefault || section.id === 'giornata';
-          const isActive = !isTrashView && section.id === activeSectionId;
+          const isActive = !isTrashView && !isTodoView && section.id === activeSectionId;
           const palette = SECTION_PALETTES[section.color] || SECTION_PALETTES.sage;
           const count = countFor(section.id);
           const isDragging = draggedId === section.id;
@@ -504,8 +511,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           const isNoteDropTarget = noteDropSectionId === section.id;
 
           return (
+            <React.Fragment key={section.id}>
             <div
-              key={section.id}
               draggable={!isPinned && !bulk.selected}
               className={`section-item ${bulk.selected?.has(section.id) ? 'bulk-item-selected' : ''} ${isActive ? 'active' : ''} ${!isPinned ? 'draggable' : ''} ${
                 isDragging ? 'dragging' : ''
@@ -772,6 +779,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
               )}
             </div>
+            {section.id === 'giornata' && onSelectTodo && (
+              <div
+                className={`section-item todo-sidebar-item ${isTodoView ? 'active' : ''}`}
+                role="button"
+                tabIndex={0}
+                onClick={() => {
+                  onSelectTodo();
+                  setShowExportMenu(false);
+                }}
+                onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget) return;
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onSelectTodo();
+                  }
+                }}
+              >
+                <ListTodo size={15} style={{ flexShrink: 0, color: palette.dot }} />
+                <span className="section-name">To-Do</span>
+                <span className="section-count">{todoCount}</span>
+              </div>
+            )}
+            </React.Fragment>
           );
         })}
 

@@ -96,6 +96,8 @@ pub struct Note {
     pub default_font_family: Option<String>,
     #[serde(default)]
     pub default_line_height: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub todo_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
