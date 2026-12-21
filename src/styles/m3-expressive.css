@@ -225,12 +225,16 @@ button {
   transition: background 0.2s ease, color 0.2s ease;
 }
 
-/* iOS standalone PWA with black-translucent misreports 100dvh shorter by safe-area-inset-top */
+/* WebKit bug 254868: iOS standalone PWA with black-translucent + viewport-fit=cover
+   resolves height: 100% and 100dvh shorter by safe-area-inset-top (~59px chin gap).
+   Setting height: 100vh on the root chain fills the true physical screen edge-to-edge. */
 @media (display-mode: standalone) {
+  html,
+  body,
+  #root,
   .app-shell {
-    position: fixed;
-    inset: 0;
-    height: auto;
+    height: 100vh;
+    min-height: 100vh;
   }
 }
 
