@@ -1985,13 +1985,13 @@ export const App: React.FC = () => {
     if (surfaceBg) {
       root.style.backgroundColor = surfaceBg;
       document.body.style.backgroundColor = surfaceBg;
-      let themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-      if (!themeMeta) {
-        themeMeta = document.createElement('meta');
-        themeMeta.name = 'theme-color';
-        document.head.appendChild(themeMeta);
-      }
-      themeMeta.setAttribute('content', surfaceBg);
+      document
+        .querySelectorAll('meta[name="theme-color"]')
+        .forEach((el) => el.remove());
+      const themeMeta = document.createElement('meta');
+      themeMeta.name = 'theme-color';
+      themeMeta.content = surfaceBg;
+      document.head.appendChild(themeMeta);
     }
   }, [surfaceTintMode, staticSurfaceColor, activeSection.color, theme, accentVars]);
 
