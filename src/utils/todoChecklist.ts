@@ -1,4 +1,4 @@
-import type { Note, TodoStatus } from '../types';
+import type { Note, TodoPriority, TodoStatus } from '../types';
 
 export interface ChecklistCounts {
   total: number;
@@ -7,6 +7,20 @@ export interface ChecklistCounts {
 
 export const DEFAULT_TODO_CHECKLIST_HTML =
   '<ul data-type="taskList"><li data-type="taskItem" data-checked="false"><label><input type="checkbox"><span></span></label><div><p></p></div></li></ul>';
+
+export const DEFAULT_TODO_PRIORITY: TodoPriority = 'medium';
+
+export const TODO_PRIORITY_ORDER: TodoPriority[] = ['low', 'medium', 'high', 'urgent'];
+
+export const TODO_PRIORITY_META: Record<
+  TodoPriority,
+  { id: TodoPriority; label: string }
+> = {
+  low: { id: 'low', label: 'Basso' },
+  medium: { id: 'medium', label: 'Medio' },
+  high: { id: 'high', label: 'Importante' },
+  urgent: { id: 'urgent', label: 'Urgente' },
+};
 
 export const TODO_STATUS_META: Record<
   TodoStatus,

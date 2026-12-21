@@ -98,6 +98,10 @@ pub struct Note {
     pub default_line_height: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todo_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub todo_due_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub todo_priority: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

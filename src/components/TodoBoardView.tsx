@@ -2,20 +2,28 @@ import React, { useMemo, useState } from 'react';
 import { format, parseISO, isValid } from 'date-fns';
 import { it } from 'date-fns/locale';
 import {
+  ArrowDown,
   ArrowRight,
+  ArrowUp,
+  CalendarClock,
   CalendarDays,
   Check,
   CheckCircle2,
   Circle,
   ExternalLink,
+  Flame,
   ListTodo,
   Loader,
+  Minus,
   Plus,
   Trash2,
   X,
 } from 'lucide-react';
-import type { Note, TodoStatus } from '../types';
+import type { Note, TodoPriority, TodoStatus } from '../types';
 import {
+  DEFAULT_TODO_PRIORITY,
+  TODO_PRIORITY_META,
+  TODO_PRIORITY_ORDER,
   TODO_STATUS_META,
   TODO_STATUS_ORDER,
   appendChecklistItem,
@@ -33,12 +41,35 @@ const STATUS_ICON: Record<TodoStatus, React.ReactNode> = {
   done: <CheckCircle2 size={15} />,
 };
 
+const PRIORITY_ICON: Record<TodoPriority, React.ReactNode> = {
+  low: <ArrowDown size={12} />,
+  medium: <Minus size={12} />,
+  high: <ArrowUp size={12} />,
+  urgent: <Flame size={12} />,
+};
+
+export interface CreateTodoPayload {
+  status: TodoStatus;
+  title: string;
+  dateIso: string;
+  todoDueDate: string | null;
+  todoPriority: TodoPriority;
+}
+
 interface TodoBoardViewProps {
   notes: Note[];
   environmentId: string;
   defaultEnvironmentId: string;
-  onPatchNote: (noteId: string, patch: { contentHtml?: string; todoStatus?: TodoStatus | null }) => void;
-  onCreateTodo: (status: TodoStatus, title: string) => void;
+  onPatchNote: (
+    noteId: string,
+    patch: {
+      contentHtml?: string;
+      todoStatus?: TodoStatus | null;
+      todoDueDate?: string | null;
+      todoPriority?: TodoPriority | null;
+    }
+  ) => void;
+  onCreateTodo: (payload: CreateTodoPayload) => void;
   onOpenInGiornata: (note: Note) => void;
   onRequestDeleteNote: (note: Note) => void;
 }
@@ -47,6 +78,12 @@ function formatDateLabel(dateIso: string): string {
   const d = parseISO(dateIso);
   if (!isValid(d)) return dateIso;
   return format(d, 'EEE d MMM yyyy', { locale: it });
+}
+
+function formatShortDate(dateIso: string): string {
+  const d = parseISO(dateIso);
+  if (!isValid(d)) return dateIso;
+  return format(d, 'd MMM', { locale: it });
 }
 
 export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
@@ -58,10 +95,14 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
   onOpenInGiornata,
   onRequestDeleteNote,
 }) => {
+  const todayIso = format(new Date(), 'yyyy-MM-dd');
   const [dragOver, setDragOver] = useState<TodoStatus | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [creatingIn, setCreatingIn] = useState<TodoStatus | null>(null);
   const [newTitle, setNewTitle] = useState('');
+  const [newStartDate, setNewStartDate] = useState(todayIso);
+  const [newDueDate, setNewDueDate] = useState('');
+  const [newPriority, setNewPriority] = useState<TodoPriority>(DEFAULT_TODO_PRIORITY);
   const [itemDrafts, setItemDrafts] = useState<Record<string, string>>({});
   const [mobileColumn, setMobileColumn] = useState<TodoStatus>('todo');
 
@@ -87,11 +128,34 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
     onPatchNote(noteId, { todoStatus: status });
   };
 
+  const openCreator = (status: TodoStatus) => {
+    setCreatingIn(status);
+    setNewTitle('');
+    setNewStartDate(format(new Date(), 'yyyy-MM-dd'));
+    setNewDueDate('');
+    setNewPriority(DEFAULT_TODO_PRIORITY);
+  };
+
   const submitNew = (status: TodoStatus) => {
     const title = newTitle.trim();
-    onCreateTodo(status, title);
+    onCreateTodo({
+      status,
+      title,
+      dateIso: newStartDate || format(new Date(), 'yyyy-MM-dd'),
+      todoDueDate: newDueDate.trim() || null,
+      todoPriority: newPriority,
+    });
     setNewTitle('');
+    setNewDueDate('');
+    setNewPriority(DEFAULT_TODO_PRIORITY);
     setCreatingIn(null);
+  };
+
+  const cyclePriority = (note: Note) => {
+    const current: TodoPriority = note.todoPriority || DEFAULT_TODO_PRIORITY;
+    const idx = TODO_PRIORITY_ORDER.indexOf(current);
+    const next = TODO_PRIORITY_ORDER[(idx + 1) % TODO_PRIORITY_ORDER.length];
+    onPatchNote(note.id, { todoPriority: next });
   };
 
   const submitItem = (note: Note) => {
@@ -168,10 +232,7 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                   className="icon-btn-sm todo-column-add"
                   title={`Nuovo box in «${meta.label}»`}
                   aria-label={`Nuovo box in ${meta.label}`}
-                  onClick={() => {
-                    setCreatingIn(status);
-                    setNewTitle('');
-                  }}
+                  onClick={() => openCreator(status)}
                 >
                   <Plus size={15} />
                 </button>
@@ -190,13 +251,64 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                       autoFocus
                       type="text"
                       className="todo-input"
-                      placeholder="Titolo del box (oggi)"
+                      placeholder="Titolo del box"
                       value={newTitle}
                       onChange={(e) => setNewTitle(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key === 'Escape') setCreatingIn(null);
                       }}
                     />
+
+                    <div className="todo-new-dates-grid">
+                      <label className="todo-field">
+                        <span className="todo-field-label">
+                          <CalendarDays size={12} />
+                          Data di inizio
+                        </span>
+                        <input
+                          type="date"
+                          className="todo-input todo-date-input"
+                          value={newStartDate}
+                          onChange={(e) => setNewStartDate(e.target.value)}
+                        />
+                      </label>
+                      <label className="todo-field">
+                        <span className="todo-field-label">
+                          <CalendarClock size={12} />
+                          Scadenza
+                        </span>
+                        <input
+                          type="date"
+                          className="todo-input todo-date-input"
+                          value={newDueDate}
+                          min={newStartDate || undefined}
+                          onChange={(e) => setNewDueDate(e.target.value)}
+                        />
+                      </label>
+                    </div>
+
+                    <div className="todo-field">
+                      <span className="todo-field-label">Priorità</span>
+                      <div className="todo-priority-picker" role="radiogroup" aria-label="Livello di priorità">
+                        {TODO_PRIORITY_ORDER.map((p) => {
+                          const selected = newPriority === p;
+                          return (
+                            <button
+                              key={p}
+                              type="button"
+                              role="radio"
+                              aria-checked={selected}
+                              className={`todo-priority-option priority-${p} ${selected ? 'selected' : ''}`}
+                              onClick={() => setNewPriority(p)}
+                            >
+                              {PRIORITY_ICON[p]}
+                              <span>{TODO_PRIORITY_META[p].label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
                     <div className="todo-new-card-actions">
                       <button type="button" className="pill-btn" onClick={() => setCreatingIn(null)}>
                         Annulla
@@ -216,6 +328,11 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                   const items = extractChecklistItems(note.contentHtml);
                   const checked = items.filter((i) => i.checked).length;
                   const pct = items.length ? Math.round((checked / items.length) * 100) : 0;
+                  const priority: TodoPriority = note.todoPriority || DEFAULT_TODO_PRIORITY;
+                  const dueIso = note.todoDueDate || null;
+                  const isOverdue = Boolean(dueIso && status !== 'done' && dueIso < todayIso);
+                  const isDueToday = Boolean(dueIso && status !== 'done' && dueIso === todayIso);
+
                   return (
                     <article
                       key={note.id}
@@ -232,7 +349,7 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                       }}
                     >
                       <div className="todo-card-top">
-                        <span className="todo-card-date">
+                        <span className="todo-card-date" title="Data di inizio">
                           <CalendarDays size={12} />
                           {formatDateLabel(note.dateIso)}
                         </span>
@@ -259,6 +376,27 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                       </div>
                       <div className="todo-card-title">
                         {note.title.trim() || note.linkedEvent?.title || 'Box senza titolo'}
+                      </div>
+
+                      <div className="todo-card-meta-row">
+                        <button
+                          type="button"
+                          className={`todo-priority-badge priority-${priority}`}
+                          title="Clicca per cambiare priorità"
+                          onClick={() => cyclePriority(note)}
+                        >
+                          {PRIORITY_ICON[priority]}
+                          <span>{TODO_PRIORITY_META[priority].label}</span>
+                        </button>
+                        {dueIso && (
+                          <span
+                            className={`todo-due-badge ${isOverdue ? 'overdue' : isDueToday ? 'due-today' : ''}`}
+                            title={`Scadenza: ${formatDateLabel(dueIso)}`}
+                          >
+                            <CalendarClock size={12} />
+                            <span>Scad. {formatShortDate(dueIso)}</span>
+                          </span>
+                        )}
                       </div>
 
                       {items.length > 0 && (

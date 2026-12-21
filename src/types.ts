@@ -53,6 +53,7 @@ export interface CalendarEvent {
 }
 
 export type TodoStatus = 'todo' | 'in_progress' | 'done';
+export type TodoPriority = 'low' | 'medium' | 'high' | 'urgent';
 
 export interface Note {
   id: string;
@@ -73,6 +74,10 @@ export interface Note {
   defaultLineHeight?: string | null;
   /** Optional workflow column in the To-Do board ('todo' | 'in_progress' | 'done') */
   todoStatus?: TodoStatus | null;
+  /** Optional due date (YYYY-MM-DD) for To-Do boxes */
+  todoDueDate?: string | null;
+  /** Priority level for To-Do boxes (defaults to 'medium') */
+  todoPriority?: TodoPriority | null;
   createdAt: string;
   updatedAt: string;
   deleted?: boolean;

@@ -56,7 +56,7 @@ import { CalendarColumn } from './components/CalendarColumn';
 import { NoteEditor, type NotePatch } from './components/NoteEditor';
 import { GiornataFeedView } from './components/GiornataFeedView';
 import { TrashView } from './components/TrashView';
-import { TodoBoardView } from './components/TodoBoardView';
+import { TodoBoardView, type CreateTodoPayload } from './components/TodoBoardView';
 import {
   DEFAULT_TODO_CHECKLIST_HTML,
   getEffectiveTodoStatus,
@@ -107,7 +107,6 @@ import type {
   StaticSurfaceColor,
   SurfaceTintMode,
   ThemeMode,
-  TodoStatus,
   UiFontScale,
   UiSettings,
   WorkspaceEnvironment,
@@ -2499,17 +2498,19 @@ export const App: React.FC = () => {
   );
 
   const handleCreateTodo = useCallback(
-    async (status: TodoStatus, title: string) => {
+    async ({ status, title, dateIso, todoDueDate, todoPriority }: CreateTodoPayload) => {
       const now = nextUpdatedAt();
       const newNote: Note = {
         id: createId('note'),
         sectionId: 'giornata',
         environmentId: activeEnvironment.id,
-        dateIso: format(new Date(), 'yyyy-MM-dd'),
+        dateIso: dateIso || format(new Date(), 'yyyy-MM-dd'),
         title,
         contentHtml: DEFAULT_TODO_CHECKLIST_HTML,
         linkedEvent: null,
         todoStatus: status,
+        todoDueDate: todoDueDate || null,
+        todoPriority: todoPriority || 'medium',
         defaultFontSize: defaultNoteFontSize,
         defaultFontFamily: defaultNoteFontFamily,
         defaultLineHeight: defaultNoteLineHeight,
@@ -5018,7 +5019,7 @@ export const App: React.FC = () => {
             environmentId={activeEnvironment.id}
             defaultEnvironmentId={DEFAULT_ENVIRONMENT_ID}
             onPatchNote={handlePatchNote}
-            onCreateTodo={(status, title) => { void handleCreateTodo(status, title).catch(() => {}); }}
+            onCreateTodo={(payload) => { void handleCreateTodo(payload).catch(() => {}); }}
             onOpenInGiornata={(note) => handleJumpToNote(note)}
             onRequestDeleteNote={(note) => handleRequestDeleteNote(note)}
           />
