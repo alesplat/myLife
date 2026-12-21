@@ -1,6 +1,7 @@
 const CACHE_PREFIX = `mylife-pwa:${self.registration.scope}:`;
-const CACHE_NAME = `${CACHE_PREFIX}6`;
+const CACHE_NAME = `${CACHE_PREFIX}7`;
 const ASSETS_PREFIX = new URL('./assets/', self.registration.scope).href;
+const DEV_SCOPE_PREFIX = new URL('./dev/', self.registration.scope).href;
 const MAX_CACHED_ASSETS = 80;
 
 function extractAssetUrls(html) {
@@ -68,6 +69,12 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   if (
+    !self.registration.scope.endsWith('/dev/') &&
+    url.href.startsWith(DEV_SCOPE_PREFIX)
+  ) {
+    return;
+  }
+  if (
     url.searchParams.has('code') ||
     url.searchParams.has('state') ||
     url.searchParams.has('error') ||
@@ -99,7 +106,10 @@ self.addEventListener('fetch', (event) => {
     url.pathname.endsWith('/index.html');
 
   event.respondWith(
-    fetch(event.request)
+    (isHtmlNav
+      ? fetch(event.request.url, { cache: 'no-cache', credentials: 'same-origin' })
+      : fetch(event.request)
+    )
       .then((res) => {
         if (res && res.status === 200 && (res.type === 'basic' || res.type === 'cors')) {
           const clone = res.clone();

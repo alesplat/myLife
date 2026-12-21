@@ -4208,7 +4208,7 @@ body.is-resizing-pane iframe {
   }
 
   .workspace {
-    padding: 0 6px calc(6px + env(safe-area-inset-bottom)) 6px;
+    padding: 0 6px 0 6px;
     gap: 0;
   }
 
@@ -4217,7 +4217,8 @@ body.is-resizing-pane iframe {
     display: flex;
     width: 100%;
     flex: 1 1 100%;
-    border-radius: 18px;
+    border-radius: 18px 18px 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
   }
 
   .workspace.mobile-list-open .editor-sheet {
@@ -4232,7 +4233,8 @@ body.is-resizing-pane iframe {
     display: flex;
     width: 100%;
     flex: 1 1 100%;
-    border-radius: 18px;
+    border-radius: 18px 18px 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
   }
 
   .mobile-back-btn {
@@ -4241,7 +4243,7 @@ body.is-resizing-pane iframe {
 
   /* Giornata mobile layout */
   .giornata-sheet {
-    border-radius: 18px;
+    border-radius: 18px 18px 0 0;
   }
 
   .giornata-sticky-header {
@@ -4289,7 +4291,7 @@ body.is-resizing-pane iframe {
   }
 
   .giornata-feed-scroll {
-    padding: 10px 10px 36px;
+    padding: 10px 10px calc(36px + env(safe-area-inset-bottom));
   }
 
   .giornata-day-block {
@@ -7777,21 +7779,6 @@ body.is-resizing-pane iframe {
 
 /* ==================== MOBILE BREATHING ROOM & AUTO-HIDE TOPBAR ==================== */
 @media (max-width: 768px) {
-  .top-bar {
-    transition: opacity 0.16s ease;
-  }
-
-  .app-shell.mobile-topbar-hidden .top-bar {
-    height: 0 !important;
-    min-height: 0 !important;
-    padding-top: 0 !important;
-    padding-bottom: 0 !important;
-    opacity: 0;
-    overflow: hidden;
-    border: none;
-    pointer-events: none;
-  }
-
   .workspace {
     padding: 0 10px 0 10px !important;
     box-sizing: border-box;
@@ -8040,20 +8027,16 @@ body.is-resizing-pane iframe {
 
 /* ==================== MOBILE FONT TUNING & iOS KEYBOARD TOOLBAR VISIBILITY ==================== */
 @media (max-width: 768px) {
-  /* Fit .app-shell to exact iOS visualViewport via GPU transform so headers & toolbar stay pinned below Dynamic Island */
-  .app-shell {
+  /* When virtual keyboard is open on iPhone, fit .app-shell to visualViewport so headers & toolbar stay pinned below Dynamic Island */
+  html.mobile-kbd-open .app-shell {
     top: 0;
     left: 0;
     right: 0;
     bottom: auto;
     height: var(--vvh, 100dvh);
+    padding-top: env(safe-area-inset-top);
     transform: translateY(var(--vvt, 0px));
     will-change: transform;
-  }
-
-  /* When virtual keyboard is open on iPhone, keep app below Dynamic Island/status bar and keep Giornata & NoteEditor headers visible */
-  html.mobile-kbd-open .app-shell {
-    padding-top: env(safe-area-inset-top);
   }
 
   html.mobile-kbd-open .top-bar {
@@ -8217,15 +8200,17 @@ body.is-resizing-pane iframe {
 }
 
 .mobile-inline-menu-btn,
-.mobile-drive-btn {
+.mobile-drive-btn,
+.mobile-search-logo {
   display: none;
 }
 
 @media (max-width: 768px) {
   .top-bar {
+    height: 62px;
     grid-template-columns: minmax(0, 1fr) auto !important;
     gap: 8px;
-    padding: 0 10px;
+    padding: 6px 12px;
   }
 
   .top-bar .brand {
@@ -8234,22 +8219,22 @@ body.is-resizing-pane iframe {
 
   .cmd-trigger-shell {
     max-width: none;
-    height: 42px;
-    padding: 0 10px 0 4px;
+    height: 50px;
+    padding: 0 12px 0 6px;
     border-radius: 999px;
     background: var(--surface-container-low);
     border: 1px solid var(--outline-subtle);
-    gap: 2px;
+    gap: 4px;
   }
 
   .mobile-inline-menu-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 36px;
-    height: 36px;
-    min-width: 36px;
-    min-height: 36px;
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+    min-height: 40px;
     border-radius: 999px;
     background: transparent;
     color: var(--text-primary);
@@ -8265,11 +8250,12 @@ body.is-resizing-pane iframe {
     max-width: none;
     flex: 1;
     min-width: 0;
-    padding: 0 6px 0 4px;
+    padding: 0 6px 0 2px;
+    gap: 8px;
     border: none;
     background: transparent;
     border-radius: 0 999px 999px 0;
-    font-size: 0.9375rem;
+    font-size: 0.975rem;
   }
 
   .cmd-trigger-shell .cmd-trigger:hover {
@@ -8281,13 +8267,22 @@ body.is-resizing-pane iframe {
     display: none;
   }
 
+  .mobile-search-logo {
+    display: block;
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    object-fit: contain;
+    flex-shrink: 0;
+  }
+
   .mobile-drive-btn {
     display: inline-flex;
     position: relative;
-    width: 42px;
-    height: 42px;
-    min-width: 42px;
-    min-height: 42px;
+    width: 50px;
+    height: 50px;
+    min-width: 50px;
+    min-height: 50px;
     align-items: center;
     justify-content: center;
     border-radius: 999px;
@@ -8303,8 +8298,8 @@ body.is-resizing-pane iframe {
 
   .mobile-drive-status-dot {
     position: absolute;
-    top: 8px;
-    right: 8px;
+    top: 11px;
+    right: 11px;
     width: 8px;
     height: 8px;
     border: 1.5px solid var(--surface-container-low);
@@ -9841,4 +9836,77 @@ body.is-resizing-pane iframe {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* ==================== PROGRESSIVE MOBILE SEARCH BAR HIDE/REVEAL & FULL-SCREEN PWA ==================== */
+@media (max-width: 768px) {
+  html:not(.mobile-kbd-open) .top-bar {
+    height: calc(62px - var(--mobile-topbar-hide, 0px)) !important;
+    min-height: 0 !important;
+    padding-top: calc(6px * (1 - var(--mobile-topbar-progress, 0))) !important;
+    padding-bottom: calc(6px * (1 - var(--mobile-topbar-progress, 0))) !important;
+    opacity: calc(1 - var(--mobile-topbar-progress, 0));
+    transform: translateY(calc(-10px * var(--mobile-topbar-progress, 0)));
+    overflow: hidden;
+  }
+
+  html.mobile-topbar-snapping:not(.mobile-kbd-open) .top-bar {
+    transition:
+      height 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+      padding-top 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+      padding-bottom 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 0.2s ease,
+      transform 0.24s cubic-bezier(0.22, 1, 0.36, 1) !important;
+  }
+
+  html.mobile-topbar-hidden-full:not(.mobile-kbd-open) .top-bar {
+    pointer-events: none;
+    border: none;
+  }
+}
+
+/* Installed Home Screen PWA (iOS & Android): force true edge-to-edge 100vh full screen
+   when virtual keyboard is closed (fixes WebKit bug 254868 ~59px bottom band with black-translucent,
+   where iOS reports display-mode: fullscreen or standalone and navigator.standalone = true) */
+@media (display-mode: standalone), (display-mode: fullscreen) {
+  html,
+  body,
+  #root {
+    height: 100vh !important;
+    min-height: 100vh !important;
+  }
+}
+
+html.pwa-standalone,
+html.pwa-standalone body,
+html.pwa-standalone #root {
+  height: 100vh !important;
+  min-height: 100vh !important;
+}
+
+@media (max-width: 768px) and (display-mode: standalone),
+  (max-width: 768px) and (display-mode: fullscreen) {
+  html:not(.mobile-kbd-open) .app-shell {
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    height: 100vh !important;
+    min-height: 100vh !important;
+    transform: none !important;
+  }
+}
+
+@media (max-width: 768px) {
+  html.pwa-standalone:not(.mobile-kbd-open) .app-shell {
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    height: 100vh !important;
+    min-height: 100vh !important;
+    transform: none !important;
+  }
 }

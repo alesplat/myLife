@@ -390,10 +390,20 @@ const FeedNoteStaticPreview: React.FC<FeedNoteStaticPreviewProps> = React.memo((
     }
   };
 
-  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 && event.pointerType === 'mouse') return;
-    const target = event.target as HTMLElement | null;
-    if (!target) return;
+  const touchTapRef = useRef<{
+    pointerId: number;
+    x: number;
+    y: number;
+    scrollTop: number;
+    target: HTMLElement;
+  } | null>(null);
+
+  const getFeedScrollTop = (el: HTMLElement | null): number => {
+    const scroller = el?.closest('.giornata-feed-scroll') as HTMLElement | null;
+    return scroller ? scroller.scrollTop : 0;
+  };
+
+  const activateFromTarget = (target: HTMLElement, clientX: number, clientY: number, event?: React.PointerEvent<HTMLDivElement>) => {
     if (target.closest('a[href]')) return;
 
     const checkboxEl = (
@@ -402,8 +412,8 @@ const FeedNoteStaticPreview: React.FC<FeedNoteStaticPreviewProps> = React.memo((
     ) as HTMLInputElement | null;
 
     if (checkboxEl && bodyRef.current) {
-      event.preventDefault();
-      event.stopPropagation();
+      event?.preventDefault();
+      event?.stopPropagation();
       const allCheckboxes = Array.from(
         bodyRef.current.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')
       );
@@ -415,12 +425,56 @@ const FeedNoteStaticPreview: React.FC<FeedNoteStaticPreviewProps> = React.memo((
       }
     }
 
-    pendingInteractionRef.current = { type: 'caret', x: event.clientX, y: event.clientY };
+    pendingInteractionRef.current = { type: 'caret', x: clientX, y: clientY };
     onRequestMobileKbdBridge?.();
     onActivate?.(noteId);
   };
 
+  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 && event.pointerType === 'mouse') return;
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+    if (target.closest('a[href]')) return;
+
+    // On touch/pen, wait for pointerup to confirm this is a real tap and not a scroll gesture.
+    if (event.pointerType !== 'mouse') {
+      touchTapRef.current = {
+        pointerId: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        scrollTop: getFeedScrollTop(event.currentTarget),
+        target,
+      };
+      return;
+    }
+
+    activateFromTarget(target, event.clientX, event.clientY, event);
+  };
+
+  const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const pending = touchTapRef.current;
+    if (!pending || event.pointerId !== pending.pointerId) return;
+    if (Math.hypot(event.clientX - pending.x, event.clientY - pending.y) > 8) {
+      touchTapRef.current = null;
+    }
+  };
+
+  const handlePointerCancel = () => {
+    touchTapRef.current = null;
+  };
+
+  const handlePointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+    const pending = touchTapRef.current;
+    touchTapRef.current = null;
+    if (!pending || event.pointerId !== pending.pointerId) return;
+    if (Math.hypot(event.clientX - pending.x, event.clientY - pending.y) > 8) return;
+    if (Math.abs(getFeedScrollTop(event.currentTarget) - pending.scrollTop) > 2) return;
+    activateFromTarget(pending.target, event.clientX, event.clientY, event);
+  };
+
   const handleFocus = () => {
+    // Ignore premature focus during an unresolved touch gesture
+    if (touchTapRef.current) return;
     if (!pendingInteractionRef.current) {
       pendingInteractionRef.current = { type: 'focus' };
     }
@@ -432,6 +486,9 @@ const FeedNoteStaticPreview: React.FC<FeedNoteStaticPreviewProps> = React.memo((
       className="tiptap ProseMirror giornata-static-preview"
       tabIndex={0}
       onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
       onFocus={handleFocus}
       onLoadCapture={handleLoadCapture}
       dangerouslySetInnerHTML={{ __html: sanitizedHtml }}
