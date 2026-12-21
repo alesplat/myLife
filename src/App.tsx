@@ -1981,6 +1981,18 @@ export const App: React.FC = () => {
     for (const [k, v] of Object.entries(accentVars as Record<string, string>)) {
       root.style.setProperty(k, v);
     }
+    const surfaceBg = vars['--surface'];
+    if (surfaceBg) {
+      root.style.backgroundColor = surfaceBg;
+      document.body.style.backgroundColor = surfaceBg;
+      let themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+      if (!themeMeta) {
+        themeMeta = document.createElement('meta');
+        themeMeta.name = 'theme-color';
+        document.head.appendChild(themeMeta);
+      }
+      themeMeta.setAttribute('content', surfaceBg);
+    }
   }, [surfaceTintMode, staticSurfaceColor, activeSection.color, theme, accentVars]);
 
   const isGiornataActive = isPinnedSection(activeSection);

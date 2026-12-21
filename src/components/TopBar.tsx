@@ -112,11 +112,16 @@ export const TopBar: React.FC<TopBarProps> = ({
             aria-label={mobileMenuOpen ? 'Chiudi menu' : 'Apri menu'}
             aria-expanded={mobileMenuOpen}
           >
-            {mobileMenuOpen ? <X size={18} /> : <Menu size={18} />}
+            {mobileMenuOpen ? <X size={20} /> : <Menu size={20} />}
           </button>
         )}
         <button className="cmd-trigger" onClick={onOpenSearch} type="button">
           <Search size={14} className="cmd-search-icon" style={{ flexShrink: 0 }} />
+          <img
+            src="./icon-192.png?v=6"
+            alt="myLife"
+            className="mobile-search-logo"
+          />
           <span>Cerca note, date o riunioni...</span>
           <span className="kbd-chip">Ctrl+K</span>
         </button>

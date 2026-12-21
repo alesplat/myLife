@@ -8217,15 +8217,17 @@ body.is-resizing-pane iframe {
 }
 
 .mobile-inline-menu-btn,
-.mobile-drive-btn {
+.mobile-drive-btn,
+.mobile-search-logo {
   display: none;
 }
 
 @media (max-width: 768px) {
   .top-bar {
+    height: 62px;
     grid-template-columns: minmax(0, 1fr) auto !important;
     gap: 8px;
-    padding: 0 10px;
+    padding: 6px 12px;
   }
 
   .top-bar .brand {
@@ -8234,22 +8236,22 @@ body.is-resizing-pane iframe {
 
   .cmd-trigger-shell {
     max-width: none;
-    height: 42px;
-    padding: 0 10px 0 4px;
+    height: 50px;
+    padding: 0 12px 0 6px;
     border-radius: 999px;
     background: var(--surface-container-low);
     border: 1px solid var(--outline-subtle);
-    gap: 2px;
+    gap: 4px;
   }
 
   .mobile-inline-menu-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 36px;
-    height: 36px;
-    min-width: 36px;
-    min-height: 36px;
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+    min-height: 40px;
     border-radius: 999px;
     background: transparent;
     color: var(--text-primary);
@@ -8265,11 +8267,12 @@ body.is-resizing-pane iframe {
     max-width: none;
     flex: 1;
     min-width: 0;
-    padding: 0 6px 0 4px;
+    padding: 0 6px 0 2px;
+    gap: 8px;
     border: none;
     background: transparent;
     border-radius: 0 999px 999px 0;
-    font-size: 0.9375rem;
+    font-size: 0.975rem;
   }
 
   .cmd-trigger-shell .cmd-trigger:hover {
@@ -8281,13 +8284,22 @@ body.is-resizing-pane iframe {
     display: none;
   }
 
+  .mobile-search-logo {
+    display: block;
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    object-fit: contain;
+    flex-shrink: 0;
+  }
+
   .mobile-drive-btn {
     display: inline-flex;
     position: relative;
-    width: 42px;
-    height: 42px;
-    min-width: 42px;
-    min-height: 42px;
+    width: 50px;
+    height: 50px;
+    min-width: 50px;
+    min-height: 50px;
     align-items: center;
     justify-content: center;
     border-radius: 999px;
@@ -8303,8 +8315,8 @@ body.is-resizing-pane iframe {
 
   .mobile-drive-status-dot {
     position: absolute;
-    top: 8px;
-    right: 8px;
+    top: 11px;
+    right: 11px;
     width: 8px;
     height: 8px;
     border: 1.5px solid var(--surface-container-low);
