@@ -225,6 +225,15 @@ button {
   transition: background 0.2s ease, color 0.2s ease;
 }
 
+/* iOS standalone PWA with black-translucent misreports 100dvh shorter by safe-area-inset-top */
+@media (display-mode: standalone) {
+  .app-shell {
+    position: fixed;
+    inset: 0;
+    height: auto;
+  }
+}
+
 /* ==================== TOP BAR ==================== */
 .top-bar {
   height: 46px;
