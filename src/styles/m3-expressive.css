@@ -1,6 +1,6 @@
 :root {
   --font-sans: 'Inter', 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
-  --font-display: 'Plus Jakarta Sans', 'Segoe UI Variable Display', 'Inter', sans-serif;
+  --font-display: 'Inter', 'Segoe UI Variable Display', 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
 
   /* Material 3 Expressive Light Tonal Surfaces (Neutral) */
   --surface: #F4F5F7;
