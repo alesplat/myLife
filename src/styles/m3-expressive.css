@@ -1952,8 +1952,8 @@ body.is-resizing-pane iframe {
   margin-bottom: 5px;
 }
 
-.giornata-static-preview ul[data-type='taskList'] li::before,
-.ai-result-preview ul[data-type='taskList'] li::before {
+.giornata-static-preview ul[data-type='taskList'] li:not(:has(> label input[type='checkbox']))::before,
+.ai-result-preview ul[data-type='taskList'] li:not(:has(> label input[type='checkbox']))::before {
   content: '';
   flex: 0 0 15px;
   width: 15px;
@@ -1965,8 +1965,8 @@ body.is-resizing-pane iframe {
   box-sizing: border-box;
 }
 
-.giornata-static-preview ul[data-type='taskList'] li[data-checked='true']::before,
-.ai-result-preview ul[data-type='taskList'] li[data-checked='true']::before {
+.giornata-static-preview ul[data-type='taskList'] li[data-checked='true']:not(:has(> label input[type='checkbox']))::before,
+.ai-result-preview ul[data-type='taskList'] li[data-checked='true']:not(:has(> label input[type='checkbox']))::before {
   border-color: var(--accent);
   background-color: var(--accent);
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6.2 5 8.7 9.5 3.5'/%3E%3C/svg%3E");

@@ -6,7 +6,7 @@ export interface ChecklistCounts {
 }
 
 export const DEFAULT_TODO_CHECKLIST_HTML =
-  '<ul data-type="taskList"><li data-type="taskItem" data-checked="false"><p></p></li></ul>';
+  '<ul data-type="taskList"><li data-type="taskItem" data-checked="false"><label><input type="checkbox"><span></span></label><div><p></p></div></li></ul>';
 
 export const TODO_STATUS_META: Record<
   TodoStatus,
@@ -194,7 +194,7 @@ function escapeHtml(text: string): string {
 /** Appends a new unchecked item to the last checklist (or creates one). */
 export function appendChecklistItem(html: string, text: string): string {
   const label = text.trim();
-  const itemHtml = `<li data-type="taskItem" data-checked="false"><p>${escapeHtml(label)}</p></li>`;
+  const itemHtml = `<li data-type="taskItem" data-checked="false"><label><input type="checkbox"><span></span></label><div><p>${escapeHtml(label)}</p></div></li>`;
   const body = parseBody(html);
   if (!body) {
     return `${html || ''}<ul data-type="taskList">${itemHtml}</ul>`;
