@@ -10283,8 +10283,47 @@ html.pwa-standalone #root {
   color: var(--text-secondary);
 }
 .todo-date-input {
-  padding: 6px 8px;
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  height: 34px;
+  padding: 5px 8px;
   font-size: 12px;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.todo-date-input.is-empty {
+  color: var(--text-muted);
+  opacity: 0.65;
+}
+@media (max-width: 900px) {
+  .todo-new-card {
+    overflow: hidden;
+  }
+  .todo-new-dates-grid {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .todo-new-dates-grid .todo-field {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .todo-new-dates-grid .todo-field-label {
+    flex: 0 0 auto;
+    font-size: 12.5px;
+  }
+  .todo-new-dates-grid .todo-date-input {
+    flex: 0 1 168px;
+    width: 168px;
+    max-width: 58%;
+    height: 36px;
+    padding: 4px 10px;
+    text-align: center;
+  }
 }
 .todo-priority-picker {
   display: grid;

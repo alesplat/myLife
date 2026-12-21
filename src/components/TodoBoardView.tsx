@@ -279,7 +279,7 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                         </span>
                         <input
                           type="date"
-                          className="todo-input todo-date-input"
+                          className={`todo-input todo-date-input ${!newDueDate ? 'is-empty' : ''}`}
                           value={newDueDate}
                           min={newStartDate || undefined}
                           onChange={(e) => setNewDueDate(e.target.value)}
