@@ -72,6 +72,14 @@ export {
   type DriveSyncMode,
 };
 
+export interface PendingSyncSummary {
+  notesCount: number;
+  sectionsCount: number;
+  purgedCount: number;
+  hasUiChanges: boolean;
+  total: number;
+}
+
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
@@ -997,6 +1005,31 @@ export const backend = {
       Object.keys(memDirty.purgedSections).length > 0 ||
       Object.keys(memDirty.purgedNotes).length > 0
     );
+  },
+
+  getPendingSyncSummary(): PendingSyncSummary {
+    if (isTauriRuntime()) {
+      return {
+        notesCount: 0,
+        sectionsCount: 0,
+        purgedCount: 0,
+        hasUiChanges: false,
+        total: desktopDrivePending ? 1 : 0,
+      };
+    }
+    const notesCount = Object.keys(memDirty.notes).length;
+    const sectionsCount = Object.keys(memDirty.sections).length;
+    const purgedCount =
+      Object.keys(memDirty.purgedNotes).length + Object.keys(memDirty.purgedSections).length;
+    const hasUiChanges = memDirty.uiSettingsRev > 0;
+    const rawTotal = notesCount + sectionsCount + purgedCount + (hasUiChanges ? 1 : 0);
+    return {
+      notesCount,
+      sectionsCount,
+      purgedCount,
+      hasUiChanges,
+      total: rawTotal > 0 ? rawTotal : pendingWebWrites > 0 ? 1 : 0,
+    };
   },
 
   getUiSettings(): UiSettings {

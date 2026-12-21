@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Search,
   Cloud,
+  CloudOff,
   RefreshCw,
   Menu,
   X,
@@ -12,11 +13,13 @@ import type { AuthStatus } from '../types';
 
 interface TopBarProps {
   auth: AuthStatus;
+  online?: boolean;
   syncState: 'idle' | 'syncing' | 'synced' | 'error';
   lastSyncedLabel: string | null;
   needsReconnect: boolean;
   needsPermission: boolean;
   pendingSync: boolean;
+  pendingSyncCount?: number;
   onSyncNow: () => void;
   onOpenSearch: () => void;
   onOpenSettings: (tab?: 'preferences' | 'account') => void;
@@ -26,11 +29,13 @@ interface TopBarProps {
 
 export const TopBar: React.FC<TopBarProps> = ({
   auth,
+  online = true,
   syncState,
   lastSyncedLabel,
   needsReconnect,
   needsPermission,
   pendingSync,
+  pendingSyncCount = 0,
   onSyncNow,
   onOpenSearch,
   onOpenSettings,
@@ -57,28 +62,37 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   const dotClass = !auth.google.connected
     ? ''
-    : syncState === 'syncing'
-      ? 'syncing'
-      : syncState === 'error'
-        ? 'error'
-        : 'online';
+    : !online
+      ? 'offline'
+      : syncState === 'syncing'
+        ? 'syncing'
+        : syncState === 'error'
+          ? 'error'
+          : 'online';
 
-  const driveLabel = needsReconnect ? 'Riconnetti Drive'
-    : needsPermission ? 'Autorizza Drive'
-    : pendingSync ? 'Sync in attesa'
-    : syncState === 'error' ? 'Riprova Drive'
-    : 'Drive';
+  const countSuffix = pendingSyncCount > 0 ? ` (${pendingSyncCount})` : '';
+  const driveLabel = !online
+    ? `Offline${countSuffix}`
+    : needsReconnect ? 'Riconnetti Drive'
+      : needsPermission ? 'Autorizza Drive'
+        : pendingSync ? `Sync in attesa${countSuffix}`
+          : syncState === 'error' ? 'Riprova Drive'
+            : 'Drive';
   const driveTitle = !auth.google.connected
     ? 'Accedi a Google Drive'
-    : syncState === 'syncing'
-      ? 'Sincronizzazione su Google Drive...'
-      : pendingSync
-        ? `Salvato su questo dispositivo · sincronizzazione in attesa. ${driveLabel}`
-        : syncState === 'error'
-          ? driveLabel
-          : lastSyncedLabel
-            ? `Google Drive sincronizzato (${lastSyncedLabel}) — tocca per sincronizzare ora`
-            : 'Sincronizza ora su Google Drive';
+    : !online
+      ? pendingSyncCount > 0
+        ? `Offline · ${pendingSyncCount} ${pendingSyncCount === 1 ? 'modifica salvata' : 'modifiche salvate'} sul dispositivo in attesa di rete`
+        : 'Offline · modalità locale attiva'
+      : syncState === 'syncing'
+        ? 'Sincronizzazione su Google Drive...'
+        : pendingSync
+          ? `Salvato su questo dispositivo · ${pendingSyncCount > 0 ? `${pendingSyncCount} in coda` : 'sincronizzazione in attesa'}`
+          : syncState === 'error'
+            ? driveLabel
+            : lastSyncedLabel
+              ? `Google Drive sincronizzato (${lastSyncedLabel}) — tocca per sincronizzare ora`
+              : 'Sincronizza ora su Google Drive';
 
   return (
     <header
@@ -131,14 +145,19 @@ export const TopBar: React.FC<TopBarProps> = ({
       <div className="top-actions desktop-top-actions" data-tauri-drag-region={dragRegion}>
         {auth.google.connected ? (
           <button
-            className={`pill-btn top-sync-btn ${syncState === 'error' ? 'tonal' : ''}`}
+            className={`pill-btn top-sync-btn ${syncState === 'error' || !online ? 'tonal' : ''}`}
             onClick={onSyncNow}
-            disabled={syncState === 'syncing'}
+            disabled={syncState === 'syncing' || !online}
             title={driveTitle}
             type="button"
           >
             <span className={`status-dot ${dotClass}`} />
-            {syncState === 'syncing' ? (
+            {!online ? (
+              <>
+                <CloudOff size={13} />
+                <span className="sync-label">{driveLabel}</span>
+              </>
+            ) : syncState === 'syncing' ? (
               <>
                 <RefreshCw size={12} className="spin" />
                 <span className="sync-label">Sincronizzazione...</span>
@@ -183,17 +202,22 @@ export const TopBar: React.FC<TopBarProps> = ({
         {isDesktop && <DesktopWindowControls />}
       </div>
 
-      {/* Mobile right action: only Google Drive cloud icon with sync status dot */}
+      {/* Mobile right action: Google Drive cloud icon with sync status dot & offline/pending badge */}
       <button
         type="button"
         className="settings-icon-btn mobile-drive-btn"
-        disabled={auth.google.connected && syncState === 'syncing'}
+        disabled={auth.google.connected && (syncState === 'syncing' || !online)}
         onClick={() => (auth.google.connected ? onSyncNow() : onOpenSettings('account'))}
         aria-label={driveTitle}
         title={driveTitle}
       >
-        <Cloud size={19} />
+        {!online && auth.google.connected ? <CloudOff size={19} /> : <Cloud size={19} />}
         <span className={`mobile-drive-status-dot status-dot ${dotClass}`} />
+        {auth.google.connected && pendingSyncCount > 0 && (
+          <span className="mobile-drive-pending-badge" aria-hidden="true">
+            {pendingSyncCount > 99 ? '99+' : pendingSyncCount}
+          </span>
+        )}
       </button>
     </header>
   );

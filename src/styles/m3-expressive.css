@@ -9910,3 +9910,34 @@ html.pwa-standalone #root {
     transform: none !important;
   }
 }
+
+/* ==================== OFFLINE & PENDING SYNC QUEUE INDICATORS ==================== */
+.status-dot.offline {
+  background: #d97706;
+  box-shadow: 0 0 0 2px color-mix(in srgb, #d97706 24%, transparent);
+}
+
+.mobile-drive-pending-badge {
+  position: absolute;
+  bottom: 4px;
+  right: 4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent, var(--primary));
+  color: #ffffff;
+  font-size: 0.625rem;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  border: 1.5px solid var(--surface-container-low);
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+.sync-reauth-banner.sync-offline-banner {
+  background: color-mix(in srgb, #d97706 11%, var(--surface-container));
+  border-color: color-mix(in srgb, #d97706 32%, var(--outline-subtle));
+  color: var(--text-primary);
+}

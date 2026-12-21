@@ -7,10 +7,11 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useStat
 import {
   addDays,
   format,
+  isToday,
   parseISO,
   subDays,
 } from 'date-fns';
-import { RefreshCw, AlertTriangle, Cloud, History, LogOut } from 'lucide-react';
+import { RefreshCw, AlertTriangle, Cloud, CloudOff, History, LogOut } from 'lucide-react';
 import {
   backend,
   isTauriRuntime,
@@ -269,7 +270,24 @@ export const App: React.FC = () => {
     return [...byId.values()];
   }, []);
 
-  const [lastSyncedLabel, setLastSyncedLabel] = useState<string | null>(null);
+  const [lastSyncedAtIso, setLastSyncedAtIso] = useState<string | null>(null);
+  const lastSyncedLabel = useMemo(() => {
+    if (!lastSyncedAtIso) return null;
+    try {
+      const d = parseISO(lastSyncedAtIso);
+      return isToday(d) ? format(d, 'HH:mm:ss') : format(d, 'dd/MM HH:mm');
+    } catch {
+      return null;
+    }
+  }, [lastSyncedAtIso]);
+  const lastSyncedFullLabel = useMemo(() => {
+    if (!lastSyncedAtIso) return null;
+    try {
+      return format(parseISO(lastSyncedAtIso), 'dd/MM/yyyy HH:mm:ss');
+    } catch {
+      return null;
+    }
+  }, [lastSyncedAtIso]);
   const [syncDiagnostics, setSyncDiagnostics] = useState<{
     driveFileId: string;
     sectionsCount: number;
@@ -1191,7 +1209,7 @@ export const App: React.FC = () => {
         clearDriveSyncIssue();
         setAuthError(null);
         setCloudBootError(null);
-        setLastSyncedLabel(format(parseISO(res.syncedAt), 'HH:mm:ss'));
+        setLastSyncedAtIso(res.syncedAt);
         setSyncDiagnostics({
           driveFileId: res.driveFileId,
           sectionsCount: res.sectionsCount,
@@ -1486,7 +1504,7 @@ export const App: React.FC = () => {
             lastSyncCompletedMsRef.current = Date.now();
             setSyncState('synced');
             clearDriveSyncIssue();
-            setLastSyncedLabel(format(parseISO(res.syncedAt), 'HH:mm:ss'));
+            setLastSyncedAtIso(res.syncedAt);
             setSyncDiagnostics({
               driveFileId: res.driveFileId,
               sectionsCount: res.sectionsCount,
@@ -4566,7 +4584,7 @@ export const App: React.FC = () => {
       setCloudBootError(null);
       setCloudBootStage('ready');
       setSyncState('idle');
-      setLastSyncedLabel(null);
+      setLastSyncedAtIso(null);
     }
   }, [clearDriveSyncIssue, runGoogleDriveSync, showToast]);
 
@@ -4583,6 +4601,9 @@ export const App: React.FC = () => {
     );
   }
 
+  const pendingSyncSummary = auth.google.connected
+    ? backend.getPendingSyncSummary()
+    : { notesCount: 0, sectionsCount: 0, purgedCount: 0, hasUiChanges: false, total: 0 };
   const hasPendingDriveChanges = auth.google.connected && backend.hasDirtyChanges();
   const pendingDriveMessage = !online
     ? 'Modifiche in attesa di connessione.'
@@ -4721,11 +4742,13 @@ export const App: React.FC = () => {
     >
       <TopBar
         auth={auth}
+        online={online}
         syncState={syncState}
         lastSyncedLabel={lastSyncedLabel}
         needsReconnect={googleSessionExpired}
         needsPermission={driveSyncIssue?.kind === 'permission'}
         pendingSync={hasPendingDriveChanges}
+        pendingSyncCount={pendingSyncSummary.total}
         onSyncNow={handleSyncNow}
         onOpenSearch={() => setShowSearch(true)}
         onOpenSettings={(tab = 'preferences') => {
@@ -4780,6 +4803,19 @@ export const App: React.FC = () => {
             }}
           />
         </Suspense>
+      )}
+
+      {auth.google.connected && !online && !driveSyncIssue && (
+        <div className="sync-reauth-banner sync-offline-banner" role="status">
+          <div className="sync-reauth-banner-text">
+            <CloudOff size={14} style={{ flexShrink: 0 }} />
+            <span>
+              {pendingSyncSummary.total > 0
+                ? `Sei offline · ${pendingSyncSummary.total} ${pendingSyncSummary.total === 1 ? 'modifica salvata' : 'modifiche salvate'} sul dispositivo — si sincronizzeranno al ritorno online.`
+                : 'Sei offline · le modifiche vengono salvate sul dispositivo e sincronizzate al ritorno online.'}
+            </span>
+          </div>
+        </div>
       )}
 
       {auth.google.connected && driveSyncIssue && (
@@ -5121,8 +5157,11 @@ export const App: React.FC = () => {
           onChangeDefaultNoteLineHeight={handleChangeDefaultNoteLineHeight}
           auth={auth}
           oauthConfig={oauthConfig}
+          online={online}
           syncState={syncState}
           lastSyncedLabel={lastSyncedLabel}
+          lastSyncedFullLabel={lastSyncedFullLabel}
+          pendingSyncSummary={pendingSyncSummary}
           syncDiagnostics={syncDiagnostics}
           error={authError}
           loadingProvider={authLoading}

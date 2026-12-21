@@ -2000,8 +2000,17 @@ interface SettingsModalProps {
   onChangeDefaultNoteLineHeight: (lineHeight: string) => void;
   auth: AuthStatus;
   oauthConfig: OAuthConfig;
+  online?: boolean;
   syncState: 'idle' | 'syncing' | 'synced' | 'error';
   lastSyncedLabel: string | null;
+  lastSyncedFullLabel?: string | null;
+  pendingSyncSummary?: {
+    notesCount: number;
+    sectionsCount: number;
+    purgedCount: number;
+    hasUiChanges: boolean;
+    total: number;
+  };
   syncDiagnostics?: {
     driveFileId: string;
     sectionsCount: number;
@@ -2057,8 +2066,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onChangeDefaultNoteLineHeight,
   auth,
   oauthConfig,
+  online = true,
   syncState,
   lastSyncedLabel,
+  lastSyncedFullLabel,
+  pendingSyncSummary,
   error,
   loadingProvider,
   onClose,
@@ -3136,18 +3148,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
-                {auth.google.connected && lastSyncedLabel && (
+                {auth.google.connected && (
                   <div
                     style={{
                       display: 'flex',
+                      flexWrap: 'wrap',
                       alignItems: 'center',
+                      gap: 6,
                       paddingBottom: 12,
                       paddingLeft: 44,
                     }}
                   >
                     <span className="settings-diag-chip">
-                      Ultimo sync: <strong>{lastSyncedLabel}</strong>
+                      Rete: <strong>{online ? 'Online' : 'Offline'}</strong>
                     </span>
+                    <span className="settings-diag-chip">
+                      Coda locale:{' '}
+                      <strong>
+                        {pendingSyncSummary && pendingSyncSummary.total > 0
+                          ? `${pendingSyncSummary.total} ${pendingSyncSummary.total === 1 ? 'modifica in attesa' : 'modifiche in attesa'}`
+                          : 'Tutto sincronizzato'}
+                      </strong>
+                    </span>
+                    {(lastSyncedFullLabel || lastSyncedLabel) && (
+                      <span className="settings-diag-chip">
+                        Ultimo sync: <strong>{lastSyncedFullLabel || lastSyncedLabel}</strong>
+                      </span>
+                    )}
                   </div>
                 )}
               </div>

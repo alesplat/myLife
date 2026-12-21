@@ -1168,7 +1168,7 @@ export async function webCheckRemoteDriveModifiedTime(
 
 export type DriveSyncMode = 'normal' | 'force-push' | 'force-pull';
 
-function mergeDriveUiSettings(
+export function mergeDriveUiSettings(
   local: UiSettings,
   remote: UiSettings,
   preferLocal = (local.updatedAt || '') > (remote.updatedAt || '')
@@ -2167,7 +2167,7 @@ export async function webFetchCalendarEventsWithMeta(
       let msAllPagesOk = true;
       const safeTz = localTimeZone.replace(/"/g, '');
       while (nextUrl && msPageCount < 20) {
-        let res = await fetch(nextUrl, {
+        let res: Response = await fetch(nextUrl, {
           headers: {
             Authorization: `Bearer ${mTok.accessToken}`,
             Prefer: `outlook.timezone="${safeTz}"`,
@@ -2191,7 +2191,7 @@ export async function webFetchCalendarEventsWithMeta(
           msAllPagesOk = false;
           break;
         }
-        const data = await res.json();
+        const data: { value?: any[]; '@odata.nextLink'?: string } = await res.json();
         for (const item of data.value || []) {
           if (item.isCancelled === true) continue;
           const startStr: string = item.start?.dateTime || '';
