@@ -32,6 +32,7 @@ import {
   removeChecklistItem,
   setChecklistItemChecked,
 } from '../utils/todoChecklist';
+import { M3DatePickerDialog } from './M3DatePickerDialog';
 
 const TODO_DRAG_MIME = 'application/x-mylife-todo-note-id';
 
@@ -63,6 +64,7 @@ interface TodoBoardViewProps {
   onPatchNote: (
     noteId: string,
     patch: {
+      dateIso?: string;
       contentHtml?: string;
       todoStatus?: TodoStatus | null;
       todoDueDate?: string | null;
@@ -74,6 +76,10 @@ interface TodoBoardViewProps {
   onRequestDeleteNote: (note: Note) => void;
 }
 
+type DatePickerTarget =
+  | { scope: 'create'; field: 'start' | 'due' }
+  | { scope: 'note'; noteId: string; field: 'start' | 'due' };
+
 function formatDateLabel(dateIso: string): string {
   const d = parseISO(dateIso);
   if (!isValid(d)) return dateIso;
@@ -84,6 +90,13 @@ function formatShortDate(dateIso: string): string {
   const d = parseISO(dateIso);
   if (!isValid(d)) return dateIso;
   return format(d, 'd MMM', { locale: it });
+}
+
+function formatPickerButtonDate(dateIso: string | null): string {
+  if (!dateIso) return 'Nessuna';
+  const d = parseISO(dateIso);
+  if (!isValid(d)) return dateIso;
+  return format(d, 'd MMM yyyy', { locale: it });
 }
 
 export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
@@ -101,10 +114,11 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
   const [creatingIn, setCreatingIn] = useState<TodoStatus | null>(null);
   const [newTitle, setNewTitle] = useState('');
   const [newStartDate, setNewStartDate] = useState(todayIso);
-  const [newDueDate, setNewDueDate] = useState('');
+  const [newDueDate, setNewDueDate] = useState<string | null>(null);
   const [newPriority, setNewPriority] = useState<TodoPriority>(DEFAULT_TODO_PRIORITY);
   const [itemDrafts, setItemDrafts] = useState<Record<string, string>>({});
   const [mobileColumn, setMobileColumn] = useState<TodoStatus>('todo');
+  const [datePickerTarget, setDatePickerTarget] = useState<DatePickerTarget | null>(null);
 
   const columns = useMemo(() => {
     const map: Record<TodoStatus, Note[]> = { todo: [], in_progress: [], done: [] };
@@ -132,7 +146,7 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
     setCreatingIn(status);
     setNewTitle('');
     setNewStartDate(format(new Date(), 'yyyy-MM-dd'));
-    setNewDueDate('');
+    setNewDueDate(null);
     setNewPriority(DEFAULT_TODO_PRIORITY);
   };
 
@@ -142,11 +156,11 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
       status,
       title,
       dateIso: newStartDate || format(new Date(), 'yyyy-MM-dd'),
-      todoDueDate: newDueDate.trim() || null,
+      todoDueDate: newDueDate || null,
       todoPriority: newPriority,
     });
     setNewTitle('');
-    setNewDueDate('');
+    setNewDueDate(null);
     setNewPriority(DEFAULT_TODO_PRIORITY);
     setCreatingIn(null);
   };
@@ -163,6 +177,38 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
     if (!text) return;
     onPatchNote(note.id, { contentHtml: appendChecklistItem(note.contentHtml, text) });
     setItemDrafts((d) => ({ ...d, [note.id]: '' }));
+  };
+
+  const activePickerNote =
+    datePickerTarget?.scope === 'note'
+      ? notes.find((n) => n.id === datePickerTarget.noteId) || null
+      : null;
+
+  const activePickerValue: string | null = !datePickerTarget
+    ? null
+    : datePickerTarget.scope === 'create'
+      ? datePickerTarget.field === 'start'
+        ? newStartDate
+        : newDueDate
+      : datePickerTarget.field === 'start'
+        ? activePickerNote?.dateIso || todayIso
+        : activePickerNote?.todoDueDate || null;
+
+  const handleDatePicked = (pickedIso: string | null) => {
+    if (!datePickerTarget) return;
+    if (datePickerTarget.scope === 'create') {
+      if (datePickerTarget.field === 'start') {
+        if (pickedIso) setNewStartDate(pickedIso);
+      } else {
+        setNewDueDate(pickedIso);
+      }
+      return;
+    }
+    if (datePickerTarget.field === 'start') {
+      if (pickedIso) onPatchNote(datePickerTarget.noteId, { dateIso: pickedIso });
+    } else {
+      onPatchNote(datePickerTarget.noteId, { todoDueDate: pickedIso });
+    }
   };
 
   return (
@@ -260,31 +306,34 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                     />
 
                     <div className="todo-new-dates-grid">
-                      <label className="todo-field">
+                      <div className="todo-field">
                         <span className="todo-field-label">
                           <CalendarDays size={12} />
                           Data di inizio
                         </span>
-                        <input
-                          type="date"
-                          className="todo-input todo-date-input"
-                          value={newStartDate}
-                          onChange={(e) => setNewStartDate(e.target.value)}
-                        />
-                      </label>
-                      <label className="todo-field">
+                        <button
+                          type="button"
+                          className="todo-date-picker-btn"
+                          onClick={() => setDatePickerTarget({ scope: 'create', field: 'start' })}
+                        >
+                          <CalendarDays size={13} />
+                          <span>{formatPickerButtonDate(newStartDate)}</span>
+                        </button>
+                      </div>
+                      <div className="todo-field">
                         <span className="todo-field-label">
                           <CalendarClock size={12} />
                           Scadenza
                         </span>
-                        <input
-                          type="date"
-                          className={`todo-input todo-date-input ${!newDueDate ? 'is-empty' : ''}`}
-                          value={newDueDate}
-                          min={newStartDate || undefined}
-                          onChange={(e) => setNewDueDate(e.target.value)}
-                        />
-                      </label>
+                        <button
+                          type="button"
+                          className={`todo-date-picker-btn ${!newDueDate ? 'is-empty' : ''}`}
+                          onClick={() => setDatePickerTarget({ scope: 'create', field: 'due' })}
+                        >
+                          <CalendarClock size={13} />
+                          <span>{formatPickerButtonDate(newDueDate)}</span>
+                        </button>
+                      </div>
                     </div>
 
                     <div className="todo-field">
@@ -349,10 +398,17 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                       }}
                     >
                       <div className="todo-card-top">
-                        <span className="todo-card-date" title="Data di inizio">
+                        <button
+                          type="button"
+                          className="todo-card-date todo-card-date-btn"
+                          title="Clicca per modificare la data di inizio"
+                          onClick={() =>
+                            setDatePickerTarget({ scope: 'note', noteId: note.id, field: 'start' })
+                          }
+                        >
                           <CalendarDays size={12} />
-                          {formatDateLabel(note.dateIso)}
-                        </span>
+                          <span>{formatDateLabel(note.dateIso)}</span>
+                        </button>
                         <div className="todo-card-actions">
                           <button
                             type="button"
@@ -388,15 +444,23 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                           {PRIORITY_ICON[priority]}
                           <span>{TODO_PRIORITY_META[priority].label}</span>
                         </button>
-                        {dueIso && (
-                          <span
-                            className={`todo-due-badge ${isOverdue ? 'overdue' : isDueToday ? 'due-today' : ''}`}
-                            title={`Scadenza: ${formatDateLabel(dueIso)}`}
-                          >
-                            <CalendarClock size={12} />
-                            <span>Scad. {formatShortDate(dueIso)}</span>
-                          </span>
-                        )}
+                        <button
+                          type="button"
+                          className={`todo-due-badge ${dueIso ? '' : 'is-add'} ${
+                            isOverdue ? 'overdue' : isDueToday ? 'due-today' : ''
+                          }`}
+                          title={
+                            dueIso
+                              ? `Scadenza: ${formatDateLabel(dueIso)} (clicca per modificare)`
+                              : 'Imposta una scadenza'
+                          }
+                          onClick={() =>
+                            setDatePickerTarget({ scope: 'note', noteId: note.id, field: 'due' })
+                          }
+                        >
+                          <CalendarClock size={12} />
+                          <span>{dueIso ? `Scad. ${formatShortDate(dueIso)}` : '+ Scadenza'}</span>
+                        </button>
                       </div>
 
                       {items.length > 0 && (
@@ -495,6 +559,16 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
           );
         })}
       </div>
+
+      <M3DatePickerDialog
+        open={Boolean(datePickerTarget)}
+        title={datePickerTarget?.field === 'due' ? 'Scadenza' : 'Data di inizio'}
+        kind={datePickerTarget?.field === 'due' ? 'due' : 'start'}
+        value={activePickerValue}
+        allowClear={datePickerTarget?.field === 'due'}
+        onSelect={handleDatePicked}
+        onClose={() => setDatePickerTarget(null)}
+      />
     </main>
   );
 };

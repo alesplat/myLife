@@ -10411,3 +10411,224 @@ html.pwa-standalone #root {
   border-color: color-mix(in srgb, #dc2626 42%, transparent);
   color: #dc2626;
 }
+
+/* To-Do M3 Expressive Date Picker buttons & dialog */
+.todo-date-picker-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  padding: 0 11px;
+  border-radius: 14px;
+  border: 1px solid var(--outline-subtle);
+  background: var(--surface-container-low);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-transform: capitalize;
+  transition: border-color 0.15s, background 0.15s, border-radius 0.2s;
+}
+.todo-date-picker-btn:hover {
+  border-color: var(--accent);
+  background: var(--surface-sheet);
+}
+.todo-date-picker-btn.is-empty {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+.todo-card-date-btn {
+  padding: 3px 8px 3px 6px;
+  margin-left: -6px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.todo-card-date-btn:hover {
+  background: var(--accent-subtle);
+  color: var(--accent);
+}
+.todo-due-badge {
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.todo-due-badge:hover {
+  border-color: var(--accent);
+}
+.todo-due-badge.is-add {
+  background: transparent;
+  border-style: dashed;
+  color: var(--text-muted);
+}
+.todo-due-badge.is-add:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+}
+
+@media (max-width: 900px) {
+  .todo-new-dates-grid .todo-date-picker-btn {
+    flex: 0 1 175px;
+    width: auto;
+    max-width: 60%;
+    justify-content: center;
+  }
+}
+
+.m3-datepicker-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-modal, 1000) + 20);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(15, 22, 18, 0.42);
+  backdrop-filter: blur(4px);
+  animation: m3DateFadeIn 0.16s ease-out;
+}
+@keyframes m3DateFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.m3-datepicker-dialog {
+  width: min(344px, 100%);
+  border-radius: 28px;
+  background: var(--surface-sheet);
+  border: 1px solid var(--outline-subtle);
+  box-shadow: var(--shadow-modal, var(--shadow-lg));
+  overflow: hidden;
+  animation: m3DatePopIn 0.2s cubic-bezier(0.2, 0, 0, 1);
+}
+@keyframes m3DatePopIn {
+  from { opacity: 0; transform: scale(0.95) translateY(8px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+.m3-datepicker-header {
+  padding: 16px 18px 14px;
+  background: var(--accent-container);
+  color: var(--accent-on-container);
+}
+.m3-datepicker-header-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.m3-datepicker-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  opacity: 0.88;
+}
+.m3-datepicker-close {
+  color: inherit !important;
+}
+.m3-datepicker-headline {
+  margin-top: 8px;
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.2;
+  text-transform: capitalize;
+}
+.m3-datepicker-headline.empty {
+  opacity: 0.72;
+}
+.m3-datepicker-body {
+  padding: 12px 14px 8px;
+}
+.m3-datepicker-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  margin: 8px 0 4px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+.m3-datepicker-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 3px;
+}
+.m3-datepicker-day {
+  aspect-ratio: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s, border-color 0.14s, border-radius 0.2s;
+}
+.m3-datepicker-day:hover {
+  background: var(--surface-hover);
+}
+.m3-datepicker-day.outside {
+  color: var(--text-muted);
+  opacity: 0.45;
+}
+.m3-datepicker-day.today {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 700;
+}
+.m3-datepicker-day.selected {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-primary, #fff);
+  opacity: 1;
+  border-radius: 14px;
+  font-weight: 700;
+}
+.m3-datepicker-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px 12px;
+  border-top: 1px solid var(--outline-subtle);
+}
+.m3-datepicker-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.m3-datepicker-text-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 12px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.m3-datepicker-text-btn:hover {
+  background: var(--accent-subtle);
+}
+.m3-datepicker-text-btn.danger {
+  color: var(--danger);
+}
+.m3-datepicker-text-btn.danger:hover {
+  background: var(--danger-bg);
+}
