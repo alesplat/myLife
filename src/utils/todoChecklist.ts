@@ -218,3 +218,23 @@ export function appendChecklistItem(html: string, text: string): string {
   }
   return body.innerHTML;
 }
+
+/** Removes the n-th taskItem from the HTML, pruning an empty parent taskList. Returns null if not found. */
+export function removeChecklistItem(html: string, index: number): string | null {
+  const body = parseBody(html);
+  if (!body) return null;
+  const items = body.querySelectorAll('li[data-type="taskItem"]');
+  const li = items[index];
+  if (!li) return null;
+  const parentList = li.parentElement;
+  li.remove();
+  if (
+    parentList &&
+    parentList.tagName === 'UL' &&
+    parentList.getAttribute('data-type') === 'taskList' &&
+    parentList.querySelectorAll('li').length === 0
+  ) {
+    parentList.remove();
+  }
+  return body.innerHTML.trim() ? body.innerHTML : '<p></p>';
+}

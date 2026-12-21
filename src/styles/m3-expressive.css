@@ -10138,6 +10138,29 @@ html.pwa-standalone #root {
 .todo-items li { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 1.4; color: var(--text-primary); }
 .todo-items li.checked .todo-item-text { color: var(--text-muted); text-decoration: line-through; }
 .todo-item-text { flex: 1; min-width: 0; word-break: break-word; padding-top: 1px; }
+.todo-item-remove {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 0.15s, background 0.15s, color 0.15s;
+}
+.todo-items li:hover .todo-item-remove,
+.todo-items li:focus-within .todo-item-remove { opacity: 0.75; }
+.todo-item-remove:hover {
+  opacity: 1 !important;
+  background: var(--danger-bg);
+  color: var(--danger);
+}
 .todo-check {
   flex-shrink: 0;
   display: inline-flex;
@@ -10165,6 +10188,32 @@ html.pwa-standalone #root {
   gap: 6px;
   margin-top: 8px;
   color: var(--text-muted);
+}
+.todo-add-item-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: 12px;
+  background: var(--accent-container);
+  color: var(--accent-on-container);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-radius 0.2s, opacity 0.15s;
+}
+.todo-add-item-btn:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--on-primary, #fff);
+  border-radius: 999px;
+}
+.todo-add-item-btn:disabled {
+  background: var(--surface-container-low);
+  color: var(--text-muted);
+  opacity: 0.55;
+  cursor: default;
 }
 .todo-input {
   flex: 1;
@@ -10210,4 +10259,5 @@ html.pwa-standalone #root {
   .todo-column { display: none; border-radius: 24px; }
   .todo-column.mobile-active { display: flex; }
   .todo-card-actions { opacity: 1; }
+  .todo-item-remove { opacity: 0.7; }
 }

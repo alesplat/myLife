@@ -12,6 +12,7 @@ import {
   Loader,
   Plus,
   Trash2,
+  X,
 } from 'lucide-react';
 import type { Note, TodoStatus } from '../types';
 import {
@@ -20,6 +21,7 @@ import {
   appendChecklistItem,
   extractChecklistItems,
   getEffectiveTodoStatus,
+  removeChecklistItem,
   setChecklistItemChecked,
 } from '../utils/todoChecklist';
 
@@ -291,6 +293,18 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                               {item.checked && <Check size={12} strokeWidth={3} />}
                             </button>
                             <span className="todo-item-text">{item.text || '—'}</span>
+                            <button
+                              type="button"
+                              className="todo-item-remove"
+                              title="Elimina voce"
+                              aria-label={`Elimina ${item.text || 'voce'}`}
+                              onClick={() => {
+                                const next = removeChecklistItem(note.contentHtml, item.index);
+                                if (next !== null) onPatchNote(note.id, { contentHtml: next });
+                              }}
+                            >
+                              <X size={13} />
+                            </button>
                           </li>
                         ))}
                       </ul>
@@ -302,7 +316,6 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                           submitItem(note);
                         }}
                       >
-                        <Plus size={13} />
                         <input
                           type="text"
                           className="todo-input"
@@ -312,6 +325,15 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                             setItemDrafts((d) => ({ ...d, [note.id]: e.target.value }))
                           }
                         />
+                        <button
+                          type="submit"
+                          className="todo-add-item-btn"
+                          disabled={!(itemDrafts[note.id] || '').trim()}
+                          title="Aggiungi voce"
+                          aria-label="Aggiungi voce"
+                        >
+                          <Plus size={15} />
+                        </button>
                       </form>
 
                       <div className="todo-move-chips" aria-label="Sposta in">

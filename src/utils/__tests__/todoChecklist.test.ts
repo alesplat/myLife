@@ -4,6 +4,7 @@ import {
   countChecklistItems,
   extractChecklistItems,
   getEffectiveTodoStatus,
+  removeChecklistItem,
   resolveAutoTodoStatusOnEdit,
   setChecklistItemChecked,
 } from '../todoChecklist';
@@ -68,5 +69,18 @@ describe('todoChecklist', () => {
     expect(items).toHaveLength(3);
     expect(items[2]).toMatchObject({ text: 'c <x>', checked: false });
     expect(appended).toContain('&lt;x&gt;');
+  });
+
+  it('removes a single checklist item and prunes empty taskList', () => {
+    const html = list(['prima', false], ['seconda', true]);
+    const afterFirst = removeChecklistItem(html, 0)!;
+    expect(extractChecklistItems(afterFirst)).toEqual([
+      { index: 0, text: 'seconda', checked: true },
+    ]);
+    expect(removeChecklistItem(afterFirst, 5)).toBeNull();
+
+    const afterLast = removeChecklistItem(afterFirst, 0)!;
+    expect(extractChecklistItems(afterLast)).toEqual([]);
+    expect(afterLast).not.toContain('data-type="taskList"');
   });
 });
