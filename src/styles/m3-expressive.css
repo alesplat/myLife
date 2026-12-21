@@ -4208,7 +4208,7 @@ body.is-resizing-pane iframe {
   }
 
   .workspace {
-    padding: 0 6px calc(6px + env(safe-area-inset-bottom)) 6px;
+    padding: 0 6px 0 6px;
     gap: 0;
   }
 
@@ -4217,7 +4217,8 @@ body.is-resizing-pane iframe {
     display: flex;
     width: 100%;
     flex: 1 1 100%;
-    border-radius: 18px;
+    border-radius: 18px 18px 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
   }
 
   .workspace.mobile-list-open .editor-sheet {
@@ -4232,7 +4233,8 @@ body.is-resizing-pane iframe {
     display: flex;
     width: 100%;
     flex: 1 1 100%;
-    border-radius: 18px;
+    border-radius: 18px 18px 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
   }
 
   .mobile-back-btn {
@@ -4241,7 +4243,7 @@ body.is-resizing-pane iframe {
 
   /* Giornata mobile layout */
   .giornata-sheet {
-    border-radius: 18px;
+    border-radius: 18px 18px 0 0;
   }
 
   .giornata-sticky-header {
@@ -4289,7 +4291,7 @@ body.is-resizing-pane iframe {
   }
 
   .giornata-feed-scroll {
-    padding: 10px 10px 36px;
+    padding: 10px 10px calc(36px + env(safe-area-inset-bottom));
   }
 
   .giornata-day-block {
