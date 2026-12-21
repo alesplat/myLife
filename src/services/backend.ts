@@ -364,6 +364,9 @@ function normalizeEnvironmentPreferences(raw: Partial<EnvironmentPreferences>): 
   if (raw.giornataColor && Object.prototype.hasOwnProperty.call(SECTION_PALETTES, raw.giornataColor)) {
     values.giornataColor = raw.giornataColor;
   }
+  if (raw.todoColor && Object.prototype.hasOwnProperty.call(SECTION_PALETTES, raw.todoColor)) {
+    values.todoColor = raw.todoColor;
+  }
   if (raw.uiFontScale === 'small' || raw.uiFontScale === 'default' || raw.uiFontScale === 'large') {
     values.uiFontScale = raw.uiFontScale;
   }

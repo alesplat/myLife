@@ -68,7 +68,9 @@ interface SidebarProps {
   onCloseMobile?: () => void;
   isTodoView?: boolean;
   todoCount?: number;
+  todoColor?: SectionColorKey;
   onSelectTodo?: () => void;
+  onChangeTodoColor?: (color: SectionColorKey) => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -104,7 +106,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCloseMobile,
   isTodoView = false,
   todoCount = 0,
+  todoColor = 'teal',
   onSelectTodo,
+  onChangeTodoColor,
 }) => {
   const [showEnvMenu, setShowEnvMenu] = useState(false);
   const [renamingEnvId, setRenamingEnvId] = useState<string | null>(null);
@@ -779,28 +783,82 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
               )}
             </div>
-            {section.id === 'giornata' && onSelectTodo && (
-              <div
-                className={`section-item todo-sidebar-item ${isTodoView ? 'active' : ''}`}
-                role="button"
-                tabIndex={0}
-                onClick={() => {
-                  onSelectTodo();
-                  setShowExportMenu(false);
-                }}
-                onKeyDown={(e) => {
-                  if (e.target !== e.currentTarget) return;
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
+            {section.id === 'giornata' && onSelectTodo && (() => {
+              const todoPalette = SECTION_PALETTES[todoColor] || SECTION_PALETTES.teal;
+              return (
+                <div
+                  className={`section-item todo-sidebar-item ${isTodoView ? 'active' : ''}`}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
                     onSelectTodo();
-                  }
-                }}
-              >
-                <ListTodo size={15} style={{ flexShrink: 0, color: palette.dot }} />
-                <span className="section-name">To-Do</span>
-                <span className="section-count">{todoCount}</span>
-              </div>
-            )}
+                    setShowExportMenu(false);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onSelectTodo();
+                    }
+                  }}
+                >
+                  <ListTodo size={15} style={{ flexShrink: 0, color: todoPalette.dot }} />
+                  <span className="section-name">To-Do</span>
+                  {onChangeTodoColor && (
+                    <button
+                      type="button"
+                      data-section-menu-trigger="__todo__"
+                      className={`section-color-btn ${colorMenuSectionId === '__todo__' ? 'open' : ''}`}
+                      title="Cambia colore sezione"
+                      aria-label="Cambia colore per To-Do"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setColorMenuSectionId((cur) => (cur === '__todo__' ? null : '__todo__'));
+                      }}
+                    >
+                      <Palette size={12} />
+                    </button>
+                  )}
+                  <span className="section-count">{todoCount}</span>
+
+                  {colorMenuSectionId === '__todo__' && onChangeTodoColor && (
+                    <div
+                      ref={colorMenuRef}
+                      className="section-color-popover"
+                      role="dialog"
+                      aria-label="Opzioni per To-Do"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="section-color-popover-title">Colore «To-Do»</div>
+                      <div className="section-color-grid">
+                        {SECTION_COLOR_LIST.map((pal) => {
+                          const isSelected = todoColor === pal.key;
+                          return (
+                            <button
+                              key={pal.key}
+                              type="button"
+                              className={`section-color-swatch ${isSelected ? 'selected' : ''}`}
+                              style={{ background: pal.dot }}
+                              title={pal.label}
+                              aria-label={pal.label}
+                              aria-pressed={isSelected}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onChangeTodoColor(pal.key);
+                                setColorMenuSectionId(null);
+                              }}
+                            >
+                              {isSelected && <Check size={11} strokeWidth={3} color="#ffffff" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
             </React.Fragment>
           );
         })}

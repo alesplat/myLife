@@ -137,6 +137,7 @@ export type EnvironmentPreferences = Pick<UiSettings,
   'hideGiornataDaysWithoutNotes'
 > & {
   giornataColor?: SectionColorKey;
+  todoColor?: SectionColorKey;
   includeGiornataCalendarOnlyDays?: boolean;
 };
 

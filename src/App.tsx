@@ -2213,9 +2213,12 @@ export const App: React.FC = () => {
     });
   }, [activeEnvironment.id, activeSection.id, isTrashView]);
 
+  const activeTodoColor: SectionColorKey = activeEnvironment.preferences?.todoColor || 'teal';
+  const activeThemeColor: SectionColorKey = isTodoView ? activeTodoColor : activeSection.color;
+
   // Dynamic M3 Expressive section tonal CSS variables
   const accentVars = useMemo(() => {
-    const pal = SECTION_PALETTES[activeSection.color] || SECTION_PALETTES.slate;
+    const pal = SECTION_PALETTES[activeThemeColor] || SECTION_PALETTES.slate;
     const mode = theme === 'dark' ? pal.dark : pal.light;
     return {
       '--accent': mode.primary,
@@ -2223,13 +2226,13 @@ export const App: React.FC = () => {
       '--accent-on-container': mode.onContainer,
       '--accent-subtle': mode.subtle,
     } as React.CSSProperties;
-  }, [activeSection.color, theme]);
+  }, [activeThemeColor, theme]);
 
   // Apply adaptive (active section) or static tonal surface colors + active section accent to root
   // so top bar, sidebar, cards, modals AND portaled popovers (AI bubble, menus) always match
   useEffect(() => {
     const effectiveSurfaceColor: StaticSurfaceColor =
-      surfaceTintMode === 'static' ? staticSurfaceColor : activeSection.color;
+      surfaceTintMode === 'static' ? staticSurfaceColor : activeThemeColor;
     const vars = buildSurfaceThemeVars(effectiveSurfaceColor, theme);
     const root = document.documentElement;
     for (const [k, v] of Object.entries(vars)) {
@@ -2250,7 +2253,7 @@ export const App: React.FC = () => {
       themeMeta.content = surfaceBg;
       document.head.appendChild(themeMeta);
     }
-  }, [surfaceTintMode, staticSurfaceColor, activeSection.color, theme, accentVars]);
+  }, [surfaceTintMode, staticSurfaceColor, activeThemeColor, theme, accentVars]);
 
   const isGiornataActive = isPinnedSection(activeSection);
 
@@ -4187,6 +4190,15 @@ export const App: React.FC = () => {
     [scheduleDriveSync, updateEnvironmentPreferences]
   );
 
+  const handleChangeTodoColor = useCallback(
+    (color: SectionColorKey) => {
+      const currentColor = activeEnvironmentRef.current.preferences?.todoColor ?? 'teal';
+      if (currentColor === color) return;
+      updateEnvironmentPreferences({ todoColor: color });
+    },
+    [updateEnvironmentPreferences]
+  );
+
   const handleRenameSection = useCallback(
     async (sectionId: string, nextName: string) => {
       const trimmed = nextName.trim();
@@ -4935,12 +4947,14 @@ export const App: React.FC = () => {
           isTrashView={isTrashView}
           isTodoView={isTodoView}
           todoCount={todoCount}
+          todoColor={activeTodoColor}
           onSelectTodo={() => {
             setIsTrashViewRaw(false);
             setIsTodoView(true);
             setMobileNavOpen(false);
             setMobileEditorOpen(false);
           }}
+          onChangeTodoColor={handleChangeTodoColor}
           trashCount={trashedSections.length + trashedNotes.length}
           sortMode={sectionSortMode}
           onSortSections={handleSortSections}
