@@ -1,9 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import {
+  EMPTY_TODO_FILTERS,
   appendChecklistItem,
   countChecklistItems,
   extractChecklistItems,
   getEffectiveTodoStatus,
+  matchesTodoFilters,
   removeChecklistItem,
   resolveAutoTodoStatusOnEdit,
   setChecklistItemChecked,
@@ -82,5 +84,35 @@ describe('todoChecklist', () => {
     const afterLast = removeChecklistItem(afterFirst, 0)!;
     expect(extractChecklistItems(afterLast)).toEqual([]);
     expect(afterLast).not.toContain('data-type="taskList"');
+  });
+
+  it('filters To-Do boxes by priority and start/due date range', () => {
+    const nDefault = note({ dateIso: '2026-12-20', todoDueDate: null, todoPriority: null });
+    const nUrgent = note({ dateIso: '2026-12-22', todoDueDate: '2026-12-28', todoPriority: 'urgent' });
+
+    expect(matchesTodoFilters(nDefault, EMPTY_TODO_FILTERS)).toBe(true);
+    // Unset priority defaults to 'medium'
+    expect(matchesTodoFilters(nDefault, { ...EMPTY_TODO_FILTERS, priorities: ['medium'] })).toBe(true);
+    expect(matchesTodoFilters(nDefault, { ...EMPTY_TODO_FILTERS, priorities: ['urgent'] })).toBe(false);
+    expect(matchesTodoFilters(nUrgent, { ...EMPTY_TODO_FILTERS, priorities: ['high', 'urgent'] })).toBe(true);
+
+    // Start date range
+    expect(
+      matchesTodoFilters(nUrgent, { ...EMPTY_TODO_FILTERS, dateField: 'start', dateFrom: '2026-12-21', dateTo: '2026-12-25' })
+    ).toBe(true);
+    expect(
+      matchesTodoFilters(nDefault, { ...EMPTY_TODO_FILTERS, dateField: 'start', dateFrom: '2026-12-21', dateTo: '2026-12-25' })
+    ).toBe(false);
+
+    // Due date range excludes boxes without due date
+    expect(
+      matchesTodoFilters(nDefault, { ...EMPTY_TODO_FILTERS, dateField: 'due', dateFrom: '2026-12-01' })
+    ).toBe(false);
+    expect(
+      matchesTodoFilters(nUrgent, { ...EMPTY_TODO_FILTERS, dateField: 'due', dateFrom: '2026-12-25', dateTo: '2026-12-31' })
+    ).toBe(true);
+    expect(
+      matchesTodoFilters(nUrgent, { ...EMPTY_TODO_FILTERS, dateField: 'due', dateTo: '2026-12-24' })
+    ).toBe(false);
   });
 });

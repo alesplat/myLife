@@ -10632,3 +10632,173 @@ html.pwa-standalone #root {
 .m3-datepicker-text-btn.danger:hover {
   background: var(--danger-bg);
 }
+
+/* To-Do Filters Bar & Panel (Material 3 Expressive) */
+.todo-board-header-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.todo-board-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.todo-filter-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--outline-subtle);
+  background: var(--surface-container-low);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s, border-radius 0.2s;
+}
+.todo-filter-toggle-btn:hover {
+  border-color: var(--accent);
+}
+.todo-filter-toggle-btn.active {
+  background: var(--accent-container);
+  color: var(--accent-on-container);
+  border-color: transparent;
+  border-radius: 14px;
+}
+.todo-filter-badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-primary, #fff);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+}
+.todo-filter-reset-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--outline-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.todo-filter-reset-pill:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+.todo-filters-panel {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 20px;
+  background: var(--surface-container-low);
+  border: 1px solid var(--outline-subtle);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 14px 20px;
+}
+.todo-filter-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.todo-filter-group-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+.todo-filter-prio-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.todo-filter-prio-chips .todo-priority-option {
+  padding: 6px 11px;
+}
+.todo-filter-date-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.todo-date-field-segment {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--surface-container-high);
+  gap: 2px;
+}
+.todo-date-field-segment button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.todo-date-field-segment button.active {
+  background: var(--surface-sheet);
+  color: var(--accent);
+  box-shadow: var(--shadow-sm);
+}
+.todo-filter-date-range {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.todo-filter-date-range .todo-date-picker-btn {
+  width: auto;
+  min-width: 148px;
+}
+.todo-range-prefix {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: none;
+}
+.todo-filters-summary {
+  width: 100%;
+  font-size: 12px;
+  color: var(--text-secondary);
+  padding-top: 2px;
+}
+
+@media (max-width: 900px) {
+  .todo-filters-panel {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+  .todo-filter-date-range {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .todo-filter-date-range .todo-date-picker-btn {
+    width: 100%;
+    min-width: 0;
+  }
+}

@@ -252,3 +252,49 @@ export function removeChecklistItem(html: string, index: number): string | null 
   }
   return body.innerHTML.trim() ? body.innerHTML : '<p></p>';
 }
+
+export type TodoDateFilterField = 'start' | 'due';
+
+export interface TodoFilters {
+  priorities: TodoPriority[];
+  dateField: TodoDateFilterField;
+  dateFrom: string | null;
+  dateTo: string | null;
+}
+
+export const EMPTY_TODO_FILTERS: TodoFilters = {
+  priorities: [],
+  dateField: 'start',
+  dateFrom: null,
+  dateTo: null,
+};
+
+export function hasActiveTodoFilters(filters: TodoFilters): boolean {
+  return (
+    filters.priorities.length > 0 ||
+    Boolean(filters.dateFrom) ||
+    Boolean(filters.dateTo)
+  );
+}
+
+/**
+ * Checks whether a To-Do note matches active priority and start/due date-range filters.
+ */
+export function matchesTodoFilters(
+  note: Pick<Note, 'dateIso' | 'todoDueDate' | 'todoPriority'>,
+  filters: TodoFilters
+): boolean {
+  if (filters.priorities.length > 0) {
+    const prio: TodoPriority = note.todoPriority || DEFAULT_TODO_PRIORITY;
+    if (!filters.priorities.includes(prio)) return false;
+  }
+
+  if (filters.dateFrom || filters.dateTo) {
+    const target = filters.dateField === 'due' ? (note.todoDueDate || null) : (note.dateIso || null);
+    if (!target) return false;
+    if (filters.dateFrom && target < filters.dateFrom) return false;
+    if (filters.dateTo && target > filters.dateTo) return false;
+  }
+
+  return true;
+}
