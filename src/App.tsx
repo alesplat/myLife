@@ -334,14 +334,184 @@ export const App: React.FC = () => {
     token: number;
   } | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [mobileTopBarHidden, setMobileTopBarHidden] = useState(false);
+  const resetMobileTopBarRef = useRef<(() => void) | null>(null);
 
-  // On mobile, hide TopBar when scrolling down and reveal it again when scrolling up (passive + rAF for 120Hz smoothness)
+  // On mobile, progressively hide TopBar when scrolling down and gradually ("piano piano") reveal it when scrolling up
   useEffect(() => {
-    const lastScrollByEl = new WeakMap<HTMLElement, number>();
-    const accumDeltaByEl = new WeakMap<HTMLElement, number>();
+    const MOBILE_TOPBAR_HEIGHT = 62;
+    const root = document.documentElement;
+    const lastMetricsByEl = new WeakMap<HTMLElement, { top: number; clientH: number }>();
+
+    let hidePx = 0;
+    let snapTimer: number | null = null;
     let rafId = 0;
     let pendingTarget: HTMLElement | null = null;
+    let activeMomentumScroller: HTMLElement | null = null;
+    let lastDirection: 1 | -1 = 1;
+    let lastWheelAt = 0;
+
+    let activeTouch: {
+      scroller: HTMLElement;
+      startX: number;
+      startY: number;
+      lastY: number;
+      lockedAxis: 'v' | 'h' | null;
+      velocityY: number;
+      lastTime: number;
+    } | null = null;
+
+    const clearSnapTimer = () => {
+      if (snapTimer !== null) {
+        window.clearTimeout(snapTimer);
+        snapTimer = null;
+      }
+    };
+
+    const applyHidePx = (next: number, animate: boolean) => {
+      const clamped = Math.max(0, Math.min(MOBILE_TOPBAR_HEIGHT, next));
+      hidePx = clamped;
+      const progress = clamped / MOBILE_TOPBAR_HEIGHT;
+      root.classList.toggle('mobile-topbar-snapping', animate);
+      root.classList.toggle('mobile-topbar-hidden-full', clamped >= MOBILE_TOPBAR_HEIGHT - 0.5);
+      root.style.setProperty('--mobile-topbar-hide', `${clamped.toFixed(2)}px`);
+      root.style.setProperty('--mobile-topbar-progress', progress.toFixed(4));
+    };
+
+    const resetTopBar = () => {
+      clearSnapTimer();
+      activeTouch = null;
+      activeMomentumScroller = null;
+      applyHidePx(0, false);
+    };
+    resetMobileTopBarRef.current = resetTopBar;
+
+    const findMobileScrollContainer = (el: EventTarget | null): HTMLElement | null => {
+      if (!(el instanceof Element)) return null;
+      if (
+        el.closest(
+          '.modal-overlay, .m3-dropdown-menu, .sidebar, .giornata-sticky-header, .editor-toolbar-wrap'
+        )
+      ) {
+        return null;
+      }
+      return el.closest(
+        '.giornata-feed-scroll, .editor-body-scroll, .day-items-scroll'
+      ) as HTMLElement | null;
+    };
+
+    const canScrollerCollapseTopBar = (scroller: HTMLElement): boolean =>
+      scroller.classList.contains('giornata-feed-scroll') ||
+      scroller.classList.contains('editor-body-scroll') ||
+      scroller.scrollHeight > scroller.clientHeight + 8;
+
+    const scheduleSnapSettle = (scroller: HTMLElement) => {
+      clearSnapTimer();
+      snapTimer = window.setTimeout(() => {
+        snapTimer = null;
+        if (activeTouch) return;
+        if (hidePx <= 0.5 || hidePx >= MOBILE_TOPBAR_HEIGHT - 0.5) return;
+        const hasRealScrollRange = scroller.scrollHeight > scroller.clientHeight + 20;
+        if (hasRealScrollRange && lastDirection < 0 && scroller.scrollTop <= 10) {
+          applyHidePx(0, true);
+        } else {
+          applyHidePx(hidePx >= MOBILE_TOPBAR_HEIGHT * 0.45 ? MOBILE_TOPBAR_HEIGHT : 0, true);
+        }
+      }, 130);
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (window.innerWidth > 768) {
+        if (hidePx > 0) resetTopBar();
+        return;
+      }
+      if (e.touches.length !== 1) return;
+      const scroller = findMobileScrollContainer(e.target);
+      if (!scroller) {
+        activeMomentumScroller = null;
+        return;
+      }
+      if (!canScrollerCollapseTopBar(scroller)) return;
+      clearSnapTimer();
+      lastMetricsByEl.set(scroller, {
+        top: scroller.scrollTop,
+        clientH: scroller.clientHeight,
+      });
+      activeTouch = {
+        scroller,
+        startX: e.touches[0].clientX,
+        startY: e.touches[0].clientY,
+        lastY: e.touches[0].clientY,
+        lockedAxis: null,
+        velocityY: 0,
+        lastTime: performance.now(),
+      };
+      activeMomentumScroller = scroller;
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (!activeTouch || e.touches.length !== 1) return;
+      if (window.innerWidth > 768) {
+        resetTopBar();
+        return;
+      }
+      const x = e.touches[0].clientX;
+      const y = e.touches[0].clientY;
+      if (!activeTouch.lockedAxis) {
+        const dx = Math.abs(x - activeTouch.startX);
+        const dy = Math.abs(y - activeTouch.startY);
+        if (dx < 6 && dy < 6) return;
+        activeTouch.lockedAxis = dx > dy * 1.15 ? 'h' : 'v';
+        activeTouch.lastY = y;
+        activeTouch.lastTime = performance.now();
+        return;
+      }
+      if (activeTouch.lockedAxis !== 'v') return;
+
+      const now = performance.now();
+      const dt = Math.max(1, now - activeTouch.lastTime);
+      // fingerDy > 0 when finger moves up (scrolling down); < 0 when finger moves down (scrolling up)
+      const fingerDy = activeTouch.lastY - y;
+      activeTouch.lastY = y;
+      activeTouch.lastTime = now;
+      activeTouch.velocityY = activeTouch.velocityY * 0.5 + (fingerDy / dt) * 0.5;
+
+      if (Math.abs(fingerDy) < 0.2) return;
+      lastDirection = fingerDy > 0 ? 1 : -1;
+      const step = fingerDy < 0 ? fingerDy * 0.85 : fingerDy;
+      applyHidePx(hidePx + step, false);
+    };
+
+    const onTouchEnd = () => {
+      if (!activeTouch) return;
+      const { scroller, velocityY, lockedAxis } = activeTouch;
+      activeTouch = null;
+      if (lockedAxis !== 'v') return;
+
+      if (velocityY > 0.45) {
+        lastDirection = 1;
+        applyHidePx(MOBILE_TOPBAR_HEIGHT, true);
+        return;
+      }
+      if (velocityY < -0.5 && scroller.scrollTop <= 12) {
+        lastDirection = -1;
+        applyHidePx(0, true);
+        return;
+      }
+      scheduleSnapSettle(scroller);
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (window.innerWidth > 768) return;
+      const scroller = findMobileScrollContainer(e.target);
+      if (!scroller || !canScrollerCollapseTopBar(scroller)) return;
+      activeMomentumScroller = scroller;
+      if (Math.abs(e.deltaY) < 0.5) return;
+      lastWheelAt = performance.now();
+      lastDirection = e.deltaY > 0 ? 1 : -1;
+      const step = e.deltaY < 0 ? e.deltaY * 0.8 : e.deltaY;
+      applyHidePx(hidePx + step, false);
+      scheduleSnapSettle(scroller);
+    };
 
     const processScroll = () => {
       rafId = 0;
@@ -349,49 +519,49 @@ export const App: React.FC = () => {
       pendingTarget = null;
       if (!target) return;
       if (window.innerWidth > 768) {
-        setMobileTopBarHidden(false);
+        if (hidePx > 0) resetTopBar();
         return;
       }
       const top = target.scrollTop;
-      const maxScroll = target.scrollHeight - target.clientHeight;
-      const prev = lastScrollByEl.get(target);
-      lastScrollByEl.set(target, top);
-      if (prev === undefined) return;
+      const clientH = target.clientHeight;
+      const scrollH = target.scrollHeight;
+      const prev = lastMetricsByEl.get(target);
+      lastMetricsByEl.set(target, { top, clientH });
 
-      // Ignore iOS rubber-band overscroll at the bottom edge
-      if (maxScroll > 0 && top >= maxScroll - 2 && prev >= maxScroll - 2) {
+      // While finger is touching or wheel just fired, direct input already updated hidePx 1:1
+      if (!prev || activeTouch || performance.now() - lastWheelAt < 120) return;
+      if (target !== activeMomentumScroller) return;
+
+      if (top <= 4 && lastDirection < 0) {
+        applyHidePx(0, true);
         return;
       }
 
-      const delta = top - prev;
-      if (Math.abs(delta) < 1) return;
-
-      const prevAccum = accumDeltaByEl.get(target) ?? 0;
-      // Reset accumulator whenever scroll direction reverses
-      const nextAccum =
-        prevAccum !== 0 && Math.sign(prevAccum) !== Math.sign(delta)
-          ? delta
-          : prevAccum + delta;
-      accumDeltaByEl.set(target, nextAccum);
-
-      if (top <= 16) {
-        accumDeltaByEl.set(target, 0);
-        setMobileTopBarHidden(false);
-      } else if (nextAccum > 20 && top > 56) {
-        accumDeltaByEl.set(target, 0);
-        setMobileTopBarHidden(true);
-      } else if (nextAccum < -14) {
-        accumDeltaByEl.set(target, 0);
-        setMobileTopBarHidden(false);
+      // Clamp both top & bottom iOS elastic overscroll and compensate flex clientHeight expansion
+      const maxScroll = Math.max(0, scrollH - clientH);
+      const prevMaxScroll = Math.max(0, scrollH - prev.clientH);
+      const dClientH = clientH - prev.clientH;
+      const clampedTop = Math.max(0, Math.min(top, maxScroll));
+      const clampedPrevTop = Math.max(0, Math.min(prev.top, prevMaxScroll));
+      let effectiveDelta = clampedTop - clampedPrevTop;
+      if (effectiveDelta < 0 && dClientH > 0) {
+        effectiveDelta = Math.min(0, effectiveDelta + dClientH);
       }
+      if (Math.abs(effectiveDelta) < 0.5) return;
+
+      lastDirection = effectiveDelta > 0 ? 1 : -1;
+      const step = effectiveDelta < 0 ? effectiveDelta * 0.75 : effectiveDelta;
+      applyHidePx(hidePx + step, false);
+      scheduleSnapSettle(target);
     };
 
     const onScroll = (e: Event) => {
       const target = e.target;
       if (!(target instanceof HTMLElement)) return;
       if (
+        !target.classList.contains('giornata-feed-scroll') &&
         !target.classList.contains('editor-body-scroll') &&
-        !target.classList.contains('giornata-feed-scroll')
+        !target.classList.contains('day-items-scroll')
       ) {
         return;
       }
@@ -401,10 +571,33 @@ export const App: React.FC = () => {
       }
     };
 
+    const onResize = () => {
+      if (window.innerWidth > 768 && hidePx > 0) {
+        resetTopBar();
+      }
+    };
+
+    window.addEventListener('touchstart', onTouchStart, { passive: true });
+    window.addEventListener('touchmove', onTouchMove, { passive: true });
+    window.addEventListener('touchend', onTouchEnd, { passive: true });
+    window.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    window.addEventListener('wheel', onWheel, { passive: true });
     window.addEventListener('scroll', onScroll, { capture: true, passive: true });
+    window.addEventListener('resize', onResize);
     return () => {
-      window.removeEventListener('scroll', onScroll, { capture: true });
+      clearSnapTimer();
       if (rafId) window.cancelAnimationFrame(rafId);
+      resetMobileTopBarRef.current = null;
+      root.style.removeProperty('--mobile-topbar-hide');
+      root.style.removeProperty('--mobile-topbar-progress');
+      root.classList.remove('mobile-topbar-snapping', 'mobile-topbar-hidden-full');
+      window.removeEventListener('touchstart', onTouchStart);
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('touchend', onTouchEnd);
+      window.removeEventListener('touchcancel', onTouchEnd);
+      window.removeEventListener('wheel', onWheel);
+      window.removeEventListener('scroll', onScroll, { capture: true });
+      window.removeEventListener('resize', onResize);
     };
   }, []);
 
@@ -582,6 +775,11 @@ export const App: React.FC = () => {
     };
 
     const syncVisualViewport = () => {
+      const isInstalledPwa =
+        window.matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches ||
+        Boolean((window.navigator as Navigator & { standalone?: boolean }).standalone);
+      root.classList.toggle('pwa-standalone', isInstalledPwa);
+
       if (window.innerWidth > 768 || !vv) {
         root.style.removeProperty('--vvh');
         root.style.removeProperty('--vvt');
@@ -596,14 +794,19 @@ export const App: React.FC = () => {
         window.scrollTo(0, 0);
       }
       const nextHeight = Math.round(vv.height);
-      root.style.setProperty('--vvh', `${nextHeight}px`);
-      root.style.setProperty('--vvt', `${Math.round(vv.offsetTop)}px`);
       const kbdOpen = window.innerHeight - vv.height > 110;
       const heightShrank = nextHeight < prevVvHeight - 20;
       root.classList.toggle('mobile-kbd-open', kbdOpen);
-      if (kbdOpen && (!prevKbdOpen || heightShrank)) {
-        scheduleAutoFrame([30, 170, 340], true);
-      } else if (!kbdOpen) {
+      if (kbdOpen) {
+        root.style.setProperty('--vvh', `${nextHeight}px`);
+        root.style.setProperty('--vvt', `${Math.round(vv.offsetTop)}px`);
+        if (!prevKbdOpen || heightShrank) {
+          scheduleAutoFrame([30, 170, 340], true);
+        }
+      } else {
+        // When keyboard is closed, clear --vvh/--vvt so installed iOS PWAs use true 100vh full-screen height
+        root.style.removeProperty('--vvh');
+        root.style.removeProperty('--vvt');
         clearFrameTimers();
       }
       prevKbdOpen = kbdOpen;
@@ -679,7 +882,7 @@ export const App: React.FC = () => {
   const [mobileEditorOpen, setMobileEditorOpen] = useState(false);
 
   useEffect(() => {
-    setMobileTopBarHidden(false);
+    resetMobileTopBarRef.current?.();
   }, [activeSectionId, activeNoteId, mobileNavOpen, mobileEditorOpen, isTrashView]);
 
   useEffect(() => {
@@ -4513,9 +4716,7 @@ export const App: React.FC = () => {
 
   return (
     <div
-      className={`app-shell ${
-        mobileTopBarHidden && (isGiornataActive || mobileEditorOpen) ? 'mobile-topbar-hidden' : ''
-      }`}
+      className="app-shell"
       style={accentVars}
     >
       <TopBar

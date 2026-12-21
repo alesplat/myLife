@@ -225,19 +225,6 @@ button {
   transition: background 0.2s ease, color 0.2s ease;
 }
 
-/* WebKit bug 254868: iOS standalone PWA with black-translucent + viewport-fit=cover
-   resolves height: 100% and 100dvh shorter by safe-area-inset-top (~59px chin gap).
-   Setting height: 100vh on the root chain fills the true physical screen edge-to-edge. */
-@media (display-mode: standalone) {
-  html,
-  body,
-  #root,
-  .app-shell {
-    height: 100vh;
-    min-height: 100vh;
-  }
-}
-
 /* ==================== TOP BAR ==================== */
 .top-bar {
   height: 46px;
@@ -7792,28 +7779,6 @@ body.is-resizing-pane iframe {
 
 /* ==================== MOBILE BREATHING ROOM & AUTO-HIDE TOPBAR ==================== */
 @media (max-width: 768px) {
-  .top-bar {
-    overflow: hidden;
-    transition:
-      height 0.24s cubic-bezier(0.22, 1, 0.36, 1),
-      padding-top 0.24s cubic-bezier(0.22, 1, 0.36, 1),
-      padding-bottom 0.24s cubic-bezier(0.22, 1, 0.36, 1),
-      opacity 0.2s ease,
-      transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
-  }
-
-  .app-shell.mobile-topbar-hidden .top-bar {
-    height: 0 !important;
-    min-height: 0 !important;
-    padding-top: 0 !important;
-    padding-bottom: 0 !important;
-    opacity: 0;
-    transform: translateY(-10px);
-    overflow: hidden;
-    border: none;
-    pointer-events: none;
-  }
-
   .workspace {
     padding: 0 10px 0 10px !important;
     box-sizing: border-box;
@@ -8062,20 +8027,16 @@ body.is-resizing-pane iframe {
 
 /* ==================== MOBILE FONT TUNING & iOS KEYBOARD TOOLBAR VISIBILITY ==================== */
 @media (max-width: 768px) {
-  /* Fit .app-shell to exact iOS visualViewport via GPU transform so headers & toolbar stay pinned below Dynamic Island */
-  .app-shell {
+  /* When virtual keyboard is open on iPhone, fit .app-shell to visualViewport so headers & toolbar stay pinned below Dynamic Island */
+  html.mobile-kbd-open .app-shell {
     top: 0;
     left: 0;
     right: 0;
     bottom: auto;
     height: var(--vvh, 100dvh);
+    padding-top: env(safe-area-inset-top);
     transform: translateY(var(--vvt, 0px));
     will-change: transform;
-  }
-
-  /* When virtual keyboard is open on iPhone, keep app below Dynamic Island/status bar and keep Giornata & NoteEditor headers visible */
-  html.mobile-kbd-open .app-shell {
-    padding-top: env(safe-area-inset-top);
   }
 
   html.mobile-kbd-open .top-bar {
@@ -9875,4 +9836,77 @@ body.is-resizing-pane iframe {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* ==================== PROGRESSIVE MOBILE SEARCH BAR HIDE/REVEAL & FULL-SCREEN PWA ==================== */
+@media (max-width: 768px) {
+  html:not(.mobile-kbd-open) .top-bar {
+    height: calc(62px - var(--mobile-topbar-hide, 0px)) !important;
+    min-height: 0 !important;
+    padding-top: calc(6px * (1 - var(--mobile-topbar-progress, 0))) !important;
+    padding-bottom: calc(6px * (1 - var(--mobile-topbar-progress, 0))) !important;
+    opacity: calc(1 - var(--mobile-topbar-progress, 0));
+    transform: translateY(calc(-10px * var(--mobile-topbar-progress, 0)));
+    overflow: hidden;
+  }
+
+  html.mobile-topbar-snapping:not(.mobile-kbd-open) .top-bar {
+    transition:
+      height 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+      padding-top 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+      padding-bottom 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 0.2s ease,
+      transform 0.24s cubic-bezier(0.22, 1, 0.36, 1) !important;
+  }
+
+  html.mobile-topbar-hidden-full:not(.mobile-kbd-open) .top-bar {
+    pointer-events: none;
+    border: none;
+  }
+}
+
+/* Installed Home Screen PWA (iOS & Android): force true edge-to-edge 100vh full screen
+   when virtual keyboard is closed (fixes WebKit bug 254868 ~59px bottom band with black-translucent,
+   where iOS reports display-mode: fullscreen or standalone and navigator.standalone = true) */
+@media (display-mode: standalone), (display-mode: fullscreen) {
+  html,
+  body,
+  #root {
+    height: 100vh !important;
+    min-height: 100vh !important;
+  }
+}
+
+html.pwa-standalone,
+html.pwa-standalone body,
+html.pwa-standalone #root {
+  height: 100vh !important;
+  min-height: 100vh !important;
+}
+
+@media (max-width: 768px) and (display-mode: standalone),
+  (max-width: 768px) and (display-mode: fullscreen) {
+  html:not(.mobile-kbd-open) .app-shell {
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    height: 100vh !important;
+    min-height: 100vh !important;
+    transform: none !important;
+  }
+}
+
+@media (max-width: 768px) {
+  html.pwa-standalone:not(.mobile-kbd-open) .app-shell {
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    height: 100vh !important;
+    min-height: 100vh !important;
+    transform: none !important;
+  }
 }
