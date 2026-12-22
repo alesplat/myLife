@@ -11,6 +11,7 @@ import {
   removeChecklistItem,
   resolveAutoTodoStatusOnEdit,
   setChecklistItemChecked,
+  sortTodoNotes,
 } from '../todoChecklist';
 import type { Note } from '../../types';
 
@@ -133,5 +134,18 @@ describe('todoChecklist', () => {
     expect(matchesTodoFilters(nNone, { ...EMPTY_TODO_FILTERS, bucket: 'casa' })).toBe(false);
     expect(matchesTodoFilters(nNone, { ...EMPTY_TODO_FILTERS, bucket: NO_BUCKET_FILTER })).toBe(true);
     expect(matchesTodoFilters(nCasa, { ...EMPTY_TODO_FILTERS, bucket: NO_BUCKET_FILTER })).toBe(false);
+  });
+
+  it('sorts To-Do notes by start date, due date (no-due last), and priority asc/desc', () => {
+    const a = note({ id: 'a', dateIso: '2026-12-18', todoDueDate: '2026-12-30', todoPriority: 'low' });
+    const b = note({ id: 'b', dateIso: '2026-12-22', todoDueDate: null, todoPriority: 'urgent' });
+    const c = note({ id: 'c', dateIso: '2026-12-20', todoDueDate: '2026-12-24', todoPriority: 'high' });
+
+    expect(sortTodoNotes([a, b, c], 'start-desc').map((n) => n.id)).toEqual(['b', 'c', 'a']);
+    expect(sortTodoNotes([a, b, c], 'start-asc').map((n) => n.id)).toEqual(['a', 'c', 'b']);
+    expect(sortTodoNotes([a, b, c], 'due-asc').map((n) => n.id)).toEqual(['c', 'a', 'b']);
+    expect(sortTodoNotes([a, b, c], 'due-desc').map((n) => n.id)).toEqual(['a', 'c', 'b']);
+    expect(sortTodoNotes([a, b, c], 'priority-desc').map((n) => n.id)).toEqual(['b', 'c', 'a']);
+    expect(sortTodoNotes([a, b, c], 'priority-asc').map((n) => n.id)).toEqual(['a', 'c', 'b']);
   });
 });

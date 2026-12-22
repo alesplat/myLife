@@ -1,10 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { format, parseISO, isValid } from 'date-fns';
 import { it } from 'date-fns/locale';
 import {
   ArrowDown,
   ArrowRight,
   ArrowUp,
+  ArrowUpDown,
   CalendarClock,
   CalendarDays,
   Check,
@@ -24,6 +25,7 @@ import {
 import type { Note, TodoPriority, TodoStatus } from '../types';
 import {
   DEFAULT_TODO_PRIORITY,
+  DEFAULT_TODO_SORT_MODE,
   EMPTY_TODO_FILTERS,
   NO_BUCKET_FILTER,
   TODO_PRIORITY_META,
@@ -39,12 +41,48 @@ import {
   normalizeBucketName,
   removeChecklistItem,
   setChecklistItemChecked,
+  sortTodoNotes,
   type TodoDateFilterField,
   type TodoFilters,
+  type TodoSortMode,
 } from '../utils/todoChecklist';
 import { M3DatePickerDialog } from './M3DatePickerDialog';
 
 const TODO_DRAG_MIME = 'application/x-mylife-todo-note-id';
+const LS_TODO_COLUMN_SORT = 'mylife_todo_column_sort_v1';
+
+const SORT_OPTIONS: Array<{
+  mode: TodoSortMode;
+  label: string;
+  icon: 'start' | 'due' | 'priority';
+}> = [
+  { mode: 'start-desc', label: 'Data inizio (più recenti)', icon: 'start' },
+  { mode: 'start-asc', label: 'Data inizio (meno recenti)', icon: 'start' },
+  { mode: 'due-asc', label: 'Scadenza (più vicina)', icon: 'due' },
+  { mode: 'due-desc', label: 'Scadenza (più lontana)', icon: 'due' },
+  { mode: 'priority-desc', label: 'Urgenza (Urgente → Basso)', icon: 'priority' },
+  { mode: 'priority-asc', label: 'Urgenza (Basso → Urgente)', icon: 'priority' },
+];
+
+function loadColumnSort(): Record<TodoStatus, TodoSortMode> {
+  const defaults: Record<TodoStatus, TodoSortMode> = {
+    todo: DEFAULT_TODO_SORT_MODE,
+    in_progress: DEFAULT_TODO_SORT_MODE,
+    done: DEFAULT_TODO_SORT_MODE,
+  };
+  try {
+    const raw = localStorage.getItem(LS_TODO_COLUMN_SORT);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<Record<TodoStatus, TodoSortMode>>;
+    const valid = new Set(SORT_OPTIONS.map((o) => o.mode));
+    for (const key of TODO_STATUS_ORDER) {
+      if (parsed[key] && valid.has(parsed[key]!)) defaults[key] = parsed[key]!;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return defaults;
+}
 
 const STATUS_ICON: Record<TodoStatus, React.ReactNode> = {
   todo: <Circle size={15} />,
@@ -145,6 +183,46 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
   const [barBucketDraft, setBarBucketDraft] = useState('');
   const [bucketMenuNoteId, setBucketMenuNoteId] = useState<string | null>(null);
   const [cardBucketDraft, setCardBucketDraft] = useState('');
+  const [columnSort, setColumnSort] = useState<Record<TodoStatus, TodoSortMode>>(loadColumnSort);
+  const [openSortCol, setOpenSortCol] = useState<TodoStatus | null>(null);
+  const sortPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!openSortCol) return;
+    const handleOutside = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node;
+      if (sortPopoverRef.current && !sortPopoverRef.current.contains(target)) {
+        setOpenSortCol(null);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setOpenSortCol(null);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [openSortCol]);
+
+  const setSortForColumn = (status: TodoStatus, mode: TodoSortMode) => {
+    setColumnSort((prev) => {
+      const next = { ...prev, [status]: mode };
+      try {
+        localStorage.setItem(LS_TODO_COLUMN_SORT, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    setOpenSortCol(null);
+  };
 
   const activeBucketView = filters.bucket ?? null;
   const filtersActive = hasActiveTodoFilters(filters);
@@ -208,16 +286,14 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
       map[status].push(note);
     }
     for (const key of TODO_STATUS_ORDER) {
-      map[key].sort(
-        (a, b) => b.dateIso.localeCompare(a.dateIso) || b.updatedAt.localeCompare(a.updatedAt)
-      );
+      map[key] = sortTodoNotes(map[key], columnSort[key]);
     }
     return {
       columns: map,
       totalUnfilteredCount: totalInBucket,
       totalFilteredCount: totalShown,
     };
-  }, [envTodoNotes, filters]);
+  }, [envTodoNotes, filters, columnSort]);
 
   const togglePriorityFilter = (prio: TodoPriority) => {
     setFilters((prev) => ({
@@ -652,15 +728,71 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                 <span className="todo-column-icon">{STATUS_ICON[status]}</span>
                 <span className="todo-column-label">{meta.label}</span>
                 <span className="todo-col-count">{list.length}</span>
-                <button
-                  type="button"
-                  className="icon-btn-sm todo-column-add"
-                  title={`Nuovo box in «${meta.label}»`}
-                  aria-label={`Nuovo box in ${meta.label}`}
-                  onClick={() => openCreator(status)}
-                >
-                  <Plus size={15} />
-                </button>
+                <div className="todo-column-header-actions">
+                  <div
+                    className="todo-column-sort-wrap"
+                    ref={openSortCol === status ? sortPopoverRef : undefined}
+                  >
+                    <button
+                      type="button"
+                      className={`icon-btn-sm todo-column-sort-btn ${
+                        columnSort[status] !== DEFAULT_TODO_SORT_MODE ? 'has-custom-sort' : ''
+                      }`}
+                      title={`Ordina «${meta.label}»`}
+                      aria-label={`Ordina ${meta.label}`}
+                      aria-expanded={openSortCol === status}
+                      aria-haspopup="menu"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setOpenSortCol((cur) => (cur === status ? null : status));
+                      }}
+                    >
+                      <ArrowUpDown size={13} />
+                    </button>
+                    {openSortCol === status && (
+                      <div
+                        className="sort-popover todo-sort-popover"
+                        role="menu"
+                        aria-label={`Opzioni ordinamento ${meta.label}`}
+                      >
+                        <div className="sort-popover-header">Ordina «{meta.label}»</div>
+                        {SORT_OPTIONS.map((opt) => {
+                          const active = columnSort[status] === opt.mode;
+                          return (
+                            <button
+                              key={opt.mode}
+                              type="button"
+                              role="menuitem"
+                              className={`sort-popover-item ${active ? 'active' : ''}`}
+                              onClick={() => setSortForColumn(status, opt.mode)}
+                            >
+                              <span className="sort-popover-item-left">
+                                {opt.icon === 'start' ? (
+                                  <CalendarDays size={13} />
+                                ) : opt.icon === 'due' ? (
+                                  <CalendarClock size={13} />
+                                ) : (
+                                  <Flame size={13} />
+                                )}
+                                <span>{opt.label}</span>
+                              </span>
+                              {active && <Check size={12} />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="icon-btn-sm todo-column-add"
+                    title={`Nuovo box in «${meta.label}»`}
+                    aria-label={`Nuovo box in ${meta.label}`}
+                    onClick={() => openCreator(status)}
+                  >
+                    <Plus size={15} />
+                  </button>
+                </div>
               </header>
 
               <div className="todo-column-body">

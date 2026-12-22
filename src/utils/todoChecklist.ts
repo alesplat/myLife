@@ -338,3 +338,52 @@ export function matchesTodoFilters(
 
   return true;
 }
+
+export type TodoSortMode =
+  | 'start-desc'
+  | 'start-asc'
+  | 'due-asc'
+  | 'due-desc'
+  | 'priority-desc'
+  | 'priority-asc';
+
+export const DEFAULT_TODO_SORT_MODE: TodoSortMode = 'start-desc';
+
+const PRIORITY_WEIGHT: Record<TodoPriority, number> = {
+  low: 0,
+  medium: 1,
+  high: 2,
+  urgent: 3,
+};
+
+/**
+ * Sorts To-Do notes by start date, due date (notes without due date always last),
+ * or priority (urgent <-> low), in ascending or descending order.
+ */
+export function sortTodoNotes(list: Note[], mode: TodoSortMode): Note[] {
+  return [...list].sort((a, b) => {
+    if (mode === 'start-asc') {
+      return a.dateIso.localeCompare(b.dateIso) || a.updatedAt.localeCompare(b.updatedAt);
+    }
+    if (mode === 'due-asc' || mode === 'due-desc') {
+      const aDue = a.todoDueDate || '';
+      const bDue = b.todoDueDate || '';
+      if (aDue && !bDue) return -1;
+      if (!aDue && bDue) return 1;
+      if (aDue && bDue && aDue !== bDue) {
+        return mode === 'due-asc' ? aDue.localeCompare(bDue) : bDue.localeCompare(aDue);
+      }
+      return b.dateIso.localeCompare(a.dateIso) || b.updatedAt.localeCompare(a.updatedAt);
+    }
+    if (mode === 'priority-desc' || mode === 'priority-asc') {
+      const aW = PRIORITY_WEIGHT[a.todoPriority || DEFAULT_TODO_PRIORITY];
+      const bW = PRIORITY_WEIGHT[b.todoPriority || DEFAULT_TODO_PRIORITY];
+      if (aW !== bW) {
+        return mode === 'priority-desc' ? bW - aW : aW - bW;
+      }
+      return b.dateIso.localeCompare(a.dateIso) || b.updatedAt.localeCompare(a.updatedAt);
+    }
+    // default 'start-desc'
+    return b.dateIso.localeCompare(a.dateIso) || b.updatedAt.localeCompare(a.updatedAt);
+  });
+}

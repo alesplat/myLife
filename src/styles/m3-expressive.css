@@ -11027,3 +11027,30 @@ html.pwa-standalone #root {
   background: var(--danger-bg);
   color: var(--danger);
 }
+
+/* To-Do column header sort button & popover */
+.todo-column-header {
+  position: relative;
+}
+.todo-column-header-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.todo-column-sort-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.todo-column-sort-btn.has-custom-sort {
+  color: var(--accent);
+  background: var(--accent-subtle);
+}
+.todo-sort-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  left: auto;
+  min-width: 224px;
+  z-index: 40;
+}
