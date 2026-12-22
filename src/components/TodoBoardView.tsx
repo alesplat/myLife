@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { format, parseISO, isValid } from 'date-fns';
 import { it } from 'date-fns/locale';
 import {
@@ -74,6 +74,7 @@ interface TodoBoardViewProps {
   defaultEnvironmentId: string;
   savedBuckets?: string[];
   onCreateBucket?: (name: string) => string | null;
+  onDeleteBucket?: (name: string) => void;
   onPatchNote: (
     noteId: string,
     patch: {
@@ -120,6 +121,7 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
   defaultEnvironmentId,
   savedBuckets = [],
   onCreateBucket,
+  onDeleteBucket,
   onPatchNote,
   onCreateTodo,
   onOpenInGiornata,
@@ -166,6 +168,17 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
       ),
     [envTodoNotes, savedBuckets]
   );
+
+  // If the currently viewed bucket gets deleted, smoothly return to "Tutti"
+  useEffect(() => {
+    if (!activeBucketView || activeBucketView === NO_BUCKET_FILTER) return;
+    const stillExists = allBuckets.some(
+      (b) => b.toLocaleLowerCase('it') === activeBucketView.toLocaleLowerCase('it')
+    );
+    if (!stillExists) {
+      setFilters((prev) => ({ ...prev, bucket: null }));
+    }
+  }, [activeBucketView, allBuckets]);
 
   const bucketCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -482,18 +495,36 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
               activeBucketView !== NO_BUCKET_FILTER &&
               activeBucketView.toLocaleLowerCase('it') === bucket.toLocaleLowerCase('it');
             return (
-              <button
+              <div
                 key={bucket}
-                type="button"
-                role="tab"
-                aria-selected={isSelected}
-                className={`todo-bucket-pill ${isSelected ? 'active' : ''}`}
-                onClick={() => selectBucketView(bucket)}
+                className={`todo-bucket-pill-wrap ${isSelected ? 'active' : ''}`}
               >
-                <FolderKanban size={12} />
-                <span>{bucket}</span>
-                <span className="todo-bucket-count">{count}</span>
-              </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  className="todo-bucket-pill-main"
+                  onClick={() => selectBucketView(bucket)}
+                >
+                  <FolderKanban size={12} />
+                  <span>{bucket}</span>
+                  <span className="todo-bucket-count">{count}</span>
+                </button>
+                {onDeleteBucket && (
+                  <button
+                    type="button"
+                    className="todo-bucket-delete-btn"
+                    title={`Elimina bucket «${bucket}»`}
+                    aria-label={`Elimina bucket ${bucket}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteBucket(bucket);
+                    }}
+                  >
+                    <X size={11} />
+                  </button>
+                )}
+              </div>
             );
           })}
 

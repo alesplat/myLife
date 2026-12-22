@@ -2726,6 +2726,43 @@ export const App: React.FC = () => {
     [persistNoteDraft]
   );
 
+  const handleRequestDeleteTodoBucket = useCallback(
+    (bucketName: string) => {
+      const targetKey = bucketName.trim().toLocaleLowerCase('it');
+      if (!targetKey) return;
+      const envId = activeEnvironmentRef.current.id;
+      const linkedNotes = allNotesRef.current.filter(
+        (n) =>
+          !n.deleted &&
+          (n.environmentId || DEFAULT_ENVIRONMENT_ID) === envId &&
+          (n.todoBucket || '').trim().toLocaleLowerCase('it') === targetKey
+      );
+      const count = linkedNotes.length;
+      const msg =
+        count > 0
+          ? `${count === 1 ? 'Il box collegato resterà' : `I ${count} box collegati resteranno`} nel To-Do senza alcun bucket assegnato.`
+          : 'Il bucket è vuoto e verrà rimosso da questo ambiente.';
+      setConfirmDialog({
+        title: `Eliminare il bucket «${bucketName}»?`,
+        message: msg,
+        confirmLabel: 'Elimina bucket',
+        danger: true,
+        onConfirm: () => {
+          const existing = activeEnvironmentRef.current.preferences?.todoBuckets || [];
+          const nextBuckets = existing.filter(
+            (b) => b.trim().toLocaleLowerCase('it') !== targetKey
+          );
+          updateEnvironmentPreferences({ todoBuckets: nextBuckets });
+          for (const n of linkedNotes) {
+            handlePatchNote(n.id, { todoBucket: null });
+          }
+          showToast(`Bucket «${bucketName}» eliminato`);
+        },
+      });
+    },
+    [handlePatchNote, showToast, updateEnvironmentPreferences]
+  );
+
   // Move Note to another section seamlessly
   const handleMoveNoteToSection = useCallback(
     async (noteId: string, targetSectionId: string) => {
@@ -5044,6 +5081,7 @@ export const App: React.FC = () => {
             defaultEnvironmentId={DEFAULT_ENVIRONMENT_ID}
             savedBuckets={activeEnvironment.preferences?.todoBuckets || []}
             onCreateBucket={handleCreateTodoBucket}
+            onDeleteBucket={handleRequestDeleteTodoBucket}
             onPatchNote={handlePatchNote}
             onCreateTodo={(payload) => { void handleCreateTodo(payload).catch(() => {}); }}
             onOpenInGiornata={(note) => handleJumpToNote(note)}

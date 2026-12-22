@@ -10961,3 +10961,69 @@ html.pwa-standalone #root {
   flex-direction: column;
   gap: 6px;
 }
+
+/* Bucket pill wrapper with inline delete button */
+.todo-bucket-pill-wrap {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 27px;
+  border-radius: 999px;
+  border: 1px solid var(--outline-subtle);
+  background: var(--surface-container-low);
+  color: var(--text-secondary);
+  transition: background 0.15s, border-color 0.15s, color 0.15s, border-radius 0.2s;
+}
+.todo-bucket-pill-wrap:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+.todo-bucket-pill-wrap.active {
+  background: var(--accent-container);
+  color: var(--accent-on-container);
+  border-color: transparent;
+  border-radius: 12px;
+}
+.todo-bucket-pill-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 100%;
+  padding: 0 6px 0 10px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.todo-bucket-pill-wrap.active .todo-bucket-pill-main {
+  font-weight: 700;
+}
+.todo-bucket-delete-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-right: 3px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.45;
+  cursor: pointer;
+  transition: opacity 0.15s, background 0.15s, color 0.15s;
+}
+.todo-bucket-pill-wrap:hover .todo-bucket-delete-btn,
+.todo-bucket-pill-wrap.active .todo-bucket-delete-btn,
+.todo-bucket-delete-btn:focus-visible {
+  opacity: 0.85;
+}
+.todo-bucket-delete-btn:hover {
+  opacity: 1 !important;
+  background: var(--danger-bg);
+  color: var(--danger);
+}
