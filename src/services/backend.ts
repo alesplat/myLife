@@ -367,6 +367,20 @@ function normalizeEnvironmentPreferences(raw: Partial<EnvironmentPreferences>): 
   if (raw.todoColor && Object.prototype.hasOwnProperty.call(SECTION_PALETTES, raw.todoColor)) {
     values.todoColor = raw.todoColor;
   }
+  if (Array.isArray(raw.todoBuckets)) {
+    const seen = new Set<string>();
+    const clean: string[] = [];
+    for (const item of raw.todoBuckets) {
+      if (typeof item !== 'string') continue;
+      const trimmed = item.trim().replace(/\s+/g, ' ').slice(0, 48);
+      if (!trimmed) continue;
+      const key = trimmed.toLocaleLowerCase('it');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      clean.push(trimmed);
+    }
+    values.todoBuckets = clean;
+  }
   if (raw.uiFontScale === 'small' || raw.uiFontScale === 'default' || raw.uiFontScale === 'large') {
     values.uiFontScale = raw.uiFontScale;
   }

@@ -255,11 +255,15 @@ export function removeChecklistItem(html: string, index: number): string | null 
 
 export type TodoDateFilterField = 'start' | 'due';
 
+export const NO_BUCKET_FILTER = '__none__';
+
 export interface TodoFilters {
   priorities: TodoPriority[];
   dateField: TodoDateFilterField;
   dateFrom: string | null;
   dateTo: string | null;
+  /** null = all buckets, NO_BUCKET_FILTER = only without bucket, otherwise exact bucket name */
+  bucket?: string | null;
 }
 
 export const EMPTY_TODO_FILTERS: TodoFilters = {
@@ -267,7 +271,34 @@ export const EMPTY_TODO_FILTERS: TodoFilters = {
   dateField: 'start',
   dateFrom: null,
   dateTo: null,
+  bucket: null,
 };
+
+export function normalizeBucketName(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().replace(/\s+/g, ' ');
+  return trimmed ? trimmed.slice(0, 48) : null;
+}
+
+export function collectTodoBuckets(
+  notes: Array<Pick<Note, 'todoBucket' | 'deleted'>>,
+  savedBuckets?: string[] | null
+): string[] {
+  const map = new Map<string, string>();
+  const add = (raw: string | null | undefined) => {
+    const clean = normalizeBucketName(raw);
+    if (!clean) return;
+    const key = clean.toLocaleLowerCase('it');
+    if (!map.has(key)) map.set(key, clean);
+  };
+  for (const b of savedBuckets || []) add(b);
+  for (const n of notes) {
+    if (!n.deleted) add(n.todoBucket);
+  }
+  return Array.from(map.values()).sort((a, b) =>
+    a.localeCompare(b, 'it', { sensitivity: 'base' })
+  );
+}
 
 export function hasActiveTodoFilters(filters: TodoFilters): boolean {
   return (
@@ -278,12 +309,21 @@ export function hasActiveTodoFilters(filters: TodoFilters): boolean {
 }
 
 /**
- * Checks whether a To-Do note matches active priority and start/due date-range filters.
+ * Checks whether a To-Do note matches active priority, date-range, and bucket filters.
  */
 export function matchesTodoFilters(
-  note: Pick<Note, 'dateIso' | 'todoDueDate' | 'todoPriority'>,
+  note: Pick<Note, 'dateIso' | 'todoDueDate' | 'todoPriority' | 'todoBucket'>,
   filters: TodoFilters
 ): boolean {
+  if (filters.bucket) {
+    const noteBucket = normalizeBucketName(note.todoBucket);
+    if (filters.bucket === NO_BUCKET_FILTER) {
+      if (noteBucket !== null) return false;
+    } else if (!noteBucket || noteBucket.toLocaleLowerCase('it') !== filters.bucket.toLocaleLowerCase('it')) {
+      return false;
+    }
+  }
+
   if (filters.priorities.length > 0) {
     const prio: TodoPriority = note.todoPriority || DEFAULT_TODO_PRIORITY;
     if (!filters.priorities.includes(prio)) return false;

@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
   EMPTY_TODO_FILTERS,
+  NO_BUCKET_FILTER,
   appendChecklistItem,
+  collectTodoBuckets,
   countChecklistItems,
   extractChecklistItems,
   getEffectiveTodoStatus,
@@ -114,5 +116,22 @@ describe('todoChecklist', () => {
     expect(
       matchesTodoFilters(nUrgent, { ...EMPTY_TODO_FILTERS, dateField: 'due', dateTo: '2026-12-24' })
     ).toBe(false);
+  });
+
+  it('collects unique buckets and filters by specific bucket or no-bucket', () => {
+    const nNone = note({ id: 'a', todoBucket: null });
+    const nCasa = note({ id: 'b', todoBucket: 'Casa' });
+    const nCasaLower = note({ id: 'c', todoBucket: 'casa' });
+    const nDeleted = note({ id: 'd', todoBucket: 'Eliminato', deleted: true });
+
+    expect(collectTodoBuckets([nNone, nCasa, nCasaLower, nDeleted], ['Progetti', 'casa'])).toEqual([
+      'casa',
+      'Progetti',
+    ]);
+
+    expect(matchesTodoFilters(nCasa, { ...EMPTY_TODO_FILTERS, bucket: 'casa' })).toBe(true);
+    expect(matchesTodoFilters(nNone, { ...EMPTY_TODO_FILTERS, bucket: 'casa' })).toBe(false);
+    expect(matchesTodoFilters(nNone, { ...EMPTY_TODO_FILTERS, bucket: NO_BUCKET_FILTER })).toBe(true);
+    expect(matchesTodoFilters(nCasa, { ...EMPTY_TODO_FILTERS, bucket: NO_BUCKET_FILTER })).toBe(false);
   });
 });

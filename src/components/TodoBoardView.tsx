@@ -12,6 +12,7 @@ import {
   Circle,
   ExternalLink,
   Flame,
+  FolderKanban,
   ListTodo,
   Loader,
   Minus,
@@ -24,15 +25,18 @@ import type { Note, TodoPriority, TodoStatus } from '../types';
 import {
   DEFAULT_TODO_PRIORITY,
   EMPTY_TODO_FILTERS,
+  NO_BUCKET_FILTER,
   TODO_PRIORITY_META,
   TODO_PRIORITY_ORDER,
   TODO_STATUS_META,
   TODO_STATUS_ORDER,
   appendChecklistItem,
+  collectTodoBuckets,
   extractChecklistItems,
   getEffectiveTodoStatus,
   hasActiveTodoFilters,
   matchesTodoFilters,
+  normalizeBucketName,
   removeChecklistItem,
   setChecklistItemChecked,
   type TodoDateFilterField,
@@ -61,12 +65,15 @@ export interface CreateTodoPayload {
   dateIso: string;
   todoDueDate: string | null;
   todoPriority: TodoPriority;
+  todoBucket: string | null;
 }
 
 interface TodoBoardViewProps {
   notes: Note[];
   environmentId: string;
   defaultEnvironmentId: string;
+  savedBuckets?: string[];
+  onCreateBucket?: (name: string) => string | null;
   onPatchNote: (
     noteId: string,
     patch: {
@@ -75,6 +82,7 @@ interface TodoBoardViewProps {
       todoStatus?: TodoStatus | null;
       todoDueDate?: string | null;
       todoPriority?: TodoPriority | null;
+      todoBucket?: string | null;
     }
   ) => void;
   onCreateTodo: (payload: CreateTodoPayload) => void;
@@ -110,6 +118,8 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
   notes,
   environmentId,
   defaultEnvironmentId,
+  savedBuckets = [],
+  onCreateBucket,
   onPatchNote,
   onCreateTodo,
   onOpenInGiornata,
@@ -123,26 +133,66 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
   const [newStartDate, setNewStartDate] = useState(todayIso);
   const [newDueDate, setNewDueDate] = useState<string | null>(null);
   const [newPriority, setNewPriority] = useState<TodoPriority>(DEFAULT_TODO_PRIORITY);
+  const [newBucket, setNewBucket] = useState<string | null>(null);
+  const [newBucketDraft, setNewBucketDraft] = useState('');
   const [itemDrafts, setItemDrafts] = useState<Record<string, string>>({});
   const [mobileColumn, setMobileColumn] = useState<TodoStatus>('todo');
   const [datePickerTarget, setDatePickerTarget] = useState<DatePickerTarget | null>(null);
   const [filters, setFilters] = useState<TodoFilters>(EMPTY_TODO_FILTERS);
+  const [creatingBarBucket, setCreatingBarBucket] = useState(false);
+  const [barBucketDraft, setBarBucketDraft] = useState('');
+  const [bucketMenuNoteId, setBucketMenuNoteId] = useState<string | null>(null);
+  const [cardBucketDraft, setCardBucketDraft] = useState('');
 
+  const activeBucketView = filters.bucket ?? null;
   const filtersActive = hasActiveTodoFilters(filters);
 
-  const { columns, totalUnfilteredCount, totalFilteredCount } = useMemo(() => {
-    const map: Record<TodoStatus, Note[]> = { todo: [], in_progress: [], done: [] };
-    let totalAll = 0;
-    let totalShown = 0;
+  const envTodoNotes = useMemo(() => {
+    const list: Array<{ note: Note; status: TodoStatus }> = [];
     for (const n of notes) {
       if (n.deleted) continue;
       if ((n.environmentId || defaultEnvironmentId) !== environmentId) continue;
       const status = getEffectiveTodoStatus(n);
-      if (!status) continue;
-      totalAll += 1;
-      if (!matchesTodoFilters(n, filters)) continue;
+      if (status) list.push({ note: n, status });
+    }
+    return list;
+  }, [notes, environmentId, defaultEnvironmentId]);
+
+  const allBuckets = useMemo(
+    () =>
+      collectTodoBuckets(
+        envTodoNotes.map((entry) => entry.note),
+        savedBuckets
+      ),
+    [envTodoNotes, savedBuckets]
+  );
+
+  const bucketCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    let withoutBucket = 0;
+    for (const { note } of envTodoNotes) {
+      const b = normalizeBucketName(note.todoBucket);
+      if (!b) {
+        withoutBucket += 1;
+      } else {
+        const key = b.toLocaleLowerCase('it');
+        counts.set(key, (counts.get(key) || 0) + 1);
+      }
+    }
+    return { counts, withoutBucket, total: envTodoNotes.length };
+  }, [envTodoNotes]);
+
+  const { columns, totalUnfilteredCount, totalFilteredCount } = useMemo(() => {
+    const map: Record<TodoStatus, Note[]> = { todo: [], in_progress: [], done: [] };
+    let totalInBucket = 0;
+    let totalShown = 0;
+    const bucketOnlyFilter: TodoFilters = { ...EMPTY_TODO_FILTERS, bucket: filters.bucket ?? null };
+    for (const { note, status } of envTodoNotes) {
+      if (!matchesTodoFilters(note, bucketOnlyFilter)) continue;
+      totalInBucket += 1;
+      if (!matchesTodoFilters(note, filters)) continue;
       totalShown += 1;
-      map[status].push(n);
+      map[status].push(note);
     }
     for (const key of TODO_STATUS_ORDER) {
       map[key].sort(
@@ -151,10 +201,10 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
     }
     return {
       columns: map,
-      totalUnfilteredCount: totalAll,
+      totalUnfilteredCount: totalInBucket,
       totalFilteredCount: totalShown,
     };
-  }, [notes, environmentId, defaultEnvironmentId, filters]);
+  }, [envTodoNotes, filters]);
 
   const togglePriorityFilter = (prio: TodoPriority) => {
     setFilters((prev) => ({
@@ -169,7 +219,12 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
     setFilters((prev) => ({ ...prev, dateField: field }));
   };
 
-  const resetFilters = () => setFilters(EMPTY_TODO_FILTERS);
+  const selectBucketView = (bucket: string | null) => {
+    setFilters((prev) => ({ ...prev, bucket }));
+  };
+
+  const resetFilters = () =>
+    setFilters((prev) => ({ ...EMPTY_TODO_FILTERS, bucket: prev.bucket ?? null }));
 
   const moveTo = (noteId: string, status: TodoStatus) => {
     const note = notes.find((n) => n.id === noteId);
@@ -183,21 +238,57 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
     setNewStartDate(format(new Date(), 'yyyy-MM-dd'));
     setNewDueDate(null);
     setNewPriority(DEFAULT_TODO_PRIORITY);
+    // By default new To-Do boxes belong to no bucket
+    setNewBucket(null);
+    setNewBucketDraft('');
+  };
+
+  const addInlineBucketForCreator = () => {
+    const clean = normalizeBucketName(newBucketDraft);
+    if (!clean) return;
+    const saved = onCreateBucket ? onCreateBucket(clean) : clean;
+    setNewBucket(saved || clean);
+    setNewBucketDraft('');
   };
 
   const submitNew = (status: TodoStatus) => {
     const title = newTitle.trim();
+    const pendingNewBucket = normalizeBucketName(newBucketDraft);
+    const chosenBucket = pendingNewBucket
+      ? (onCreateBucket ? onCreateBucket(pendingNewBucket) : pendingNewBucket)
+      : newBucket;
     onCreateTodo({
       status,
       title,
       dateIso: newStartDate || format(new Date(), 'yyyy-MM-dd'),
       todoDueDate: newDueDate || null,
       todoPriority: newPriority,
+      todoBucket: chosenBucket || null,
     });
     setNewTitle('');
     setNewDueDate(null);
     setNewPriority(DEFAULT_TODO_PRIORITY);
+    setNewBucket(null);
+    setNewBucketDraft('');
     setCreatingIn(null);
+  };
+
+  const submitBarBucket = () => {
+    const clean = normalizeBucketName(barBucketDraft);
+    if (clean) {
+      const saved = onCreateBucket ? onCreateBucket(clean) : clean;
+      if (saved) selectBucketView(saved);
+    }
+    setBarBucketDraft('');
+    setCreatingBarBucket(false);
+  };
+
+  const assignCardBucket = (noteId: string, rawBucket: string | null) => {
+    const clean = normalizeBucketName(rawBucket);
+    const resolved = clean ? (onCreateBucket ? onCreateBucket(clean) : clean) : null;
+    onPatchNote(noteId, { todoBucket: resolved });
+    setBucketMenuNoteId(null);
+    setCardBucketDraft('');
   };
 
   const cyclePriority = (note: Note) => {
@@ -371,6 +462,114 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
           </div>
         </div>
 
+        {/* Bucket navigation strip: Tutti + singoli Bucket + Senza bucket + Nuovo bucket */}
+        <div className="todo-buckets-bar" role="tablist" aria-label="Bucket To-Do">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeBucketView === null}
+            className={`todo-bucket-pill ${activeBucketView === null ? 'active' : ''}`}
+            onClick={() => selectBucketView(null)}
+          >
+            <span>Tutti</span>
+            <span className="todo-bucket-count">{bucketCounts.total}</span>
+          </button>
+
+          {allBuckets.map((bucket) => {
+            const count = bucketCounts.counts.get(bucket.toLocaleLowerCase('it')) || 0;
+            const isSelected =
+              activeBucketView !== null &&
+              activeBucketView !== NO_BUCKET_FILTER &&
+              activeBucketView.toLocaleLowerCase('it') === bucket.toLocaleLowerCase('it');
+            return (
+              <button
+                key={bucket}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                className={`todo-bucket-pill ${isSelected ? 'active' : ''}`}
+                onClick={() => selectBucketView(bucket)}
+              >
+                <FolderKanban size={12} />
+                <span>{bucket}</span>
+                <span className="todo-bucket-count">{count}</span>
+              </button>
+            );
+          })}
+
+          {allBuckets.length > 0 && bucketCounts.withoutBucket > 0 && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeBucketView === NO_BUCKET_FILTER}
+              className={`todo-bucket-pill muted ${
+                activeBucketView === NO_BUCKET_FILTER ? 'active' : ''
+              }`}
+              onClick={() => selectBucketView(NO_BUCKET_FILTER)}
+            >
+              <span>Senza bucket</span>
+              <span className="todo-bucket-count">{bucketCounts.withoutBucket}</span>
+            </button>
+          )}
+
+          {creatingBarBucket ? (
+            <form
+              className="todo-bucket-inline-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                submitBarBucket();
+              }}
+            >
+              <input
+                autoFocus
+                type="text"
+                className="todo-bucket-inline-input"
+                placeholder="Nome bucket..."
+                value={barBucketDraft}
+                maxLength={48}
+                onChange={(e) => setBarBucketDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setCreatingBarBucket(false);
+                    setBarBucketDraft('');
+                  }
+                }}
+              />
+              <button
+                type="submit"
+                className="todo-bucket-inline-ok"
+                disabled={!barBucketDraft.trim()}
+                title="Crea bucket"
+                aria-label="Crea bucket"
+              >
+                <Check size={12} />
+              </button>
+              <button
+                type="button"
+                className="todo-bucket-inline-cancel"
+                onClick={() => {
+                  setCreatingBarBucket(false);
+                  setBarBucketDraft('');
+                }}
+                title="Annulla"
+                aria-label="Annulla"
+              >
+                <X size={12} />
+              </button>
+            </form>
+          ) : (
+            <button
+              type="button"
+              className="todo-bucket-pill add"
+              onClick={() => setCreatingBarBucket(true)}
+              title="Crea un nuovo bucket"
+            >
+              <Plus size={12} />
+              <span>Nuovo bucket</span>
+            </button>
+          )}
+        </div>
+
         <div className="todo-board-tabs" role="tablist" aria-label="Colonne To-Do">
           {TODO_STATUS_ORDER.map((s) => (
             <button
@@ -507,6 +706,69 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                       </div>
                     </div>
 
+                    <div className="todo-field">
+                      <span className="todo-field-label">
+                        <FolderKanban size={12} />
+                        Bucket (opzionale)
+                      </span>
+                      <div className="todo-bucket-picker-chips">
+                        <button
+                          type="button"
+                          className={`todo-bucket-choice ${newBucket === null && !newBucketDraft.trim() ? 'selected' : ''}`}
+                          onClick={() => {
+                            setNewBucket(null);
+                            setNewBucketDraft('');
+                          }}
+                        >
+                          Nessuno
+                        </button>
+                        {allBuckets.map((b) => {
+                          const isSelected =
+                            newBucket !== null &&
+                            newBucket.toLocaleLowerCase('it') === b.toLocaleLowerCase('it');
+                          return (
+                            <button
+                              key={b}
+                              type="button"
+                              className={`todo-bucket-choice ${isSelected ? 'selected' : ''}`}
+                              onClick={() => {
+                                setNewBucket(b);
+                                setNewBucketDraft('');
+                              }}
+                            >
+                              {b}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="todo-bucket-create-row">
+                        <input
+                          type="text"
+                          className="todo-input"
+                          placeholder="Oppure crea nuovo bucket..."
+                          value={newBucketDraft}
+                          maxLength={48}
+                          onChange={(e) => setNewBucketDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && newBucketDraft.trim()) {
+                              e.preventDefault();
+                              addInlineBucketForCreator();
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="todo-add-item-btn"
+                          disabled={!newBucketDraft.trim()}
+                          title="Crea e seleziona bucket"
+                          aria-label="Crea e seleziona bucket"
+                          onClick={addInlineBucketForCreator}
+                        >
+                          <Plus size={14} />
+                        </button>
+                      </div>
+                    </div>
+
                     <div className="todo-new-card-actions">
                       <button type="button" className="pill-btn" onClick={() => setCreatingIn(null)}>
                         Annulla
@@ -520,8 +782,8 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
 
                 {list.length === 0 && creatingIn !== status && (
                   <div className="todo-empty">
-                    {filtersActive
-                      ? 'Nessun box corrisponde ai filtri attivi.'
+                    {filtersActive || activeBucketView
+                      ? 'Nessun box in questa vista.'
                       : meta.emptyHint}
                   </div>
                 )}
@@ -532,8 +794,10 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                   const pct = items.length ? Math.round((checked / items.length) * 100) : 0;
                   const priority: TodoPriority = note.todoPriority || DEFAULT_TODO_PRIORITY;
                   const dueIso = note.todoDueDate || null;
+                  const noteBucket = normalizeBucketName(note.todoBucket);
                   const isOverdue = Boolean(dueIso && status !== 'done' && dueIso < todayIso);
                   const isDueToday = Boolean(dueIso && status !== 'done' && dueIso === todayIso);
+                  const isBucketMenuOpen = bucketMenuNoteId === note.id;
 
                   return (
                     <article
@@ -614,7 +878,73 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                           <CalendarClock size={12} />
                           <span>{dueIso ? `Scad. ${formatShortDate(dueIso)}` : '+ Scadenza'}</span>
                         </button>
+                        <button
+                          type="button"
+                          className={`todo-bucket-badge ${noteBucket ? '' : 'is-add'}`}
+                          title={noteBucket ? `Bucket: ${noteBucket} (clicca per cambiare)` : 'Assegna a un bucket'}
+                          onClick={() => {
+                            setBucketMenuNoteId((cur) => (cur === note.id ? null : note.id));
+                            setCardBucketDraft('');
+                          }}
+                        >
+                          <FolderKanban size={11} />
+                          <span>{noteBucket || '+ Bucket'}</span>
+                        </button>
                       </div>
+
+                      {isBucketMenuOpen && (
+                        <div className="todo-card-bucket-drawer">
+                          <div className="todo-bucket-picker-chips">
+                            <button
+                              type="button"
+                              className={`todo-bucket-choice ${!noteBucket ? 'selected' : ''}`}
+                              onClick={() => assignCardBucket(note.id, null)}
+                            >
+                              Nessuno
+                            </button>
+                            {allBuckets.map((b) => {
+                              const isSelected =
+                                noteBucket !== null &&
+                                noteBucket.toLocaleLowerCase('it') === b.toLocaleLowerCase('it');
+                              return (
+                                <button
+                                  key={b}
+                                  type="button"
+                                  className={`todo-bucket-choice ${isSelected ? 'selected' : ''}`}
+                                  onClick={() => assignCardBucket(note.id, b)}
+                                >
+                                  {b}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <form
+                            className="todo-bucket-create-row"
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              if (cardBucketDraft.trim()) assignCardBucket(note.id, cardBucketDraft);
+                            }}
+                          >
+                            <input
+                              type="text"
+                              className="todo-input"
+                              placeholder="Nuovo bucket..."
+                              value={cardBucketDraft}
+                              maxLength={48}
+                              onChange={(e) => setCardBucketDraft(e.target.value)}
+                            />
+                            <button
+                              type="submit"
+                              className="todo-add-item-btn"
+                              disabled={!cardBucketDraft.trim()}
+                              title="Crea e assegna bucket"
+                              aria-label="Crea e assegna bucket"
+                            >
+                              <Plus size={14} />
+                            </button>
+                          </form>
+                        </div>
+                      )}
 
                       {items.length > 0 && (
                         <div className="todo-progress" aria-label={`${checked} di ${items.length} completate`}>

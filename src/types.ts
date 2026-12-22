@@ -78,6 +78,8 @@ export interface Note {
   todoDueDate?: string | null;
   /** Priority level for To-Do boxes (defaults to 'medium') */
   todoPriority?: TodoPriority | null;
+  /** Optional topic bucket for To-Do boxes (null/undefined = no bucket) */
+  todoBucket?: string | null;
   createdAt: string;
   updatedAt: string;
   deleted?: boolean;
@@ -143,6 +145,7 @@ export type EnvironmentPreferences = Pick<UiSettings,
 > & {
   giornataColor?: SectionColorKey;
   todoColor?: SectionColorKey;
+  todoBuckets?: string[];
   includeGiornataCalendarOnlyDays?: boolean;
 };
 

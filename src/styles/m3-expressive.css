@@ -10781,3 +10781,183 @@ html.pwa-standalone #root {
     margin-top: 8px;
   }
 }
+
+/* To-Do Buckets Strip, Creator Picker & Card Badge (Material 3 Expressive) */
+.todo-buckets-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 1px;
+}
+.todo-buckets-bar::-webkit-scrollbar {
+  display: none;
+}
+.todo-bucket-pill {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--outline-subtle);
+  background: var(--surface-container-low);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s, border-radius 0.2s;
+}
+.todo-bucket-pill:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+.todo-bucket-pill.active {
+  background: var(--accent-container);
+  color: var(--accent-on-container);
+  border-color: transparent;
+  border-radius: 12px;
+  font-weight: 700;
+}
+.todo-bucket-pill.muted:not(.active) {
+  opacity: 0.78;
+}
+.todo-bucket-pill.add {
+  background: transparent;
+  border-style: dashed;
+  color: var(--text-muted);
+}
+.todo-bucket-pill.add:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+}
+.todo-bucket-count {
+  min-width: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  font-size: 10.5px;
+  font-weight: 700;
+  text-align: center;
+}
+.todo-bucket-inline-form {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 27px;
+  padding: 0 4px 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  background: var(--surface-sheet);
+}
+.todo-bucket-inline-input {
+  width: 118px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 11.5px;
+  outline: none;
+}
+.todo-bucket-inline-ok,
+.todo-bucket-inline-cancel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.todo-bucket-inline-ok:not(:disabled) {
+  color: var(--accent);
+}
+.todo-bucket-inline-ok:hover:not(:disabled) {
+  background: var(--accent-subtle);
+}
+.todo-bucket-inline-cancel:hover {
+  background: var(--surface-hover);
+}
+.todo-bucket-picker-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.todo-bucket-choice {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--outline-subtle);
+  background: var(--surface-container-low);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s, border-radius 0.2s;
+}
+.todo-bucket-choice:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+.todo-bucket-choice.selected {
+  background: var(--accent-container);
+  color: var(--accent-on-container);
+  border-color: var(--accent);
+  border-radius: 10px;
+  font-weight: 700;
+}
+.todo-bucket-create-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+.todo-bucket-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  background: var(--accent-subtle);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.todo-bucket-badge:hover {
+  background: var(--accent-container);
+  color: var(--accent-on-container);
+}
+.todo-bucket-badge.is-add {
+  background: transparent;
+  border: 1px dashed var(--outline-subtle);
+  color: var(--text-muted);
+  font-weight: 600;
+}
+.todo-bucket-badge.is-add:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-subtle);
+}
+.todo-card-bucket-drawer {
+  margin-bottom: 8px;
+  padding: 8px;
+  border-radius: 14px;
+  background: var(--surface-container-low);
+  border: 1px solid var(--outline-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}

@@ -2497,8 +2497,24 @@ export const App: React.FC = () => {
     ]
   );
 
+  const handleCreateTodoBucket = useCallback(
+    (rawName: string): string | null => {
+      const clean = rawName.trim().replace(/\s+/g, ' ').slice(0, 48);
+      if (!clean) return null;
+      const existing = activeEnvironmentRef.current.preferences?.todoBuckets || [];
+      const match = existing.find(
+        (b) => b.toLocaleLowerCase('it') === clean.toLocaleLowerCase('it')
+      );
+      if (match) return match;
+      updateEnvironmentPreferences({ todoBuckets: [...existing, clean] });
+      return clean;
+    },
+    [updateEnvironmentPreferences]
+  );
+
   const handleCreateTodo = useCallback(
-    async ({ status, title, dateIso, todoDueDate, todoPriority }: CreateTodoPayload) => {
+    async ({ status, title, dateIso, todoDueDate, todoPriority, todoBucket }: CreateTodoPayload) => {
+      const resolvedBucket = todoBucket ? handleCreateTodoBucket(todoBucket) : null;
       const now = nextUpdatedAt();
       const newNote: Note = {
         id: createId('note'),
@@ -2511,6 +2527,7 @@ export const App: React.FC = () => {
         todoStatus: status,
         todoDueDate: todoDueDate || null,
         todoPriority: todoPriority || 'medium',
+        todoBucket: resolvedBucket,
         defaultFontSize: defaultNoteFontSize,
         defaultFontFamily: defaultNoteFontFamily,
         defaultLineHeight: defaultNoteLineHeight,
@@ -2529,7 +2546,14 @@ export const App: React.FC = () => {
         return saved;
       });
     },
-    [activeEnvironment.id, defaultNoteFontSize, defaultNoteFontFamily, defaultNoteLineHeight, persistNoteDraft]
+    [
+      activeEnvironment.id,
+      defaultNoteFontSize,
+      defaultNoteFontFamily,
+      defaultNoteLineHeight,
+      handleCreateTodoBucket,
+      persistNoteDraft,
+    ]
   );
 
   const todoCount = useMemo(
@@ -5018,6 +5042,8 @@ export const App: React.FC = () => {
             notes={notes}
             environmentId={activeEnvironment.id}
             defaultEnvironmentId={DEFAULT_ENVIRONMENT_ID}
+            savedBuckets={activeEnvironment.preferences?.todoBuckets || []}
+            onCreateBucket={handleCreateTodoBucket}
             onPatchNote={handlePatchNote}
             onCreateTodo={(payload) => { void handleCreateTodo(payload).catch(() => {}); }}
             onOpenInGiornata={(note) => handleJumpToNote(note)}

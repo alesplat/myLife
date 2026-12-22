@@ -102,6 +102,8 @@ pub struct Note {
     pub todo_due_date: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todo_priority: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub todo_bucket: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
