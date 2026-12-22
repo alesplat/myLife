@@ -17,7 +17,6 @@ import {
   Minus,
   Plus,
   RotateCcw,
-  SlidersHorizontal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -127,12 +126,9 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
   const [itemDrafts, setItemDrafts] = useState<Record<string, string>>({});
   const [mobileColumn, setMobileColumn] = useState<TodoStatus>('todo');
   const [datePickerTarget, setDatePickerTarget] = useState<DatePickerTarget | null>(null);
-  const [filtersOpen, setFiltersOpen] = useState(false);
   const [filters, setFilters] = useState<TodoFilters>(EMPTY_TODO_FILTERS);
 
   const filtersActive = hasActiveTodoFilters(filters);
-  const activeFilterCount =
-    filters.priorities.length + (filters.dateFrom || filters.dateTo ? 1 : 0);
 
   const { columns, totalUnfilteredCount, totalFilteredCount } = useMemo(() => {
     const map: Record<TodoStatus, Note[]> = { todo: [], in_progress: [], done: [] };
@@ -289,117 +285,91 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
   return (
     <main className="editor-sheet todo-board-view" style={{ flex: 1 }}>
       <div className="todo-board-header">
-        <div className="todo-board-header-top">
+        <div className="todo-board-header-row">
           <div className="todo-board-title">
-            <ListTodo size={20} />
+            <ListTodo size={18} />
             <h2>To-Do</h2>
           </div>
-          <div className="todo-board-header-actions">
+
+          <div className="todo-filters-bar" role="region" aria-label="Filtri To-Do">
+            <div className="todo-filter-prio-chips" role="group" aria-label="Filtra per priorità">
+              {TODO_PRIORITY_ORDER.map((p) => {
+                const selected = filters.priorities.includes(p);
+                return (
+                  <button
+                    key={p}
+                    type="button"
+                    aria-pressed={selected}
+                    className={`todo-priority-option priority-${p} ${selected ? 'selected' : ''}`}
+                    onClick={() => togglePriorityFilter(p)}
+                  >
+                    {PRIORITY_ICON[p]}
+                    <span>{TODO_PRIORITY_META[p].label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <span className="todo-filter-sep" aria-hidden="true" />
+
+            <div className="todo-filter-date-inline">
+              <div className="todo-date-field-segment" role="group" aria-label="Tipo di data da filtrare">
+                <button
+                  type="button"
+                  aria-pressed={filters.dateField === 'start'}
+                  className={filters.dateField === 'start' ? 'active' : ''}
+                  onClick={() => setDateFilterField('start')}
+                  title="Filtra per Data di inizio"
+                >
+                  <CalendarDays size={11} />
+                  <span>Inizio</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={filters.dateField === 'due'}
+                  className={filters.dateField === 'due' ? 'active' : ''}
+                  onClick={() => setDateFilterField('due')}
+                  title="Filtra per Scadenza"
+                >
+                  <CalendarClock size={11} />
+                  <span>Scad.</span>
+                </button>
+              </div>
+              <button
+                type="button"
+                className={`todo-filter-date-chip ${!filters.dateFrom ? 'is-empty' : ''}`}
+                onClick={() => setDatePickerTarget({ scope: 'filter', bound: 'from' })}
+                title="Data iniziale intervallo"
+              >
+                <span className="todo-range-prefix">Dal</span>
+                <span>{filters.dateFrom ? formatShortDate(filters.dateFrom) : '—'}</span>
+              </button>
+              <button
+                type="button"
+                className={`todo-filter-date-chip ${!filters.dateTo ? 'is-empty' : ''}`}
+                onClick={() => setDatePickerTarget({ scope: 'filter', bound: 'to' })}
+                title="Data finale intervallo"
+              >
+                <span className="todo-range-prefix">Al</span>
+                <span>{filters.dateTo ? formatShortDate(filters.dateTo) : '—'}</span>
+              </button>
+            </div>
+
             {filtersActive && (
               <button
                 type="button"
                 className="todo-filter-reset-pill"
                 onClick={resetFilters}
-                title="Azzera tutti i filtri"
+                title={`Azzera filtri (${totalFilteredCount} di ${totalUnfilteredCount} box)`}
               >
-                <RotateCcw size={12} />
-                <span>Azzera</span>
+                <RotateCcw size={11} />
+                <span>
+                  {totalFilteredCount}/{totalUnfilteredCount}
+                </span>
               </button>
             )}
-            <button
-              type="button"
-              className={`todo-filter-toggle-btn ${filtersOpen || filtersActive ? 'active' : ''}`}
-              aria-expanded={filtersOpen}
-              onClick={() => setFiltersOpen((v) => !v)}
-            >
-              <SlidersHorizontal size={14} />
-              <span>Filtri</span>
-              {activeFilterCount > 0 && (
-                <span className="todo-filter-badge">{activeFilterCount}</span>
-              )}
-            </button>
           </div>
         </div>
-
-        <p className="todo-board-subtitle">
-          I box data con checklist della Giornata compaiono qui. Trascinali tra le colonne: quando
-          tutte le voci sono spuntate passano da soli in «Completate».
-        </p>
-
-        {filtersOpen && (
-          <div className="todo-filters-panel" role="region" aria-label="Filtri To-Do">
-            <div className="todo-filter-group">
-              <span className="todo-filter-group-label">Priorità</span>
-              <div className="todo-filter-prio-chips">
-                {TODO_PRIORITY_ORDER.map((p) => {
-                  const selected = filters.priorities.includes(p);
-                  return (
-                    <button
-                      key={p}
-                      type="button"
-                      aria-pressed={selected}
-                      className={`todo-priority-option priority-${p} ${selected ? 'selected' : ''}`}
-                      onClick={() => togglePriorityFilter(p)}
-                    >
-                      {PRIORITY_ICON[p]}
-                      <span>{TODO_PRIORITY_META[p].label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="todo-filter-group">
-              <div className="todo-filter-date-head">
-                <span className="todo-filter-group-label">Intervallo date</span>
-                <div className="todo-date-field-segment" role="group" aria-label="Tipo di data da filtrare">
-                  <button
-                    type="button"
-                    aria-pressed={filters.dateField === 'start'}
-                    className={filters.dateField === 'start' ? 'active' : ''}
-                    onClick={() => setDateFilterField('start')}
-                  >
-                    <CalendarDays size={12} />
-                    <span>Inizio</span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={filters.dateField === 'due'}
-                    className={filters.dateField === 'due' ? 'active' : ''}
-                    onClick={() => setDateFilterField('due')}
-                  >
-                    <CalendarClock size={12} />
-                    <span>Scadenza</span>
-                  </button>
-                </div>
-              </div>
-              <div className="todo-filter-date-range">
-                <button
-                  type="button"
-                  className={`todo-date-picker-btn ${!filters.dateFrom ? 'is-empty' : ''}`}
-                  onClick={() => setDatePickerTarget({ scope: 'filter', bound: 'from' })}
-                >
-                  <span className="todo-range-prefix">Dal</span>
-                  <span>{formatPickerButtonDate(filters.dateFrom, 'Qualsiasi')}</span>
-                </button>
-                <button
-                  type="button"
-                  className={`todo-date-picker-btn ${!filters.dateTo ? 'is-empty' : ''}`}
-                  onClick={() => setDatePickerTarget({ scope: 'filter', bound: 'to' })}
-                >
-                  <span className="todo-range-prefix">Al</span>
-                  <span>{formatPickerButtonDate(filters.dateTo, 'Qualsiasi')}</span>
-                </button>
-              </div>
-            </div>
-
-            {filtersActive && (
-              <div className="todo-filters-summary">
-                Mostrati <strong>{totalFilteredCount}</strong> di {totalUnfilteredCount} box
-              </div>
-            )}
-          </div>
-        )}
 
         <div className="todo-board-tabs" role="tablist" aria-label="Colonne To-Do">
           {TODO_STATUS_ORDER.map((s) => (
