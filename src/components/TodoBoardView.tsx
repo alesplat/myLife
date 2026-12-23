@@ -213,14 +213,14 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
   const [openSortCol, setOpenSortCol] = useState<TodoStatus | null>(null);
   const [activeSortGroup, setActiveSortGroup] = useState<TodoSortGroupKey | null>(null);
   const [fullscreenNoteId, setFullscreenNoteId] = useState<string | null>(null);
-  const [expandedNoteIds, setExpandedNoteIds] = useState<Set<string>>(() => new Set());
-  const toggleCardExpanded = (noteId: string) => {
-    setExpandedNoteIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(noteId)) next.delete(noteId);
-      else next.add(noteId);
-      return next;
-    });
+  const [cardExpandOverrides, setCardExpandOverrides] = useState<
+    Record<string, { status: TodoStatus; expanded: boolean }>
+  >({});
+  const toggleCardExpanded = (noteId: string, currentStatus: TodoStatus, currentExpanded: boolean) => {
+    setCardExpandOverrides((prev) => ({
+      ...prev,
+      [noteId]: { status: currentStatus, expanded: !currentExpanded },
+    }));
   };
   const sortPopoverRef = useRef<HTMLDivElement | null>(null);
 
@@ -1247,7 +1247,11 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                       )}
 
                       {(() => {
-                        const isExpanded = expandedNoteIds.has(note.id);
+                        const override = cardExpandOverrides[note.id];
+                        const isExpanded =
+                          override && override.status === status
+                            ? override.expanded
+                            : status !== 'done';
                         return (
                           <>
                             <div
@@ -1272,7 +1276,7 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                                 title={isExpanded ? 'Comprimi checklist' : 'Mostra checklist'}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  toggleCardExpanded(note.id);
+                                  toggleCardExpanded(note.id, status, isExpanded);
                                 }}
                               >
                                 <ChevronDown size={14} />

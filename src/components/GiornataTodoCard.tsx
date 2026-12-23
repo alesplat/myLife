@@ -117,10 +117,17 @@ export const GiornataTodoCard: React.FC<GiornataTodoCardProps> = ({
   const [bucketMenuOpen, setBucketMenuOpen] = useState(false);
   const [bucketDraft, setBucketDraft] = useState('');
   const [datePickerField, setDatePickerField] = useState<'start' | 'due' | null>(null);
-  const [expanded, setExpanded] = useState(false);
+  const [expandOverride, setExpandOverride] = useState<{
+    status: TodoStatus;
+    expanded: boolean;
+  } | null>(null);
 
   const todayIso = useMemo(() => format(new Date(), 'yyyy-MM-dd'), []);
   const status: TodoStatus = getEffectiveTodoStatus(note) || 'todo';
+  const expanded =
+    expandOverride && expandOverride.status === status
+      ? expandOverride.expanded
+      : status !== 'done';
   const items = useMemo(() => extractChecklistItems(note.contentHtml), [note.contentHtml]);
   const checked = useMemo(() => items.filter((i) => i.checked).length, [items]);
   const pct = items.length ? Math.round((checked / items.length) * 100) : 0;
@@ -359,7 +366,7 @@ export const GiornataTodoCard: React.FC<GiornataTodoCardProps> = ({
             title={expanded ? 'Comprimi checklist' : 'Mostra checklist'}
             onClick={(e) => {
               e.stopPropagation();
-              setExpanded((v) => !v);
+              setExpandOverride({ status, expanded: !expanded });
             }}
           >
             <ChevronDown size={14} />
