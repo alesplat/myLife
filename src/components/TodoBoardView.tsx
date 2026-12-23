@@ -17,6 +17,8 @@ import {
   FolderKanban,
   ListTodo,
   Loader,
+  Maximize2,
+  Minimize2,
   Minus,
   Plus,
   RotateCcw,
@@ -140,6 +142,7 @@ interface TodoBoardViewProps {
   onPatchNote: (
     noteId: string,
     patch: {
+      title?: string;
       dateIso?: string;
       contentHtml?: string;
       todoStatus?: TodoStatus | null;
@@ -210,7 +213,31 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
   const [columnSort, setColumnSort] = useState<Record<TodoStatus, TodoSortMode>>(loadColumnSort);
   const [openSortCol, setOpenSortCol] = useState<TodoStatus | null>(null);
   const [activeSortGroup, setActiveSortGroup] = useState<TodoSortGroupKey | null>(null);
+  const [fullscreenNoteId, setFullscreenNoteId] = useState<string | null>(null);
   const sortPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  const fullscreenNote = useMemo(
+    () => (fullscreenNoteId ? notes.find((n) => n.id === fullscreenNoteId && !n.deleted) || null : null),
+    [fullscreenNoteId, notes]
+  );
+
+  useEffect(() => {
+    if (fullscreenNoteId && !fullscreenNote) {
+      setFullscreenNoteId(null);
+    }
+  }, [fullscreenNoteId, fullscreenNote]);
+
+  useEffect(() => {
+    if (!fullscreenNoteId || datePickerTarget) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        setFullscreenNoteId(null);
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [fullscreenNoteId, datePickerTarget]);
 
   useEffect(() => {
     if (!openSortCol) {
@@ -1049,6 +1076,19 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                       key={note.id}
                       className={`todo-card ${draggingId === note.id ? 'dragging' : ''}`}
                       draggable
+                      onClick={(e) => {
+                        if (draggingId) return;
+                        const target = e.target as HTMLElement | null;
+                        if (
+                          target?.closest(
+                            'button, input, textarea, select, a, label, form, .todo-card-bucket-drawer'
+                          )
+                        ) {
+                          return;
+                        }
+                        if (window.getSelection()?.toString()) return;
+                        setFullscreenNoteId(note.id);
+                      }}
                       onDragStart={(e) => {
                         setDraggingId(note.id);
                         e.dataTransfer.effectAllowed = 'move';
@@ -1089,6 +1129,19 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                             onClick={() => onRequestDeleteNote(note)}
                           >
                             <Trash2 size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn-sm"
+                            title="Apri box a tutto schermo"
+                            aria-label="Apri box a tutto schermo"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setFullscreenNoteId(note.id);
+                            }}
+                          >
+                            <Maximize2 size={12} />
                           </button>
                         </div>
                       </div>
@@ -1287,6 +1340,288 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
           );
         })}
       </div>
+
+      {fullscreenNote && (() => {
+        const fsStatus: TodoStatus = getEffectiveTodoStatus(fullscreenNote) || 'todo';
+        const fsItems = extractChecklistItems(fullscreenNote.contentHtml);
+        const fsChecked = fsItems.filter((i) => i.checked).length;
+        const fsPct = fsItems.length ? Math.round((fsChecked / fsItems.length) * 100) : 0;
+        const fsPriority: TodoPriority = fullscreenNote.todoPriority || DEFAULT_TODO_PRIORITY;
+        const fsDueIso = fullscreenNote.todoDueDate || null;
+        const fsBucket = normalizeBucketName(fullscreenNote.todoBucket);
+        const fsOverdue = Boolean(fsDueIso && fsStatus !== 'done' && fsDueIso < todayIso);
+        const fsDueToday = Boolean(fsDueIso && fsStatus !== 'done' && fsDueIso === todayIso);
+        const fsBucketDrawerOpen = bucketMenuNoteId === `fs:${fullscreenNote.id}`;
+
+        return (
+          <div
+            className="giornata-fullscreen-overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-label={fullscreenNote.title || 'Box To-Do a tutto schermo'}
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) setFullscreenNoteId(null);
+            }}
+          >
+            <div className={`giornata-fullscreen-sheet todo-fullscreen-sheet status-${fsStatus}`}>
+              <div className="giornata-fullscreen-top">
+                <div className="todo-fullscreen-top-left">
+                  <button
+                    type="button"
+                    className="todo-card-date todo-card-date-btn"
+                    title="Clicca per modificare la data di inizio"
+                    onClick={() =>
+                      setDatePickerTarget({
+                        scope: 'note',
+                        noteId: fullscreenNote.id,
+                        field: 'start',
+                      })
+                    }
+                  >
+                    <CalendarDays size={13} />
+                    <span>{formatDateLabel(fullscreenNote.dateIso)}</span>
+                  </button>
+                  <div className="todo-fullscreen-status-bar" role="group" aria-label="Stato del box">
+                    {TODO_STATUS_ORDER.map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        aria-pressed={fsStatus === s}
+                        className={`todo-fullscreen-status-btn ${fsStatus === s ? 'active' : ''}`}
+                        onClick={() => moveTo(fullscreenNote.id, s)}
+                      >
+                        {STATUS_ICON[s]}
+                        <span>{TODO_STATUS_META[s].shortLabel}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="todo-fullscreen-top-actions">
+                  <button
+                    type="button"
+                    className="icon-btn-sm"
+                    title="Apri nella Giornata"
+                    aria-label="Apri nella Giornata"
+                    onClick={() => {
+                      setFullscreenNoteId(null);
+                      onOpenInGiornata(fullscreenNote);
+                    }}
+                  >
+                    <ExternalLink size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn-sm"
+                    title="Sposta nel Cestino"
+                    aria-label="Sposta nel Cestino"
+                    onClick={() => onRequestDeleteNote(fullscreenNote)}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="pill-btn tonal"
+                    style={{ height: 26, fontSize: 11.5, padding: '0 10px' }}
+                    onClick={() => setFullscreenNoteId(null)}
+                    title="Esci da tutto schermo (Esc)"
+                  >
+                    <Minimize2 size={12} /> Chiudi tutto schermo
+                  </button>
+                </div>
+              </div>
+
+              <div className="giornata-fullscreen-header">
+                <input
+                  type="text"
+                  className="todo-fullscreen-title-input"
+                  placeholder="Titolo del box..."
+                  value={fullscreenNote.title}
+                  onChange={(e) => onPatchNote(fullscreenNote.id, { title: e.target.value })}
+                />
+
+                <div className="todo-card-meta-row">
+                  <button
+                    type="button"
+                    className={`todo-priority-badge priority-${fsPriority}`}
+                    title="Clicca per cambiare priorità"
+                    onClick={() => cyclePriority(fullscreenNote)}
+                  >
+                    {PRIORITY_ICON[fsPriority]}
+                    <span>{TODO_PRIORITY_META[fsPriority].label}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`todo-due-badge ${fsDueIso ? '' : 'is-add'} ${
+                      fsOverdue ? 'overdue' : fsDueToday ? 'due-today' : ''
+                    }`}
+                    title={
+                      fsDueIso
+                        ? `Scadenza: ${formatDateLabel(fsDueIso)} (clicca per modificare)`
+                        : 'Imposta una scadenza'
+                    }
+                    onClick={() =>
+                      setDatePickerTarget({
+                        scope: 'note',
+                        noteId: fullscreenNote.id,
+                        field: 'due',
+                      })
+                    }
+                  >
+                    <CalendarClock size={12} />
+                    <span>{fsDueIso ? `Scad. ${formatShortDate(fsDueIso)}` : '+ Scadenza'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`todo-bucket-badge ${fsBucket ? '' : 'is-add'}`}
+                    title={fsBucket ? `Bucket: ${fsBucket} (clicca per cambiare)` : 'Assegna a un bucket'}
+                    onClick={() => {
+                      setBucketMenuNoteId((cur) =>
+                        cur === `fs:${fullscreenNote.id}` ? null : `fs:${fullscreenNote.id}`
+                      );
+                      setCardBucketDraft('');
+                    }}
+                  >
+                    <FolderKanban size={11} />
+                    <span>{fsBucket || '+ Bucket'}</span>
+                  </button>
+                </div>
+
+                {fsBucketDrawerOpen && (
+                  <div className="todo-card-bucket-drawer">
+                    <div className="todo-bucket-picker-chips">
+                      <button
+                        type="button"
+                        className={`todo-bucket-choice ${!fsBucket ? 'selected' : ''}`}
+                        onClick={() => assignCardBucket(fullscreenNote.id, null)}
+                      >
+                        Nessuno
+                      </button>
+                      {allBuckets.map((b) => {
+                        const isSelected =
+                          fsBucket !== null &&
+                          fsBucket.toLocaleLowerCase('it') === b.toLocaleLowerCase('it');
+                        return (
+                          <button
+                            key={b}
+                            type="button"
+                            className={`todo-bucket-choice ${isSelected ? 'selected' : ''}`}
+                            onClick={() => assignCardBucket(fullscreenNote.id, b)}
+                          >
+                            {b}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <form
+                      className="todo-bucket-create-row"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (cardBucketDraft.trim()) assignCardBucket(fullscreenNote.id, cardBucketDraft);
+                      }}
+                    >
+                      <input
+                        type="text"
+                        className="todo-input"
+                        placeholder="Nuovo bucket..."
+                        value={cardBucketDraft}
+                        maxLength={48}
+                        onChange={(e) => setCardBucketDraft(e.target.value)}
+                      />
+                      <button
+                        type="submit"
+                        className="todo-add-item-btn"
+                        disabled={!cardBucketDraft.trim()}
+                        title="Crea e assegna bucket"
+                        aria-label="Crea e assegna bucket"
+                      >
+                        <Plus size={14} />
+                      </button>
+                    </form>
+                  </div>
+                )}
+
+                {fsItems.length > 0 && (
+                  <div className="todo-progress" aria-label={`${fsChecked} di ${fsItems.length} completate`}>
+                    <div className="todo-progress-track">
+                      <div className="todo-progress-fill" style={{ width: `${fsPct}%` }} />
+                    </div>
+                    <span className="todo-progress-label">
+                      {fsChecked}/{fsItems.length}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className="giornata-fullscreen-body todo-fullscreen-body">
+                <ul className="todo-items">
+                  {fsItems.map((item) => (
+                    <li key={item.index} className={item.checked ? 'checked' : ''}>
+                      <button
+                        type="button"
+                        className="todo-check"
+                        role="checkbox"
+                        aria-checked={item.checked}
+                        aria-label={item.text || 'Voce'}
+                        onClick={() => {
+                          const next = setChecklistItemChecked(
+                            fullscreenNote.contentHtml,
+                            item.index,
+                            !item.checked
+                          );
+                          if (next !== null) onPatchNote(fullscreenNote.id, { contentHtml: next });
+                        }}
+                      >
+                        {item.checked && <Check size={12} strokeWidth={3} />}
+                      </button>
+                      <span className="todo-item-text">{item.text || '—'}</span>
+                      <button
+                        type="button"
+                        className="todo-item-remove"
+                        title="Elimina voce"
+                        aria-label={`Elimina ${item.text || 'voce'}`}
+                        onClick={() => {
+                          const next = removeChecklistItem(fullscreenNote.contentHtml, item.index);
+                          if (next !== null) onPatchNote(fullscreenNote.id, { contentHtml: next });
+                        }}
+                      >
+                        <X size={13} />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+
+                <form
+                  className="todo-add-item"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    submitItem(fullscreenNote);
+                  }}
+                >
+                  <input
+                    type="text"
+                    className="todo-input"
+                    placeholder="Aggiungi voce"
+                    value={itemDrafts[fullscreenNote.id] || ''}
+                    onChange={(e) =>
+                      setItemDrafts((d) => ({ ...d, [fullscreenNote.id]: e.target.value }))
+                    }
+                  />
+                  <button
+                    type="submit"
+                    className="todo-add-item-btn"
+                    disabled={!(itemDrafts[fullscreenNote.id] || '').trim()}
+                    title="Aggiungi voce"
+                    aria-label="Aggiungi voce"
+                  >
+                    <Plus size={15} />
+                  </button>
+                </form>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       <M3DatePickerDialog
         open={Boolean(datePickerTarget)}

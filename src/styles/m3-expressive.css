@@ -11125,3 +11125,82 @@ html.pwa-standalone #root {
     display: none;
   }
 }
+
+/* To-Do Fullscreen View (reuses .giornata-fullscreen-* M3 Expressive shell) */
+.todo-fullscreen-sheet {
+  --col-color: var(--todo-c-todo);
+}
+.todo-fullscreen-sheet.status-in_progress { --col-color: var(--todo-c-progress); }
+.todo-fullscreen-sheet.status-done { --col-color: var(--todo-c-done); }
+.todo-fullscreen-title-input {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.25;
+  padding: 2px 0 8px;
+  outline: none;
+}
+.todo-fullscreen-title-input::placeholder {
+  color: var(--text-muted);
+}
+.todo-fullscreen-top-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.todo-fullscreen-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.todo-fullscreen-status-bar {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--surface-container-high);
+  gap: 2px;
+}
+.todo-fullscreen-status-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.todo-fullscreen-status-btn.active {
+  background: var(--surface-sheet);
+  color: var(--col-color);
+  box-shadow: var(--shadow-sm);
+}
+.todo-fullscreen-body .todo-items {
+  gap: 8px;
+}
+.todo-fullscreen-body .todo-items li {
+  font-size: 14.5px;
+  line-height: 1.5;
+  padding: 4px 6px;
+  border-radius: 10px;
+}
+.todo-fullscreen-body .todo-items li:hover {
+  background: var(--surface-container-low);
+}
+.todo-fullscreen-body .todo-add-item {
+  margin-top: 14px;
+}
+.todo-fullscreen-body .todo-input {
+  font-size: 14px;
+  padding: 9px 12px;
+}
