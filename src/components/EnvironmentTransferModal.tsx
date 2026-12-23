@@ -4,9 +4,9 @@ import { M3Select } from './M3Select';
 import type { Note, Section, WorkspaceEnvironment } from '../types';
 
 export type EnvironmentTransferSource =
-  | { kind: 'section'; id: string }
-  | { kind: 'note'; id: string; draft?: Note; saveDraft?: () => Promise<void> | undefined }
-  | { kind: 'block'; id: string; blockIndex: number; sourceHtml?: string };
+  | { kind: 'section'; id: string; initialMode?: 'move' | 'copy' }
+  | { kind: 'note'; id: string; draft?: Note; saveDraft?: () => Promise<void> | undefined; initialMode?: 'move' | 'copy' }
+  | { kind: 'block'; id: string; blockIndex: number; sourceHtml?: string; initialMode?: 'move' | 'copy' };
 
 export interface EnvironmentTransferTarget {
   environmentId: string;
@@ -27,7 +27,7 @@ interface Props {
 export function EnvironmentTransferModal({
   source, title, environments, sections, notes, onClose, onTransfer,
 }: Props) {
-  const [mode, setMode] = useState<'move' | 'copy'>('move');
+  const [mode, setMode] = useState<'move' | 'copy'>(source.initialMode || 'move');
   const [environmentId, setEnvironmentId] = useState(environments[0]?.id || '');
   const activeSections = useMemo(
     () => sections.filter((section) => !section.deleted),

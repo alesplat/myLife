@@ -14,6 +14,7 @@ import {
   MoreVertical,
   ChevronDown,
   Layers,
+  ListTodo,
   Menu,
   Palette,
   Pencil,
@@ -65,6 +66,11 @@ interface SidebarProps {
   onToggleCollapse?: () => void;
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
+  isTodoView?: boolean;
+  todoCount?: number;
+  todoColor?: SectionColorKey;
+  onSelectTodo?: () => void;
+  onChangeTodoColor?: (color: SectionColorKey) => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -98,6 +104,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onToggleCollapse,
   mobileOpen = false,
   onCloseMobile,
+  isTodoView = false,
+  todoCount = 0,
+  todoColor = 'teal',
+  onSelectTodo,
+  onChangeTodoColor,
 }) => {
   const [showEnvMenu, setShowEnvMenu] = useState(false);
   const [renamingEnvId, setRenamingEnvId] = useState<string | null>(null);
@@ -495,7 +506,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="section-list">
         {sections.map((section) => {
           const isPinned = section.isDefault || section.id === 'giornata';
-          const isActive = !isTrashView && section.id === activeSectionId;
+          const isActive = !isTrashView && !isTodoView && section.id === activeSectionId;
           const palette = SECTION_PALETTES[section.color] || SECTION_PALETTES.sage;
           const count = countFor(section.id);
           const isDragging = draggedId === section.id;
@@ -504,8 +515,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           const isNoteDropTarget = noteDropSectionId === section.id;
 
           return (
+            <React.Fragment key={section.id}>
             <div
-              key={section.id}
               draggable={!isPinned && !bulk.selected}
               className={`section-item ${bulk.selected?.has(section.id) ? 'bulk-item-selected' : ''} ${isActive ? 'active' : ''} ${!isPinned ? 'draggable' : ''} ${
                 isDragging ? 'dragging' : ''
@@ -772,6 +783,83 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
               )}
             </div>
+            {section.id === 'giornata' && onSelectTodo && (() => {
+              const todoPalette = SECTION_PALETTES[todoColor] || SECTION_PALETTES.teal;
+              return (
+                <div
+                  className={`section-item todo-sidebar-item ${isTodoView ? 'active' : ''}`}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
+                    onSelectTodo();
+                    setShowExportMenu(false);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onSelectTodo();
+                    }
+                  }}
+                >
+                  <ListTodo size={15} style={{ flexShrink: 0, color: todoPalette.dot }} />
+                  <span className="section-name">To-Do</span>
+                  {onChangeTodoColor && (
+                    <button
+                      type="button"
+                      data-section-menu-trigger="__todo__"
+                      className={`section-color-btn ${colorMenuSectionId === '__todo__' ? 'open' : ''}`}
+                      title="Cambia colore sezione"
+                      aria-label="Cambia colore per To-Do"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setColorMenuSectionId((cur) => (cur === '__todo__' ? null : '__todo__'));
+                      }}
+                    >
+                      <Palette size={12} />
+                    </button>
+                  )}
+                  <span className="section-count">{todoCount}</span>
+
+                  {colorMenuSectionId === '__todo__' && onChangeTodoColor && (
+                    <div
+                      ref={colorMenuRef}
+                      className="section-color-popover"
+                      role="dialog"
+                      aria-label="Opzioni per To-Do"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="section-color-popover-title">Colore «To-Do»</div>
+                      <div className="section-color-grid">
+                        {SECTION_COLOR_LIST.map((pal) => {
+                          const isSelected = todoColor === pal.key;
+                          return (
+                            <button
+                              key={pal.key}
+                              type="button"
+                              className={`section-color-swatch ${isSelected ? 'selected' : ''}`}
+                              style={{ background: pal.dot }}
+                              title={pal.label}
+                              aria-label={pal.label}
+                              aria-pressed={isSelected}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onChangeTodoColor(pal.key);
+                                setColorMenuSectionId(null);
+                              }}
+                            >
+                              {isSelected && <Check size={11} strokeWidth={3} color="#ffffff" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+            </React.Fragment>
           );
         })}
 

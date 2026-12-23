@@ -72,6 +72,14 @@ export {
   type DriveSyncMode,
 };
 
+export interface PendingSyncSummary {
+  notesCount: number;
+  sectionsCount: number;
+  purgedCount: number;
+  hasUiChanges: boolean;
+  total: number;
+}
+
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
@@ -355,6 +363,23 @@ function normalizeEnvironmentPreferences(raw: Partial<EnvironmentPreferences>): 
   }
   if (raw.giornataColor && Object.prototype.hasOwnProperty.call(SECTION_PALETTES, raw.giornataColor)) {
     values.giornataColor = raw.giornataColor;
+  }
+  if (raw.todoColor && Object.prototype.hasOwnProperty.call(SECTION_PALETTES, raw.todoColor)) {
+    values.todoColor = raw.todoColor;
+  }
+  if (Array.isArray(raw.todoBuckets)) {
+    const seen = new Set<string>();
+    const clean: string[] = [];
+    for (const item of raw.todoBuckets) {
+      if (typeof item !== 'string') continue;
+      const trimmed = item.trim().replace(/\s+/g, ' ').slice(0, 48);
+      if (!trimmed) continue;
+      const key = trimmed.toLocaleLowerCase('it');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      clean.push(trimmed);
+    }
+    values.todoBuckets = clean;
   }
   if (raw.uiFontScale === 'small' || raw.uiFontScale === 'default' || raw.uiFontScale === 'large') {
     values.uiFontScale = raw.uiFontScale;
@@ -997,6 +1022,31 @@ export const backend = {
       Object.keys(memDirty.purgedSections).length > 0 ||
       Object.keys(memDirty.purgedNotes).length > 0
     );
+  },
+
+  getPendingSyncSummary(): PendingSyncSummary {
+    if (isTauriRuntime()) {
+      return {
+        notesCount: 0,
+        sectionsCount: 0,
+        purgedCount: 0,
+        hasUiChanges: false,
+        total: desktopDrivePending ? 1 : 0,
+      };
+    }
+    const notesCount = Object.keys(memDirty.notes).length;
+    const sectionsCount = Object.keys(memDirty.sections).length;
+    const purgedCount =
+      Object.keys(memDirty.purgedNotes).length + Object.keys(memDirty.purgedSections).length;
+    const hasUiChanges = memDirty.uiSettingsRev > 0;
+    const rawTotal = notesCount + sectionsCount + purgedCount + (hasUiChanges ? 1 : 0);
+    return {
+      notesCount,
+      sectionsCount,
+      purgedCount,
+      hasUiChanges,
+      total: rawTotal > 0 ? rawTotal : pendingWebWrites > 0 ? 1 : 0,
+    };
   },
 
   getUiSettings(): UiSettings {

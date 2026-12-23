@@ -38,6 +38,9 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Run automated tests
+        run: npm test
+
       - name: Resolve release tag
         id: meta
         shell: pwsh

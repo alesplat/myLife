@@ -282,7 +282,11 @@ function sanitizeNode(node: Node, doc: Document): void {
     }
 
     if (tag === 'a') {
-      if (el.hasAttribute('href')) {
+      const hrefVal = el.getAttribute('href') || '';
+      if (hrefVal.startsWith('#mylife-note=')) {
+        el.removeAttribute('target');
+        el.removeAttribute('rel');
+      } else if (el.hasAttribute('href')) {
         el.setAttribute('rel', 'noopener noreferrer');
         if (el.getAttribute('target') !== '_blank') {
           el.setAttribute('target', '_blank');

@@ -130,7 +130,12 @@ impl Database {
                 default_font_size INTEGER,
                 default_font_family TEXT,
                 default_line_height TEXT,
-                calendar_cancelled_at TEXT
+                calendar_cancelled_at TEXT,
+                todo_status TEXT,
+                todo_due_date TEXT,
+                todo_priority TEXT,
+                todo_bucket TEXT,
+                created_in_todo INTEGER
             );
             CREATE INDEX IF NOT EXISTS idx_notes_section_date ON notes(section_id, date_iso);
             CREATE INDEX IF NOT EXISTS idx_notes_deleted_created ON notes(deleted, created_at DESC, id ASC);
@@ -231,6 +236,36 @@ impl Database {
             "notes",
             "calendar_cancelled_at",
             "ALTER TABLE notes ADD COLUMN calendar_cancelled_at TEXT",
+        )?;
+        ensure_column(
+            &conn,
+            "notes",
+            "todo_status",
+            "ALTER TABLE notes ADD COLUMN todo_status TEXT",
+        )?;
+        ensure_column(
+            &conn,
+            "notes",
+            "todo_due_date",
+            "ALTER TABLE notes ADD COLUMN todo_due_date TEXT",
+        )?;
+        ensure_column(
+            &conn,
+            "notes",
+            "todo_priority",
+            "ALTER TABLE notes ADD COLUMN todo_priority TEXT",
+        )?;
+        ensure_column(
+            &conn,
+            "notes",
+            "todo_bucket",
+            "ALTER TABLE notes ADD COLUMN todo_bucket TEXT",
+        )?;
+        ensure_column(
+            &conn,
+            "notes",
+            "created_in_todo",
+            "ALTER TABLE notes ADD COLUMN created_in_todo INTEGER",
         )?;
 
         Ok(())
@@ -481,10 +516,10 @@ impl Database {
 
     fn list_notes_on(conn: &Connection, include_deleted: bool) -> Result<Vec<Note>, String> {
         let sql = if include_deleted {
-            "SELECT id, section_id, date_iso, title, content_html, linked_event_json, sort_order, sync_group_id, created_at, updated_at, deleted, deleted_at, pinned, environment_id, default_font_size, default_font_family, default_line_height, calendar_cancelled_at
+            "SELECT id, section_id, date_iso, title, content_html, linked_event_json, sort_order, sync_group_id, created_at, updated_at, deleted, deleted_at, pinned, environment_id, default_font_size, default_font_family, default_line_height, calendar_cancelled_at, todo_status, todo_due_date, todo_priority, todo_bucket, created_in_todo
              FROM notes ORDER BY created_at DESC, id ASC"
         } else {
-            "SELECT id, section_id, date_iso, title, content_html, linked_event_json, sort_order, sync_group_id, created_at, updated_at, deleted, deleted_at, pinned, environment_id, default_font_size, default_font_family, default_line_height, calendar_cancelled_at
+            "SELECT id, section_id, date_iso, title, content_html, linked_event_json, sort_order, sync_group_id, created_at, updated_at, deleted, deleted_at, pinned, environment_id, default_font_size, default_font_family, default_line_height, calendar_cancelled_at, todo_status, todo_due_date, todo_priority, todo_bucket, created_in_todo
              FROM notes WHERE deleted = 0 ORDER BY created_at DESC, id ASC"
         };
         let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
@@ -513,6 +548,11 @@ impl Database {
                     default_font_family: row.get(15).ok().flatten(),
                     default_line_height: row.get(16).ok().flatten(),
                     calendar_cancelled_at: row.get(17)?,
+                    todo_status: row.get(18).ok().flatten(),
+                    todo_due_date: row.get(19).ok().flatten(),
+                    todo_priority: row.get(20).ok().flatten(),
+                    todo_bucket: row.get(21).ok().flatten(),
+                    created_in_todo: row.get::<_, Option<i64>>(22).ok().flatten().map(|v| v != 0),
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -535,8 +575,8 @@ impl Database {
             .as_ref()
             .and_then(|ev| serde_json::to_string(ev).ok());
         conn.execute(
-            "INSERT INTO notes (id, section_id, date_iso, title, content_html, linked_event_json, sort_order, sync_group_id, created_at, updated_at, deleted, deleted_at, pinned, environment_id, default_font_size, default_font_family, default_line_height, calendar_cancelled_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+            "INSERT INTO notes (id, section_id, date_iso, title, content_html, linked_event_json, sort_order, sync_group_id, created_at, updated_at, deleted, deleted_at, pinned, environment_id, default_font_size, default_font_family, default_line_height, calendar_cancelled_at, todo_status, todo_due_date, todo_priority, todo_bucket, created_in_todo)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
              ON CONFLICT(id) DO UPDATE SET
                section_id = excluded.section_id,
                date_iso = excluded.date_iso,
@@ -553,7 +593,12 @@ impl Database {
                default_font_size = excluded.default_font_size,
                default_font_family = excluded.default_font_family,
                default_line_height = excluded.default_line_height,
-               calendar_cancelled_at = excluded.calendar_cancelled_at",
+               calendar_cancelled_at = excluded.calendar_cancelled_at,
+               todo_status = excluded.todo_status,
+               todo_due_date = excluded.todo_due_date,
+               todo_priority = excluded.todo_priority,
+               todo_bucket = excluded.todo_bucket,
+               created_in_todo = excluded.created_in_todo",
             params![
                 note.id,
                 note.section_id,
@@ -572,7 +617,12 @@ impl Database {
                 note.default_font_size,
                 note.default_font_family,
                 note.default_line_height,
-                note.calendar_cancelled_at
+                note.calendar_cancelled_at,
+                note.todo_status,
+                note.todo_due_date,
+                note.todo_priority,
+                note.todo_bucket,
+                note.created_in_todo.map(|b| if b { 1 } else { 0 })
             ],
         )
         .map_err(|e| e.to_string())?;

@@ -7,10 +7,11 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useStat
 import {
   addDays,
   format,
+  isToday,
   parseISO,
   subDays,
 } from 'date-fns';
-import { RefreshCw, AlertTriangle, Cloud, History, LogOut } from 'lucide-react';
+import { RefreshCw, AlertTriangle, Cloud, CloudOff, History, LogOut, ArrowLeft, X } from 'lucide-react';
 import {
   backend,
   isTauriRuntime,
@@ -55,6 +56,12 @@ import { CalendarColumn } from './components/CalendarColumn';
 import { NoteEditor, type NotePatch } from './components/NoteEditor';
 import { GiornataFeedView } from './components/GiornataFeedView';
 import { TrashView } from './components/TrashView';
+import { TodoBoardView, type CreateTodoPayload } from './components/TodoBoardView';
+import {
+  DEFAULT_TODO_CHECKLIST_HTML,
+  getEffectiveTodoStatus,
+  resolveAutoTodoStatusOnEdit,
+} from './utils/todoChecklist';
 import type {
   EnvironmentTransferSource,
   EnvironmentTransferTarget,
@@ -155,6 +162,18 @@ interface ToastBannerState {
   onAction?: () => void;
 }
 
+interface CitationReturnSnapshot {
+  environmentId: string;
+  sectionId: string;
+  isTodoView: boolean;
+  isTrashView: boolean;
+  selectedDateIso: string;
+  activeNoteId: string | null;
+  mobileNavOpen: boolean;
+  mobileEditorOpen: boolean;
+  originLabel: string;
+}
+
 type CloudBootStage = 'booting' | 'syncing' | 'reauth' | 'network-error' | 'ready';
 
 interface DriveSyncIssue {
@@ -192,7 +211,13 @@ export const App: React.FC = () => {
     kind: BulkKind; action: BulkAction; ids: string[]; environmentId: string; sectionId: string;
   } | null>(null);
   const [activeSectionId, setActiveSectionId] = useState<string>('giornata');
-  const [isTrashView, setIsTrashView] = useState<boolean>(false);
+  const [isTrashView, setIsTrashViewRaw] = useState<boolean>(false);
+  const [isTodoView, setIsTodoView] = useState<boolean>(false);
+  // Every navigation path already resets the trash view: reuse it to leave the To-Do board too.
+  const setIsTrashView = useCallback((value: boolean) => {
+    setIsTodoView(false);
+    setIsTrashViewRaw(value);
+  }, []);
   const [selectedDateIso, setSelectedDateIso] = useState<string>(() =>
     format(new Date(), 'yyyy-MM-dd')
   );
@@ -213,6 +238,7 @@ export const App: React.FC = () => {
   const [transferSource, setTransferSource] = useState<EnvironmentTransferSource | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
   const [toast, setToast] = useState<ToastBannerState | null>(null);
+  const [citationBackStack, setCitationBackStack] = useState<CitationReturnSnapshot[]>([]);
 
   const [authLoading, setAuthLoading] = useState<'google' | 'microsoft' | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -269,7 +295,24 @@ export const App: React.FC = () => {
     return [...byId.values()];
   }, []);
 
-  const [lastSyncedLabel, setLastSyncedLabel] = useState<string | null>(null);
+  const [lastSyncedAtIso, setLastSyncedAtIso] = useState<string | null>(null);
+  const lastSyncedLabel = useMemo(() => {
+    if (!lastSyncedAtIso) return null;
+    try {
+      const d = parseISO(lastSyncedAtIso);
+      return isToday(d) ? format(d, 'HH:mm:ss') : format(d, 'dd/MM HH:mm');
+    } catch {
+      return null;
+    }
+  }, [lastSyncedAtIso]);
+  const lastSyncedFullLabel = useMemo(() => {
+    if (!lastSyncedAtIso) return null;
+    try {
+      return format(parseISO(lastSyncedAtIso), 'dd/MM/yyyy HH:mm:ss');
+    } catch {
+      return null;
+    }
+  }, [lastSyncedAtIso]);
   const [syncDiagnostics, setSyncDiagnostics] = useState<{
     driveFileId: string;
     sectionsCount: number;
@@ -1191,7 +1234,7 @@ export const App: React.FC = () => {
         clearDriveSyncIssue();
         setAuthError(null);
         setCloudBootError(null);
-        setLastSyncedLabel(format(parseISO(res.syncedAt), 'HH:mm:ss'));
+        setLastSyncedAtIso(res.syncedAt);
         setSyncDiagnostics({
           driveFileId: res.driveFileId,
           sectionsCount: res.sectionsCount,
@@ -1486,7 +1529,7 @@ export const App: React.FC = () => {
             lastSyncCompletedMsRef.current = Date.now();
             setSyncState('synced');
             clearDriveSyncIssue();
-            setLastSyncedLabel(format(parseISO(res.syncedAt), 'HH:mm:ss'));
+            setLastSyncedAtIso(res.syncedAt);
             setSyncDiagnostics({
               driveFileId: res.driveFileId,
               sectionsCount: res.sectionsCount,
@@ -2182,9 +2225,12 @@ export const App: React.FC = () => {
     });
   }, [activeEnvironment.id, activeSection.id, isTrashView]);
 
+  const activeTodoColor: SectionColorKey = activeEnvironment.preferences?.todoColor || 'teal';
+  const activeThemeColor: SectionColorKey = isTodoView ? activeTodoColor : activeSection.color;
+
   // Dynamic M3 Expressive section tonal CSS variables
   const accentVars = useMemo(() => {
-    const pal = SECTION_PALETTES[activeSection.color] || SECTION_PALETTES.slate;
+    const pal = SECTION_PALETTES[activeThemeColor] || SECTION_PALETTES.slate;
     const mode = theme === 'dark' ? pal.dark : pal.light;
     return {
       '--accent': mode.primary,
@@ -2192,13 +2238,13 @@ export const App: React.FC = () => {
       '--accent-on-container': mode.onContainer,
       '--accent-subtle': mode.subtle,
     } as React.CSSProperties;
-  }, [activeSection.color, theme]);
+  }, [activeThemeColor, theme]);
 
   // Apply adaptive (active section) or static tonal surface colors + active section accent to root
   // so top bar, sidebar, cards, modals AND portaled popovers (AI bubble, menus) always match
   useEffect(() => {
     const effectiveSurfaceColor: StaticSurfaceColor =
-      surfaceTintMode === 'static' ? staticSurfaceColor : activeSection.color;
+      surfaceTintMode === 'static' ? staticSurfaceColor : activeThemeColor;
     const vars = buildSurfaceThemeVars(effectiveSurfaceColor, theme);
     const root = document.documentElement;
     for (const [k, v] of Object.entries(vars)) {
@@ -2219,7 +2265,7 @@ export const App: React.FC = () => {
       themeMeta.content = surfaceBg;
       document.head.appendChild(themeMeta);
     }
-  }, [surfaceTintMode, staticSurfaceColor, activeSection.color, theme, accentVars]);
+  }, [surfaceTintMode, staticSurfaceColor, activeThemeColor, theme, accentVars]);
 
   const isGiornataActive = isPinnedSection(activeSection);
 
@@ -2464,6 +2510,77 @@ export const App: React.FC = () => {
     ]
   );
 
+  const handleCreateTodoBucket = useCallback(
+    (rawName: string): string | null => {
+      const clean = rawName.trim().replace(/\s+/g, ' ').slice(0, 48);
+      if (!clean) return null;
+      const existing = activeEnvironmentRef.current.preferences?.todoBuckets || [];
+      const match = existing.find(
+        (b) => b.toLocaleLowerCase('it') === clean.toLocaleLowerCase('it')
+      );
+      if (match) return match;
+      updateEnvironmentPreferences({ todoBuckets: [...existing, clean] });
+      return clean;
+    },
+    [updateEnvironmentPreferences]
+  );
+
+  const handleCreateTodo = useCallback(
+    async ({ status, title, dateIso, todoDueDate, todoPriority, todoBucket }: CreateTodoPayload) => {
+      const resolvedBucket = todoBucket ? handleCreateTodoBucket(todoBucket) : null;
+      const now = nextUpdatedAt();
+      const newNote: Note = {
+        id: createId('note'),
+        sectionId: 'giornata',
+        environmentId: activeEnvironment.id,
+        dateIso: dateIso || format(new Date(), 'yyyy-MM-dd'),
+        title,
+        contentHtml: DEFAULT_TODO_CHECKLIST_HTML,
+        linkedEvent: null,
+        todoStatus: status,
+        todoDueDate: todoDueDate || null,
+        todoPriority: todoPriority || 'medium',
+        todoBucket: resolvedBucket,
+        createdInTodo: true,
+        defaultFontSize: defaultNoteFontSize,
+        defaultFontFamily: defaultNoteFontFamily,
+        defaultLineHeight: defaultNoteLineHeight,
+        createdAt: now,
+        updatedAt: now,
+        deleted: false,
+        deletedAt: null,
+      };
+      const nextNotes = sortNotesDeterministic([newNote, ...allNotesRef.current]);
+      allNotesRef.current = nextNotes;
+      setAllNotes(nextNotes);
+      uncreatedNotes.current.add(newNote.id);
+      await persistNoteDraft(newNote, async () => {
+        const saved = await backend.upsertNote(newNote);
+        uncreatedNotes.current.delete(newNote.id);
+        return saved;
+      });
+    },
+    [
+      activeEnvironment.id,
+      defaultNoteFontSize,
+      defaultNoteFontFamily,
+      defaultNoteLineHeight,
+      handleCreateTodoBucket,
+      persistNoteDraft,
+    ]
+  );
+
+  const todoCount = useMemo(
+    () =>
+      notes.filter(
+        (n) =>
+          (n.environmentId || DEFAULT_ENVIRONMENT_ID) === activeEnvironment.id &&
+          getEffectiveTodoStatus(n) !== null &&
+          getEffectiveTodoStatus(n) !== 'done'
+      ).length,
+    [notes, activeEnvironment.id]
+  );
+
   const handleSortNotes = useCallback(
     async (mode: Exclude<NoteSortMode, 'manual'>) => {
       // The chosen sort applies ONLY to unpinned notes; pinned notes keep their manual order
@@ -2589,9 +2706,14 @@ export const App: React.FC = () => {
   // (avoiding React 18/19 batched-updater races) and persists all touched notes in one atomic
   // backend revision so Google Drive sync can never upload half-propagated state.
   const handlePatchNote = useCallback(
-    (noteId: string, patch: NotePatch) => {
+    (noteId: string, rawPatch: NotePatch) => {
       const cur = allNotesRef.current.find((n) => n.id === noteId);
       const updatedAt = nextUpdatedAt(cur?.updatedAt);
+      let patch = rawPatch;
+      if (cur && rawPatch.contentHtml !== undefined && rawPatch.todoStatus === undefined) {
+        const autoStatus = resolveAutoTodoStatusOnEdit(cur, rawPatch.contentHtml);
+        if (autoStatus) patch = { ...rawPatch, todoStatus: autoStatus };
+      }
 
       const { nextNotes, primaryNote } = computeSyncedNotePatches(
         allNotesRef.current,
@@ -2616,6 +2738,43 @@ export const App: React.FC = () => {
       }).catch(() => {});
     },
     [persistNoteDraft]
+  );
+
+  const handleRequestDeleteTodoBucket = useCallback(
+    (bucketName: string) => {
+      const targetKey = bucketName.trim().toLocaleLowerCase('it');
+      if (!targetKey) return;
+      const envId = activeEnvironmentRef.current.id;
+      const linkedNotes = allNotesRef.current.filter(
+        (n) =>
+          !n.deleted &&
+          (n.environmentId || DEFAULT_ENVIRONMENT_ID) === envId &&
+          (n.todoBucket || '').trim().toLocaleLowerCase('it') === targetKey
+      );
+      const count = linkedNotes.length;
+      const msg =
+        count > 0
+          ? `${count === 1 ? 'Il box collegato resterà' : `I ${count} box collegati resteranno`} nel To-Do senza alcun bucket assegnato.`
+          : 'Il bucket è vuoto e verrà rimosso da questo ambiente.';
+      setConfirmDialog({
+        title: `Eliminare il bucket «${bucketName}»?`,
+        message: msg,
+        confirmLabel: 'Elimina bucket',
+        danger: true,
+        onConfirm: () => {
+          const existing = activeEnvironmentRef.current.preferences?.todoBuckets || [];
+          const nextBuckets = existing.filter(
+            (b) => b.trim().toLocaleLowerCase('it') !== targetKey
+          );
+          updateEnvironmentPreferences({ todoBuckets: nextBuckets });
+          for (const n of linkedNotes) {
+            handlePatchNote(n.id, { todoBucket: null });
+          }
+          showToast(`Bucket «${bucketName}» eliminato`);
+        },
+      });
+    },
+    [handlePatchNote, showToast, updateEnvironmentPreferences]
   );
 
   // Move Note to another section seamlessly
@@ -3171,6 +3330,170 @@ export const App: React.FC = () => {
     },
     [activeEnvironment.id, getNoteEnvironmentId]
   );
+
+  const citationNavContextRef = useRef({
+    environmentId: activeEnvironment.id,
+    sectionId: activeSectionId,
+    isTodoView,
+    isTrashView,
+    selectedDateIso,
+    activeNoteId,
+    mobileNavOpen,
+    mobileEditorOpen,
+    activeSectionName: activeSection.name,
+  });
+  citationNavContextRef.current = {
+    environmentId: activeEnvironment.id,
+    sectionId: activeSectionId,
+    isTodoView,
+    isTrashView,
+    selectedDateIso,
+    activeNoteId,
+    mobileNavOpen,
+    mobileEditorOpen,
+    activeSectionName: activeSection.name,
+  };
+
+  const handleCitationGoBack = useCallback(() => {
+    if (citationBackStack.length === 0) return;
+    const target = citationBackStack[citationBackStack.length - 1];
+    setCitationBackStack((prev) => prev.slice(0, -1));
+
+    if (target.environmentId !== activeEnvironment.id) {
+      userSwitchedEnvInSessionRef.current = true;
+      setActiveEnvironmentId(target.environmentId);
+    }
+    if (target.isTodoView) {
+      setIsTrashViewRaw(false);
+      setIsTodoView(true);
+    } else if (target.isTrashView) {
+      setIsTodoView(false);
+      setIsTrashViewRaw(true);
+    } else {
+      setIsTrashView(false);
+    }
+    setActiveSectionId(target.sectionId);
+    setSelectedDateIso(target.selectedDateIso);
+    setActiveNoteId(target.activeNoteId);
+    setMobileNavOpen(target.mobileNavOpen);
+    setMobileEditorOpen(target.mobileEditorOpen);
+    if (!target.isTodoView && !target.isTrashView && target.activeNoteId) {
+      setSearchJumpTarget({
+        noteId: target.activeNoteId,
+        query: '',
+        token: Date.now(),
+      });
+    }
+  }, [activeEnvironment.id, citationBackStack, setIsTrashView]);
+
+  // Global handler for clickable internal note/date-box citations (#mylife-note=<id>)
+  // and external links inside contentEditable ProseMirror editors (where native <a> navigation is disabled).
+  useEffect(() => {
+    const handleCitationClick = (e: MouseEvent) => {
+      if (e.button !== 0 || e.shiftKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const anchor = target?.closest('a[href]') as HTMLAnchorElement | null;
+      if (!anchor) return;
+      const rawHref = (anchor.getAttribute('href') || '').trim();
+      if (!rawHref) return;
+
+      if (rawHref.startsWith('#mylife-note=')) {
+        e.preventDefault();
+        e.stopPropagation();
+        const rawId = rawHref.slice('#mylife-note='.length);
+        if (!rawId) return;
+        let noteId = rawId;
+        try {
+          noteId = decodeURIComponent(rawId);
+        } catch {
+          // keep rawId
+        }
+        const found = allNotesRef.current.find((n) => n.id === noteId);
+        if (!found || found.deleted) {
+          showToast('La nota citata è stata eliminata o si trova nel Cestino');
+          return;
+        }
+
+        const ctx = citationNavContextRef.current;
+        const originDomNoteId =
+          anchor.closest('[data-note-id]')?.getAttribute('data-note-id') || null;
+        const originNoteId =
+          ctx.isTodoView || ctx.isTrashView
+            ? ctx.activeNoteId
+            : originDomNoteId || ctx.activeNoteId;
+        const originNote = originNoteId
+          ? allNotesRef.current.find((n) => n.id === originNoteId && !n.deleted) || null
+          : null;
+        const targetEnvId = getNoteEnvironmentId(found);
+        const isSameSpot =
+          !ctx.isTodoView &&
+          !ctx.isTrashView &&
+          targetEnvId === ctx.environmentId &&
+          found.sectionId === ctx.sectionId &&
+          found.id === originNoteId;
+
+        if (!isSameSpot) {
+          let originLabel = ctx.activeSectionName || 'Nota';
+          if (ctx.isTodoView) {
+            originLabel = 'To-Do';
+          } else if (ctx.isTrashView) {
+            originLabel = 'Cestino';
+          } else if (ctx.sectionId === 'giornata') {
+            if (originNote?.title?.trim()) {
+              originLabel = originNote.title.trim();
+            } else if (originNote?.dateIso) {
+              try {
+                originLabel = `Giornata (${format(parseISO(originNote.dateIso), 'dd/MM/yyyy')})`;
+              } catch {
+                originLabel = 'Giornata';
+              }
+            } else {
+              originLabel = 'Giornata';
+            }
+          } else if (originNote?.title?.trim()) {
+            originLabel = originNote.title.trim();
+          }
+
+          setCitationBackStack((prev) => [
+            ...prev.slice(-19),
+            {
+              environmentId: ctx.environmentId,
+              sectionId: ctx.sectionId,
+              isTodoView: ctx.isTodoView,
+              isTrashView: ctx.isTrashView,
+              selectedDateIso: originNote?.dateIso || ctx.selectedDateIso,
+              activeNoteId: originNoteId,
+              mobileNavOpen: ctx.mobileNavOpen,
+              mobileEditorOpen: ctx.mobileEditorOpen,
+              originLabel,
+            },
+          ]);
+        }
+
+        handleJumpToNote(found);
+        return;
+      }
+
+      // Preserve opening external links when clicking inside TipTap (contentEditable suppresses default <a> navigation)
+      if (anchor.closest('.ProseMirror[contenteditable="true"]')) {
+        if (window.getSelection()?.toString()) return;
+        const lower = rawHref.toLowerCase();
+        if (
+          lower.startsWith('https://') ||
+          lower.startsWith('http://') ||
+          lower.startsWith('mailto:') ||
+          lower.startsWith('tel:') ||
+          lower.startsWith('msteams:')
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          window.open(rawHref, '_blank', 'noopener,noreferrer');
+        }
+      }
+    };
+    document.addEventListener('click', handleCitationClick, true);
+    return () => document.removeEventListener('click', handleCitationClick, true);
+  }, [getNoteEnvironmentId, handleJumpToNote, showToast]);
 
   const handleEnvironmentTransfer = async (
     source: EnvironmentTransferSource,
@@ -4107,6 +4430,15 @@ export const App: React.FC = () => {
     [scheduleDriveSync, updateEnvironmentPreferences]
   );
 
+  const handleChangeTodoColor = useCallback(
+    (color: SectionColorKey) => {
+      const currentColor = activeEnvironmentRef.current.preferences?.todoColor ?? 'teal';
+      if (currentColor === color) return;
+      updateEnvironmentPreferences({ todoColor: color });
+    },
+    [updateEnvironmentPreferences]
+  );
+
   const handleRenameSection = useCallback(
     async (sectionId: string, nextName: string) => {
       const trimmed = nextName.trim();
@@ -4566,7 +4898,7 @@ export const App: React.FC = () => {
       setCloudBootError(null);
       setCloudBootStage('ready');
       setSyncState('idle');
-      setLastSyncedLabel(null);
+      setLastSyncedAtIso(null);
     }
   }, [clearDriveSyncIssue, runGoogleDriveSync, showToast]);
 
@@ -4583,6 +4915,9 @@ export const App: React.FC = () => {
     );
   }
 
+  const pendingSyncSummary = auth.google.connected
+    ? backend.getPendingSyncSummary()
+    : { notesCount: 0, sectionsCount: 0, purgedCount: 0, hasUiChanges: false, total: 0 };
   const hasPendingDriveChanges = auth.google.connected && backend.hasDirtyChanges();
   const pendingDriveMessage = !online
     ? 'Modifiche in attesa di connessione.'
@@ -4721,11 +5056,13 @@ export const App: React.FC = () => {
     >
       <TopBar
         auth={auth}
+        online={online}
         syncState={syncState}
         lastSyncedLabel={lastSyncedLabel}
         needsReconnect={googleSessionExpired}
         needsPermission={driveSyncIssue?.kind === 'permission'}
         pendingSync={hasPendingDriveChanges}
+        pendingSyncCount={pendingSyncSummary.total}
         onSyncNow={handleSyncNow}
         onOpenSearch={() => setShowSearch(true)}
         onOpenSettings={(tab = 'preferences') => {
@@ -4782,6 +5119,19 @@ export const App: React.FC = () => {
         </Suspense>
       )}
 
+      {auth.google.connected && !online && !driveSyncIssue && (
+        <div className="sync-reauth-banner sync-offline-banner" role="status">
+          <div className="sync-reauth-banner-text">
+            <CloudOff size={14} style={{ flexShrink: 0 }} />
+            <span>
+              {pendingSyncSummary.total > 0
+                ? `Sei offline · ${pendingSyncSummary.total} ${pendingSyncSummary.total === 1 ? 'modifica salvata' : 'modifiche salvate'} sul dispositivo — si sincronizzeranno al ritorno online.`
+                : 'Sei offline · le modifiche vengono salvate sul dispositivo e sincronizzate al ritorno online.'}
+            </span>
+          </div>
+        </div>
+      )}
+
       {auth.google.connected && driveSyncIssue && (
         <div
           className={`sync-reauth-banner ${driveSyncIssue.kind === 'temporary' ? 'sync-waiting-banner' : ''}`}
@@ -4810,7 +5160,7 @@ export const App: React.FC = () => {
       <div
         ref={workspaceRef}
         className={`workspace ${
-          !isTrashView && !isGiornataActive
+          !isTrashView && !isTodoView && !isGiornataActive
             ? mobileEditorOpen && activeNote
               ? 'mobile-editor-open'
               : 'mobile-list-open'
@@ -4835,6 +5185,16 @@ export const App: React.FC = () => {
           notes={notes}
           activeSectionId={activeSection.id}
           isTrashView={isTrashView}
+          isTodoView={isTodoView}
+          todoCount={todoCount}
+          todoColor={activeTodoColor}
+          onSelectTodo={() => {
+            setIsTrashViewRaw(false);
+            setIsTodoView(true);
+            setMobileNavOpen(false);
+            setMobileEditorOpen(false);
+          }}
+          onChangeTodoColor={handleChangeTodoColor}
           trashCount={trashedSections.length + trashedNotes.length}
           sortMode={sectionSortMode}
           onSortSections={handleSortSections}
@@ -4892,7 +5252,20 @@ export const App: React.FC = () => {
           />
         )}
 
-        {isTrashView ? (
+        {isTodoView ? (
+          <TodoBoardView
+            notes={notes}
+            environmentId={activeEnvironment.id}
+            defaultEnvironmentId={DEFAULT_ENVIRONMENT_ID}
+            savedBuckets={activeEnvironment.preferences?.todoBuckets || []}
+            onCreateBucket={handleCreateTodoBucket}
+            onDeleteBucket={handleRequestDeleteTodoBucket}
+            onPatchNote={handlePatchNote}
+            onCreateTodo={(payload) => { void handleCreateTodo(payload).catch(() => {}); }}
+            onOpenInGiornata={(note) => handleJumpToNote(note)}
+            onRequestDeleteNote={(note) => handleRequestDeleteNote(note)}
+          />
+        ) : isTrashView ? (
           <TrashView
             environmentName={activeEnvironment.name}
             trashedSections={trashedSections}
@@ -4919,6 +5292,13 @@ export const App: React.FC = () => {
             notesInSection={notesInActiveSection}
             allEvents={visibleEvents}
             availableGoogleCalendars={availableGoogleCalendars}
+            savedBuckets={activeEnvironment.preferences?.todoBuckets || []}
+            onCreateBucket={handleCreateTodoBucket}
+            onOpenTodo={() => {
+              setIsTrashViewRaw(false);
+              setIsTodoView(true);
+              setMobileNavOpen(false);
+            }}
             onSelectNote={setActiveNoteId}
             onPatchNote={handlePatchNote}
             getNoteSaveLabel={getNoteSaveLabel}
@@ -4936,7 +5316,7 @@ export const App: React.FC = () => {
             onUnlinkSyncedCopy={handleUnlinkSyncedCopy}
             onOpenLinkSync={openLinkSyncForNote}
             onTransferNote={environments.length > 1
-              ? (id, draft, saveDraft) => setTransferSource({ kind: 'note', id, draft, saveDraft })
+              ? (id, draft, saveDraft, initialMode) => setTransferSource({ kind: 'note', id, draft, saveDraft, initialMode })
               : undefined}
             onRequestDeleteNote={handleRequestDeleteNote}
             onDiscardEmptyNote={handleDiscardEmptyNote}
@@ -5019,6 +5399,40 @@ export const App: React.FC = () => {
           </>
         )}
       </div>
+
+      {citationBackStack.length > 0 && (() => {
+        const latestOrigin = citationBackStack[citationBackStack.length - 1];
+        return (
+          <div
+            className={`citation-return-pill${toast ? ' with-toast' : ''}`}
+            role="region"
+            aria-label="Navigazione collegamento"
+          >
+            <button
+              type="button"
+              className="citation-return-btn"
+              onClick={handleCitationGoBack}
+              title={`Torna indietro a ${latestOrigin.originLabel}`}
+            >
+              <ArrowLeft size={16} />
+              <span className="citation-return-label">Torna indietro</span>
+              {latestOrigin.originLabel && (
+                <span className="citation-return-origin">· {latestOrigin.originLabel}</span>
+              )}
+            </button>
+            <span className="citation-return-divider" aria-hidden="true" />
+            <button
+              type="button"
+              className="citation-return-close"
+              onClick={() => setCitationBackStack([])}
+              aria-label="Chiudi pulsante torna indietro"
+              title="Chiudi"
+            >
+              <X size={15} />
+            </button>
+          </div>
+        );
+      })()}
 
       {toast && (
         <div className="m3-toast" role="status" aria-live="polite">
@@ -5121,8 +5535,11 @@ export const App: React.FC = () => {
           onChangeDefaultNoteLineHeight={handleChangeDefaultNoteLineHeight}
           auth={auth}
           oauthConfig={oauthConfig}
+          online={online}
           syncState={syncState}
           lastSyncedLabel={lastSyncedLabel}
+          lastSyncedFullLabel={lastSyncedFullLabel}
+          pendingSyncSummary={pendingSyncSummary}
           syncDiagnostics={syncDiagnostics}
           error={authError}
           loadingProvider={authLoading}

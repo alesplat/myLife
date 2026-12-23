@@ -1,13 +1,14 @@
 {
   "name": "mylife",
   "private": true,
-  "version": "1.7.0",
+  "version": "2.0.0",
   "description": "myLife - App desktop leggera per gestire la giornata lavorativa in stile Material 3 Expressive",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
+    "test": "vitest run",
     "tauri": "tauri",
     "release:version": "node scripts/set-version.mjs"
   },
@@ -34,7 +35,9 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",
+    "happy-dom": "^21.0.4",
     "typescript": "^5.7.3",
-    "vite": "^6.1.0"
+    "vite": "^6.1.0",
+    "vitest": "^5.1.2"
   }
 }

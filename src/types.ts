@@ -52,6 +52,9 @@ export interface CalendarEvent {
   calendarColor?: string;
 }
 
+export type TodoStatus = 'todo' | 'in_progress' | 'done';
+export type TodoPriority = 'low' | 'medium' | 'high' | 'urgent';
+
 export interface Note {
   id: string;
   sectionId: string;
@@ -69,6 +72,16 @@ export interface Note {
   defaultFontSize?: number | null;
   defaultFontFamily?: string | null;
   defaultLineHeight?: string | null;
+  /** Optional workflow column in the To-Do board ('todo' | 'in_progress' | 'done') */
+  todoStatus?: TodoStatus | null;
+  /** Optional due date (YYYY-MM-DD) for To-Do boxes */
+  todoDueDate?: string | null;
+  /** Priority level for To-Do boxes (defaults to 'medium') */
+  todoPriority?: TodoPriority | null;
+  /** Optional topic bucket for To-Do boxes (null/undefined = no bucket) */
+  todoBucket?: string | null;
+  /** True when the box was created from the To-Do board (renders with To-Do card UI in Giornata too) */
+  createdInTodo?: boolean;
   createdAt: string;
   updatedAt: string;
   deleted?: boolean;
@@ -133,6 +146,8 @@ export type EnvironmentPreferences = Pick<UiSettings,
   'hideGiornataDaysWithoutNotes'
 > & {
   giornataColor?: SectionColorKey;
+  todoColor?: SectionColorKey;
+  todoBuckets?: string[];
   includeGiornataCalendarOnlyDays?: boolean;
 };
 

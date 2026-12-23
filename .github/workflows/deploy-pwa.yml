@@ -29,9 +29,10 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Install dependencies and build main (/)
+      - name: Install dependencies, test and build main (/)
         run: |
           npm ci
+          npm run test --if-present
           npm run build
 
       - name: Upload main build artifact
@@ -85,11 +86,12 @@ jobs:
           cache: npm
           cache-dependency-path: dev-src/package-lock.json
 
-      - name: Install dependencies and build dev (/dev/)
+      - name: Install dependencies, test and build dev (/dev/)
         if: steps.check-dev.outputs.exists == 'true'
         working-directory: dev-src
         run: |
           npm ci
+          npm test
           npm run build
 
       - name: Brand dev PWA manifest and title
