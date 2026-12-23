@@ -10,6 +10,7 @@ import {
   CalendarDays,
   Check,
   CheckCircle2,
+  ChevronRight,
   Circle,
   ExternalLink,
   Flame,
@@ -51,18 +52,42 @@ import { M3DatePickerDialog } from './M3DatePickerDialog';
 const TODO_DRAG_MIME = 'application/x-mylife-todo-note-id';
 const LS_TODO_COLUMN_SORT = 'mylife_todo_column_sort_v1';
 
-const SORT_OPTIONS: Array<{
-  mode: TodoSortMode;
+type TodoSortGroupKey = 'start' | 'due' | 'priority';
+
+const SORT_GROUPS: Array<{
+  key: TodoSortGroupKey;
   label: string;
-  icon: 'start' | 'due' | 'priority';
+  options: Array<{ mode: TodoSortMode; label: string; dir: 'asc' | 'desc' }>;
 }> = [
-  { mode: 'start-desc', label: 'Data inizio (più recenti)', icon: 'start' },
-  { mode: 'start-asc', label: 'Data inizio (meno recenti)', icon: 'start' },
-  { mode: 'due-asc', label: 'Scadenza (più vicina)', icon: 'due' },
-  { mode: 'due-desc', label: 'Scadenza (più lontana)', icon: 'due' },
-  { mode: 'priority-desc', label: 'Urgenza (Urgente → Basso)', icon: 'priority' },
-  { mode: 'priority-asc', label: 'Urgenza (Basso → Urgente)', icon: 'priority' },
+  {
+    key: 'start',
+    label: 'Data di inizio',
+    options: [
+      { mode: 'start-desc', label: 'Decrescente (più recenti)', dir: 'desc' },
+      { mode: 'start-asc', label: 'Crescente (meno recenti)', dir: 'asc' },
+    ],
+  },
+  {
+    key: 'due',
+    label: 'Scadenza',
+    options: [
+      { mode: 'due-asc', label: 'Crescente (più vicina)', dir: 'asc' },
+      { mode: 'due-desc', label: 'Decrescente (più lontana)', dir: 'desc' },
+    ],
+  },
+  {
+    key: 'priority',
+    label: 'Urgenza',
+    options: [
+      { mode: 'priority-desc', label: 'Decrescente (Urgente → Basso)', dir: 'desc' },
+      { mode: 'priority-asc', label: 'Crescente (Basso → Urgente)', dir: 'asc' },
+    ],
+  },
 ];
+
+const VALID_SORT_MODES = new Set<TodoSortMode>(
+  SORT_GROUPS.flatMap((g) => g.options.map((o) => o.mode))
+);
 
 function loadColumnSort(): Record<TodoStatus, TodoSortMode> {
   const defaults: Record<TodoStatus, TodoSortMode> = {
@@ -74,9 +99,8 @@ function loadColumnSort(): Record<TodoStatus, TodoSortMode> {
     const raw = localStorage.getItem(LS_TODO_COLUMN_SORT);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<Record<TodoStatus, TodoSortMode>>;
-    const valid = new Set(SORT_OPTIONS.map((o) => o.mode));
     for (const key of TODO_STATUS_ORDER) {
-      if (parsed[key] && valid.has(parsed[key]!)) defaults[key] = parsed[key]!;
+      if (parsed[key] && VALID_SORT_MODES.has(parsed[key]!)) defaults[key] = parsed[key]!;
     }
   } catch {
     // ignore storage errors
@@ -185,10 +209,14 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
   const [cardBucketDraft, setCardBucketDraft] = useState('');
   const [columnSort, setColumnSort] = useState<Record<TodoStatus, TodoSortMode>>(loadColumnSort);
   const [openSortCol, setOpenSortCol] = useState<TodoStatus | null>(null);
+  const [activeSortGroup, setActiveSortGroup] = useState<TodoSortGroupKey | null>(null);
   const sortPopoverRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!openSortCol) return;
+    if (!openSortCol) {
+      setActiveSortGroup(null);
+      return;
+    }
     const handleOutside = (e: MouseEvent | TouchEvent) => {
       const target = e.target as Node;
       if (sortPopoverRef.current && !sortPopoverRef.current.contains(target)) {
@@ -222,6 +250,7 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
       return next;
     });
     setOpenSortCol(null);
+    setActiveSortGroup(null);
   };
 
   const activeBucketView = filters.bucket ?? null;
@@ -754,30 +783,83 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                         className="sort-popover todo-sort-popover"
                         role="menu"
                         aria-label={`Opzioni ordinamento ${meta.label}`}
+                        onMouseLeave={() => setActiveSortGroup(null)}
                       >
                         <div className="sort-popover-header">Ordina «{meta.label}»</div>
-                        {SORT_OPTIONS.map((opt) => {
-                          const active = columnSort[status] === opt.mode;
+                        {SORT_GROUPS.map((group) => {
+                          const groupHasActive = group.options.some(
+                            (o) => o.mode === columnSort[status]
+                          );
+                          const isSubOpen = activeSortGroup === group.key;
                           return (
-                            <button
-                              key={opt.mode}
-                              type="button"
-                              role="menuitem"
-                              className={`sort-popover-item ${active ? 'active' : ''}`}
-                              onClick={() => setSortForColumn(status, opt.mode)}
+                            <div
+                              key={group.key}
+                              className="todo-sort-group-row"
+                              onMouseEnter={() => setActiveSortGroup(group.key)}
                             >
-                              <span className="sort-popover-item-left">
-                                {opt.icon === 'start' ? (
-                                  <CalendarDays size={13} />
-                                ) : opt.icon === 'due' ? (
-                                  <CalendarClock size={13} />
-                                ) : (
-                                  <Flame size={13} />
-                                )}
-                                <span>{opt.label}</span>
-                              </span>
-                              {active && <Check size={12} />}
-                            </button>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                aria-haspopup="menu"
+                                aria-expanded={isSubOpen}
+                                className={`sort-popover-item todo-sort-group-trigger ${
+                                  groupHasActive ? 'active' : ''
+                                }`}
+                                onClick={() =>
+                                  setActiveSortGroup((cur) =>
+                                    cur === group.key ? null : group.key
+                                  )
+                                }
+                              >
+                                <span className="sort-popover-item-left">
+                                  {group.key === 'start' ? (
+                                    <CalendarDays size={13} />
+                                  ) : group.key === 'due' ? (
+                                    <CalendarClock size={13} />
+                                  ) : (
+                                    <Flame size={13} />
+                                  )}
+                                  <span>{group.label}</span>
+                                </span>
+                                <span className="todo-sort-group-right">
+                                  {groupHasActive && <Check size={12} />}
+                                  <ChevronRight size={13} />
+                                </span>
+                              </button>
+
+                              {isSubOpen && (
+                                <div
+                                  className={`todo-sort-submenu ${
+                                    status === 'done' ? 'open-left' : ''
+                                  }`}
+                                  role="menu"
+                                  aria-label={`Direzione ${group.label}`}
+                                >
+                                  {group.options.map((opt) => {
+                                    const active = columnSort[status] === opt.mode;
+                                    return (
+                                      <button
+                                        key={opt.mode}
+                                        type="button"
+                                        role="menuitem"
+                                        className={`sort-popover-item ${active ? 'active' : ''}`}
+                                        onClick={() => setSortForColumn(status, opt.mode)}
+                                      >
+                                        <span className="sort-popover-item-left">
+                                          {opt.dir === 'asc' ? (
+                                            <ArrowUp size={13} />
+                                          ) : (
+                                            <ArrowDown size={13} />
+                                          )}
+                                          <span>{opt.label}</span>
+                                        </span>
+                                        {active && <Check size={12} />}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
                           );
                         })}
                       </div>
