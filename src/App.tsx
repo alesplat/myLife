@@ -5316,7 +5316,7 @@ export const App: React.FC = () => {
             onUnlinkSyncedCopy={handleUnlinkSyncedCopy}
             onOpenLinkSync={openLinkSyncForNote}
             onTransferNote={environments.length > 1
-              ? (id, draft, saveDraft) => setTransferSource({ kind: 'note', id, draft, saveDraft })
+              ? (id, draft, saveDraft, initialMode) => setTransferSource({ kind: 'note', id, draft, saveDraft, initialMode })
               : undefined}
             onRequestDeleteNote={handleRequestDeleteNote}
             onDiscardEmptyNote={handleDiscardEmptyNote}

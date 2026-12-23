@@ -30,6 +30,7 @@ import {
   FolderInput,
   Italic,
   History,
+  Layers,
   Link2,
   Maximize2,
   Minimize2,
@@ -931,7 +932,7 @@ interface NoteQuickActionsProps {
   sections: Section[];
   allNotes: Note[];
   syncGroupIndex?: Map<string, Note[]>;
-  onTransferNote?: (note: Note) => void;
+  onTransferNote?: (note: Note, initialMode?: 'move' | 'copy') => void;
   onOpenFullscreen?: (note: Note) => void;
   onStoredAction?: (action: () => void) => void;
   onMoveNoteToSection: (noteId: string, targetSectionId: string) => void;
@@ -1430,6 +1431,25 @@ const NoteQuickActions: React.FC<NoteQuickActionsProps> = React.memo(({
                     </span>
                   </button>
                   <div className="sync-copies-divider" />
+                  {onTransferNote && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="m3-dropdown-item"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setMenu(null);
+                        setCopySectionId(null);
+                        setMobileActionsOpen(false);
+                        onTransferNote(note, 'copy');
+                      }}
+                    >
+                      <span className="m3-dropdown-item-main">
+                        <Layers size={13} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                        <span>Copia in un altro ambiente</span>
+                      </span>
+                    </button>
+                  )}
                   <div className="m3-dropdown-scroll">
                     {copyTargets.map((sec) => {
                       const secPal = SECTION_PALETTES[sec.color] || SECTION_PALETTES.sage;
@@ -1611,7 +1631,12 @@ interface GiornataFeedViewProps {
   notesInSection: Note[];
   allEvents: CalendarEvent[];
   availableGoogleCalendars?: GoogleCalendarInfo[];
-  onTransferNote?: (id: string, draft?: Note, saveDraft?: () => Promise<void> | undefined) => void;
+  onTransferNote?: (
+    id: string,
+    draft?: Note,
+    saveDraft?: () => Promise<void> | undefined,
+    initialMode?: 'move' | 'copy'
+  ) => void;
   onSelectNote: (noteId: string) => void;
   onPatchNote: (noteId: string, patch: NotePatch) => void;
   getNoteSaveLabel: (noteId: string) => string;
@@ -2591,10 +2616,13 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   };
 
   const openNoteTransfer = onTransferNote
-    ? (note: Note) => {
+    ? (note: Note, initialMode?: 'move' | 'copy') => {
         const draft = eventCommentDraftRef.current;
-        if (draft?.id === note.id) onTransferNote(note.id, draft, () => saveEventCommentDraft(draft));
-        else onTransferNote(note.id);
+        if (draft?.id === note.id) {
+          onTransferNote(note.id, draft, () => saveEventCommentDraft(draft), initialMode);
+        } else {
+          onTransferNote(note.id, undefined, undefined, initialMode);
+        }
       }
     : undefined;
 
