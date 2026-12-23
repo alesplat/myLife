@@ -5577,7 +5577,9 @@ export const App: React.FC = () => {
             if (ok) showToast('Dati aggiornati scaricati da Google Drive');
           }}
           availableGoogleCalendars={availableGoogleCalendars}
+          activeEnvironmentId={activeEnvironment.id}
           activeEnvironmentName={activeEnvironment.name}
+          onSelectEnvironment={handleSwitchEnvironment}
           selectedGoogleCalendars={activeEnvGoogleCalendars}
           environments={environments}
           defaultDesktopEnvironmentId={resolveDefaultEnvironmentId(

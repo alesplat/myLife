@@ -2030,7 +2030,9 @@ interface SettingsModalProps {
   onForcePushToDrive?: () => Promise<void>;
   onForcePullFromDrive?: () => Promise<void>;
   availableGoogleCalendars?: GoogleCalendarInfo[];
+  activeEnvironmentId?: string;
   activeEnvironmentName?: string;
+  onSelectEnvironment?: (envId: string) => void;
   selectedGoogleCalendars?: SelectedGoogleCalendar[];
   loadingGoogleCalendars?: boolean;
   onRefreshGoogleCalendars?: () => Promise<void>;
@@ -2085,7 +2087,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onLogout,
   onSyncNow,
   availableGoogleCalendars = [],
+  activeEnvironmentId,
   activeEnvironmentName = 'Lavoro',
+  onSelectEnvironment,
   selectedGoogleCalendars = [{ id: 'primary', provider: 'google' }],
   loadingGoogleCalendars = false,
   onRefreshGoogleCalendars,
@@ -2096,10 +2100,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onChangeDefaultEnvironment,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsModalTab>(initialTab);
+  const [envMenuOpen, setEnvMenuOpen] = useState(false);
+  const envMenuRef = useRef<HTMLDivElement | null>(null);
   const [openPrefMenu, setOpenPrefMenu] = useState<
     'fontFamily' | 'fontSize' | 'lineHeight' | 'desktopEnv' | 'mobileEnv' | null
   >(null);
   const prefSectionRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!envMenuOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (envMenuRef.current && !envMenuRef.current.contains(e.target as Node)) {
+        setEnvMenuOpen(false);
+      }
+    };
+    const onDocKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setEnvMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    document.addEventListener('keydown', onDocKey, true);
+    return () => {
+      document.removeEventListener('mousedown', onDocDown);
+      document.removeEventListener('keydown', onDocKey, true);
+    };
+  }, [envMenuOpen]);
   const [googleClientId, setGoogleClientId] = useState(oauthConfig.googleClientId);
   const googleClientSecret = oauthConfig.googleClientSecret;
   const [microsoftClientId, setMicrosoftClientId] = useState(oauthConfig.microsoftClientId);
@@ -2355,12 +2382,76 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               AI
             </button>
           </div>
-          <div className="settings-environment-scope">
-            <span className="settings-environment-icon"><Layers size={17} aria-hidden="true" /></span>
-            <div>
-              <span>Ambiente in modifica</span>
-              <strong>{activeEnvironmentName}</strong>
-            </div>
+          <div className="settings-environment-anchor" ref={envMenuRef}>
+            {environments.length > 1 && onSelectEnvironment ? (
+              <>
+                <button
+                  type="button"
+                  className={`settings-environment-scope interactive ${envMenuOpen ? 'open' : ''}`}
+                  aria-haspopup="menu"
+                  aria-expanded={envMenuOpen}
+                  title="Clicca per cambiare ambiente e modificarne le impostazioni"
+                  onClick={() => setEnvMenuOpen((v) => !v)}
+                >
+                  <span className="settings-environment-icon">
+                    <Layers size={17} aria-hidden="true" />
+                  </span>
+                  <div>
+                    <span>Ambiente in modifica</span>
+                    <strong>{activeEnvironmentName}</strong>
+                  </div>
+                  <ChevronDown
+                    size={16}
+                    className={`settings-environment-chevron m3-dropdown-chevron ${envMenuOpen ? 'open' : ''}`}
+                    aria-hidden="true"
+                  />
+                </button>
+                {envMenuOpen && (
+                  <div
+                    className="m3-dropdown-menu settings-env-dropdown"
+                    role="menu"
+                    aria-label="Scegli ambiente da modificare"
+                  >
+                    <div className="m3-dropdown-header">Scegli ambiente</div>
+                    {environments.map((env) => {
+                      const isCurrent =
+                        activeEnvironmentId
+                          ? env.id === activeEnvironmentId
+                          : env.name === activeEnvironmentName;
+                      return (
+                        <button
+                          key={env.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={isCurrent}
+                          className={`m3-dropdown-item ${isCurrent ? 'active' : ''}`}
+                          onClick={() => {
+                            onSelectEnvironment(env.id);
+                            setEnvMenuOpen(false);
+                          }}
+                        >
+                          <span className="m3-dropdown-item-main">
+                            <Layers size={13} style={{ flexShrink: 0, opacity: isCurrent ? 1 : 0.65 }} />
+                            <span>{env.name}</span>
+                          </span>
+                          {isCurrent && <Check size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="settings-environment-scope">
+                <span className="settings-environment-icon">
+                  <Layers size={17} aria-hidden="true" />
+                </span>
+                <div>
+                  <span>Ambiente in modifica</span>
+                  <strong>{activeEnvironmentName}</strong>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -2516,7 +2607,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   )}
                 </div>
 
-                <div className="settings-row">
+                <div className="settings-row settings-row-stacked">
                   <div className="settings-row-lead">
                     <span className="settings-row-icon">
                       <Type size={15} />
@@ -2529,7 +2620,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
                   <div
-                    className="settings-segmented"
+                    className="settings-segmented settings-segmented-full"
                     role="radiogroup"
                     aria-label="Dimensione font interfaccia"
                   >
@@ -2540,7 +2631,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className={`settings-seg-btn ${uiFontScale === 'xsmall' ? 'active' : ''}`}
                       onClick={() => onChangeUiFontScale('xsmall')}
                     >
-                      Piccolissimo
+                      Molto piccolo
                     </button>
                     <button
                       type="button"
@@ -2572,14 +2663,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
-                <div className="settings-divider" />
-
-                <div className="settings-row">
-                  <div className="settings-row-info">
-                    <div className="settings-row-icon">
-                      <SlidersHorizontal size={16} />
-                    </div>
-                    <div>
+                <div className="settings-row settings-row-stacked">
+                  <div className="settings-row-lead">
+                    <span className="settings-row-icon">
+                      <SlidersHorizontal size={15} />
+                    </span>
+                    <div className="settings-row-info">
                       <div className="settings-row-title">Compattezza interfaccia</div>
                       <div className="settings-row-desc">
                         Regola spaziature, margini e densità di menu, card e liste
@@ -2587,7 +2676,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
                   <div
-                    className="settings-segmented"
+                    className="settings-segmented settings-segmented-full"
                     role="radiogroup"
                     aria-label="Compattezza interfaccia"
                   >
