@@ -3318,29 +3318,52 @@ export const App: React.FC = () => {
   );
 
   // Global handler for clickable internal note/date-box citations (#mylife-note=<id>)
+  // and external links inside contentEditable ProseMirror editors (where native <a> navigation is disabled).
   useEffect(() => {
     const handleCitationClick = (e: MouseEvent) => {
-      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      if (e.button !== 0 || e.shiftKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
-      const anchor = target?.closest('a[href^="#mylife-note="]') as HTMLAnchorElement | null;
+      const anchor = target?.closest('a[href]') as HTMLAnchorElement | null;
       if (!anchor) return;
-      const rawHref = anchor.getAttribute('href') || '';
-      const rawId = rawHref.slice('#mylife-note='.length);
-      if (!rawId) return;
-      e.preventDefault();
-      e.stopPropagation();
-      let noteId = rawId;
-      try {
-        noteId = decodeURIComponent(rawId);
-      } catch {
-        // keep rawId
-      }
-      const found = allNotesRef.current.find((n) => n.id === noteId);
-      if (!found || found.deleted) {
-        showToast('La nota citata è stata eliminata o si trova nel Cestino');
+      const rawHref = (anchor.getAttribute('href') || '').trim();
+      if (!rawHref) return;
+
+      if (rawHref.startsWith('#mylife-note=')) {
+        e.preventDefault();
+        e.stopPropagation();
+        const rawId = rawHref.slice('#mylife-note='.length);
+        if (!rawId) return;
+        let noteId = rawId;
+        try {
+          noteId = decodeURIComponent(rawId);
+        } catch {
+          // keep rawId
+        }
+        const found = allNotesRef.current.find((n) => n.id === noteId);
+        if (!found || found.deleted) {
+          showToast('La nota citata è stata eliminata o si trova nel Cestino');
+          return;
+        }
+        handleJumpToNote(found);
         return;
       }
-      handleJumpToNote(found);
+
+      // Preserve opening external links when clicking inside TipTap (contentEditable suppresses default <a> navigation)
+      if (anchor.closest('.ProseMirror[contenteditable="true"]')) {
+        if (window.getSelection()?.toString()) return;
+        const lower = rawHref.toLowerCase();
+        if (
+          lower.startsWith('https://') ||
+          lower.startsWith('http://') ||
+          lower.startsWith('mailto:') ||
+          lower.startsWith('tel:') ||
+          lower.startsWith('msteams:')
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          window.open(rawHref, '_blank', 'noopener,noreferrer');
+        }
+      }
     };
     document.addEventListener('click', handleCitationClick, true);
     return () => document.removeEventListener('click', handleCitationClick, true);

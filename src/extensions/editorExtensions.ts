@@ -196,15 +196,26 @@ const SmartTaskItem = TaskItem.extend({
   },
 });
 
+const SmartLink = Link.extend({
+  renderHTML({ HTMLAttributes }) {
+    const href = typeof HTMLAttributes.href === 'string' ? HTMLAttributes.href : '';
+    if (href.startsWith('#mylife-note=')) {
+      const { target: _t, rel: _r, ...rest } = HTMLAttributes;
+      return ['a', { ...rest, class: 'note-link note-citation-link' }, 0];
+    }
+    return ['a', HTMLAttributes, 0];
+  },
+});
+
 export const EDITOR_EXTENSIONS = [
   StarterKit.configure({
     heading: false,
   }),
   Underline,
-  Link.configure({
+  SmartLink.configure({
     autolink: false,
     linkOnPaste: true,
-    openOnClick: true,
+    openOnClick: false,
     defaultProtocol: 'https',
     HTMLAttributes: { target: '_blank', rel: 'noopener noreferrer nofollow', class: 'note-link' },
   }),
