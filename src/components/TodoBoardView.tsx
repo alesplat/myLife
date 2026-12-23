@@ -12,7 +12,6 @@ import {
   CheckCircle2,
   ChevronRight,
   Circle,
-  ExternalLink,
   Flame,
   FolderKanban,
   Link2,
@@ -1125,7 +1124,7 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                             aria-label="Apri nella Giornata"
                             onClick={() => onOpenInGiornata(note)}
                           >
-                            <ExternalLink size={13} />
+                            <CalendarDays size={13} />
                           </button>
                           <button
                             type="button"
@@ -1430,7 +1429,7 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                       onOpenInGiornata(fullscreenNote);
                     }}
                   >
-                    <ExternalLink size={14} />
+                    <CalendarDays size={14} />
                   </button>
                   <button
                     type="button"
