@@ -147,6 +147,7 @@ export function resolveAutoTodoStatusOnEdit(
 export interface ChecklistItemInfo {
   index: number;
   text: string;
+  html?: string;
   checked: boolean;
 }
 
@@ -155,7 +156,7 @@ function parseBody(html: string): HTMLElement | null {
   return new DOMParser().parseFromString(html || '', 'text/html').body;
 }
 
-/** Lists every TipTap taskItem (text + checked) in document order. */
+/** Lists every TipTap taskItem (text + html + checked) in document order. */
 export function extractChecklistItems(html: string | undefined | null): ChecklistItemInfo[] {
   if (!html || !html.includes('taskItem')) return [];
   const body = parseBody(html);
@@ -166,9 +167,12 @@ export function extractChecklistItems(html: string | undefined | null): Checklis
     // Ignore nested sub-lists when reading the item label
     const clone = content.cloneNode(true) as HTMLElement;
     clone.querySelectorAll('ul, ol, label').forEach((n) => n.remove());
+    const p = clone.querySelector('p');
+    const itemHtml = (p ? p.innerHTML : clone.innerHTML).trim();
     result.push({
       index,
       text: (clone.textContent || '').trim(),
+      html: itemHtml,
       checked: (li.getAttribute('data-checked') || '').toLowerCase() === 'true',
     });
   });
@@ -205,10 +209,9 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
-/** Appends a new unchecked item to the last checklist (or creates one). */
-export function appendChecklistItem(html: string, text: string): string {
-  const label = text.trim();
-  const itemHtml = `<li data-type="taskItem" data-checked="false"><label><input type="checkbox"><span></span></label><div><p>${escapeHtml(label)}</p></div></li>`;
+/** Appends a new unchecked item with pre-sanitized inner HTML to the last checklist (or creates one). */
+export function appendChecklistHtmlItem(html: string, innerHtml: string): string {
+  const itemHtml = `<li data-type="taskItem" data-checked="false"><label><input type="checkbox"><span></span></label><div><p>${innerHtml}</p></div></li>`;
   const body = parseBody(html);
   if (!body) {
     return `${html || ''}<ul data-type="taskList">${itemHtml}</ul>`;
@@ -231,6 +234,11 @@ export function appendChecklistItem(html: string, text: string): string {
     body.insertAdjacentHTML('beforeend', `<ul data-type="taskList">${itemHtml}</ul>`);
   }
   return body.innerHTML;
+}
+
+/** Appends a new unchecked item to the last checklist (or creates one). */
+export function appendChecklistItem(html: string, text: string): string {
+  return appendChecklistHtmlItem(html, escapeHtml(text.trim()));
 }
 
 /** Removes the n-th taskItem from the HTML, pruning an empty parent taskList. Returns null if not found. */

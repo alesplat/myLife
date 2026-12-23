@@ -1,6 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import { sanitizeInlineStyle, sanitizeNoteHtml } from '../sanitizeHtml';
 import { markdownToNoteHtml } from '../../services/aiService';
+import {
+  buildNoteCitationHref,
+  buildNoteCitationHtml,
+  formatNoteCitationLabel,
+  parseNoteCitationHref,
+} from '../noteCitation';
 
 describe('sanitizeNoteHtml — XSS protection & TipTap preservation', () => {
   it('strips executable tags, inline event handlers, and javascript: URLs', () => {
@@ -49,11 +55,52 @@ describe('sanitizeNoteHtml — XSS protection & TipTap preservation', () => {
     expect(clean).toContain('target="_blank"');
   });
 
+  it('preserves internal #mylife-note= citation links without target="_blank"', () => {
+    const html = buildNoteCitationHtml({
+      id: 'note_123',
+      sectionId: 'giornata',
+      dateIso: '2026-12-23',
+      title: 'Riunione Q4',
+      linkedEvent: null,
+    });
+    const clean = sanitizeNoteHtml(html);
+    expect(clean).toContain('href="#mylife-note=note_123"');
+    expect(clean).toContain('Riunione Q4');
+    expect(clean).not.toContain('target="_blank"');
+  });
+
   it('strips unsafe CSS values like url() and expression() while keeping safe properties', () => {
     const style = sanitizeInlineStyle(
       'font-size: 16px; background: url(https://evil.test/x.png); width: expression(alert(1)); color: red'
     );
     expect(style).toBe('font-size: 16px; color: red');
+  });
+});
+
+describe('noteCitation helpers', () => {
+  it('builds and parses internal note citation hrefs and labels', () => {
+    const href = buildNoteCitationHref('note:abc/123');
+    expect(href).toBe('#mylife-note=note%3Aabc%2F123');
+    expect(parseNoteCitationHref(href)).toBe('note:abc/123');
+    expect(parseNoteCitationHref('https://example.com')).toBeNull();
+
+    expect(
+      formatNoteCitationLabel({
+        sectionId: 'giornata',
+        dateIso: '2026-12-23',
+        title: 'Sprint',
+        linkedEvent: null,
+      })
+    ).toBe('Sprint (23 dic 2026)');
+
+    expect(
+      formatNoteCitationLabel({
+        sectionId: 'sec_custom',
+        dateIso: '2026-12-23',
+        title: 'Architettura',
+        linkedEvent: null,
+      })
+    ).toBe('Architettura');
   });
 });
 

@@ -15,6 +15,7 @@ import {
   ExternalLink,
   Flame,
   FolderKanban,
+  Link2,
   ListTodo,
   Loader,
   Maximize2,
@@ -35,6 +36,7 @@ import {
   TODO_PRIORITY_ORDER,
   TODO_STATUS_META,
   TODO_STATUS_ORDER,
+  appendChecklistHtmlItem,
   appendChecklistItem,
   collectTodoBuckets,
   extractChecklistItems,
@@ -49,7 +51,10 @@ import {
   type TodoFilters,
   type TodoSortMode,
 } from '../utils/todoChecklist';
+import { buildNoteCitationHtml } from '../utils/noteCitation';
+import { sanitizeNoteHtml } from '../utils/sanitizeHtml';
 import { M3DatePickerDialog } from './M3DatePickerDialog';
+import { NoteCitationPickerModal } from './NoteCitationPickerModal';
 
 const TODO_DRAG_MIME = 'application/x-mylife-todo-note-id';
 const LS_TODO_COLUMN_SORT = 'mylife_todo_column_sort_v1';
@@ -214,6 +219,7 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
   const [openSortCol, setOpenSortCol] = useState<TodoStatus | null>(null);
   const [activeSortGroup, setActiveSortGroup] = useState<TodoSortGroupKey | null>(null);
   const [fullscreenNoteId, setFullscreenNoteId] = useState<string | null>(null);
+  const [citationTargetNoteId, setCitationTargetNoteId] = useState<string | null>(null);
   const sortPopoverRef = useRef<HTMLDivElement | null>(null);
 
   const fullscreenNote = useMemo(
@@ -228,7 +234,7 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
   }, [fullscreenNoteId, fullscreenNote]);
 
   useEffect(() => {
-    if (!fullscreenNoteId || datePickerTarget) return;
+    if (!fullscreenNoteId || datePickerTarget || citationTargetNoteId) return;
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !e.defaultPrevented) {
         e.preventDefault();
@@ -237,7 +243,7 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
     };
     window.addEventListener('keydown', handleEsc);
     return () => window.removeEventListener('keydown', handleEsc);
-  }, [fullscreenNoteId, datePickerTarget]);
+  }, [fullscreenNoteId, datePickerTarget, citationTargetNoteId]);
 
   useEffect(() => {
     if (!openSortCol) {
@@ -1275,7 +1281,14 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                             >
                               {item.checked && <Check size={12} strokeWidth={3} />}
                             </button>
-                            <span className="todo-item-text">{item.text || '—'}</span>
+                            {item.html && item.html.includes('<a') ? (
+                              <span
+                                className="todo-item-text"
+                                dangerouslySetInnerHTML={{ __html: sanitizeNoteHtml(item.html) }}
+                              />
+                            ) : (
+                              <span className="todo-item-text">{item.text || '—'}</span>
+                            )}
                             <button
                               type="button"
                               className="todo-item-remove"
@@ -1308,6 +1321,15 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                             setItemDrafts((d) => ({ ...d, [note.id]: e.target.value }))
                           }
                         />
+                        <button
+                          type="button"
+                          className="todo-cite-item-btn"
+                          title="Cita nota o box data"
+                          aria-label="Cita nota o box data"
+                          onClick={() => setCitationTargetNoteId(note.id)}
+                        >
+                          <Link2 size={14} />
+                        </button>
                         <button
                           type="submit"
                           className="todo-add-item-btn"
@@ -1574,7 +1596,14 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                       >
                         {item.checked && <Check size={12} strokeWidth={3} />}
                       </button>
-                      <span className="todo-item-text">{item.text || '—'}</span>
+                      {item.html && item.html.includes('<a') ? (
+                        <span
+                          className="todo-item-text"
+                          dangerouslySetInnerHTML={{ __html: sanitizeNoteHtml(item.html) }}
+                        />
+                      ) : (
+                        <span className="todo-item-text">{item.text || '—'}</span>
+                      )}
                       <button
                         type="button"
                         className="todo-item-remove"
@@ -1608,6 +1637,15 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                     }
                   />
                   <button
+                    type="button"
+                    className="todo-cite-item-btn"
+                    title="Cita nota o box data"
+                    aria-label="Cita nota o box data"
+                    onClick={() => setCitationTargetNoteId(fullscreenNote.id)}
+                  >
+                    <Link2 size={14} />
+                  </button>
+                  <button
                     type="submit"
                     className="todo-add-item-btn"
                     disabled={!(itemDrafts[fullscreenNote.id] || '').trim()}
@@ -1622,6 +1660,28 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
           </div>
         );
       })()}
+
+      <NoteCitationPickerModal
+        open={Boolean(citationTargetNoteId)}
+        excludeNoteId={citationTargetNoteId}
+        onSelect={(citedNote) => {
+          if (!citationTargetNoteId) return;
+          const target = notes.find((n) => n.id === citationTargetNoteId);
+          if (!target) return;
+          const prefixText = (itemDrafts[citationTargetNoteId] || '').trim();
+          const escapedPrefix = prefixText
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
+          const citationHtml = buildNoteCitationHtml(citedNote);
+          const innerHtml = escapedPrefix ? `${escapedPrefix} ${citationHtml}` : citationHtml;
+          onPatchNote(target.id, {
+            contentHtml: appendChecklistHtmlItem(target.contentHtml, innerHtml),
+          });
+          setItemDrafts((d) => ({ ...d, [citationTargetNoteId]: '' }));
+        }}
+        onClose={() => setCitationTargetNoteId(null)}
+      />
 
       <M3DatePickerDialog
         open={Boolean(datePickerTarget)}

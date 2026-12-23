@@ -80,7 +80,7 @@ describe('todoChecklist', () => {
     const html = list(['prima', false], ['seconda', true]);
     const afterFirst = removeChecklistItem(html, 0)!;
     expect(extractChecklistItems(afterFirst)).toEqual([
-      { index: 0, text: 'seconda', checked: true },
+      { index: 0, text: 'seconda', html: 'seconda', checked: true },
     ]);
     expect(removeChecklistItem(afterFirst, 5)).toBeNull();
 

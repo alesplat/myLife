@@ -3317,6 +3317,35 @@ export const App: React.FC = () => {
     [activeEnvironment.id, getNoteEnvironmentId]
   );
 
+  // Global handler for clickable internal note/date-box citations (#mylife-note=<id>)
+  useEffect(() => {
+    const handleCitationClick = (e: MouseEvent) => {
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const anchor = target?.closest('a[href^="#mylife-note="]') as HTMLAnchorElement | null;
+      if (!anchor) return;
+      const rawHref = anchor.getAttribute('href') || '';
+      const rawId = rawHref.slice('#mylife-note='.length);
+      if (!rawId) return;
+      e.preventDefault();
+      e.stopPropagation();
+      let noteId = rawId;
+      try {
+        noteId = decodeURIComponent(rawId);
+      } catch {
+        // keep rawId
+      }
+      const found = allNotesRef.current.find((n) => n.id === noteId);
+      if (!found || found.deleted) {
+        showToast('La nota citata è stata eliminata o si trova nel Cestino');
+        return;
+      }
+      handleJumpToNote(found);
+    };
+    document.addEventListener('click', handleCitationClick, true);
+    return () => document.removeEventListener('click', handleCitationClick, true);
+  }, [handleJumpToNote, showToast]);
+
   const handleEnvironmentTransfer = async (
     source: EnvironmentTransferSource,
     mode: 'move' | 'copy',

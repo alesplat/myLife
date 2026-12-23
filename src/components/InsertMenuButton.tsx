@@ -7,6 +7,7 @@ import {
   Code2,
   FileAudio,
   ImagePlus,
+  Link2,
   Plus,
   SquarePen,
   Table2,
@@ -17,6 +18,8 @@ import {
   insertTextBoxIntoEditor,
   type CodeLanguage,
 } from '../extensions/ResizableTextBox';
+import { buildNoteCitationHtml } from '../utils/noteCitation';
+import { NoteCitationPickerModal } from './NoteCitationPickerModal';
 import { ToolbarPopover } from './ToolbarPopover';
 
 const AudioTranscribeModal = lazy(() =>
@@ -39,6 +42,7 @@ export const InsertMenuButton: React.FC<InsertMenuButtonProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const [transcribeOpen, setTranscribeOpen] = useState(false);
+  const [citationOpen, setCitationOpen] = useState(false);
   const [subView, setSubView] = useState<'main' | 'table' | 'code'>('main');
   const [hoverRows, setHoverRows] = useState(3);
   const [hoverCols, setHoverCols] = useState(3);
@@ -144,6 +148,27 @@ export const InsertMenuButton: React.FC<InsertMenuButtonProps> = ({
             <>
               <div className="m3-dropdown-header">Inserisci</div>
               <div className="tb-insert-list">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="tb-insert-item"
+                  disabled={!ready}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    if (!ready) return;
+                    handleClose();
+                    setCitationOpen(true);
+                  }}
+                >
+                  <span className="tb-insert-icon">
+                    <Link2 size={15} />
+                  </span>
+                  <span className="tb-insert-text">
+                    <span className="tb-insert-label">Cita nota o box data</span>
+                    <span className="tb-insert-desc">Inserisci link cliccabile a una nota</span>
+                  </span>
+                </button>
+
                 <button
                   type="button"
                   role="menuitem"
@@ -361,6 +386,17 @@ export const InsertMenuButton: React.FC<InsertMenuButtonProps> = ({
           />
         </Suspense>
       )}
+
+      <NoteCitationPickerModal
+        open={citationOpen}
+        onSelect={(targetNote) => {
+          if (!editor || editor.isDestroyed) return;
+          const html = `${buildNoteCitationHtml(targetNote)}&nbsp;`;
+          editor.chain().focus().insertContent(html).run();
+          onApplied?.();
+        }}
+        onClose={() => setCitationOpen(false)}
+      />
     </div>
   );
 };
