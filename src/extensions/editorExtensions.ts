@@ -1,4 +1,4 @@
-import { createDocument, type Editor } from '@tiptap/core';
+import { Node, createDocument, type Editor } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import Underline from '@tiptap/extension-underline';
 import Link from '@tiptap/extension-link';
@@ -196,14 +196,61 @@ const SmartTaskItem = TaskItem.extend({
   },
 });
 
+const NoteCitation = Node.create({
+  name: 'noteCitation',
+  group: 'inline',
+  inline: true,
+  atom: true,
+  selectable: true,
+  draggable: false,
+
+  addAttributes() {
+    return {
+      href: {
+        default: '',
+        parseHTML: (el) => el.getAttribute('href') || '',
+      },
+      label: {
+        default: 'Nota',
+        parseHTML: (el) => (el.textContent || '').trim() || 'Nota',
+      },
+    };
+  },
+
+  parseHTML() {
+    return [
+      {
+        tag: 'a[href^="#mylife-note="]',
+        priority: 100,
+      },
+    ];
+  },
+
+  renderHTML({ node }) {
+    const href = typeof node.attrs.href === 'string' ? node.attrs.href : '';
+    const label = typeof node.attrs.label === 'string' ? node.attrs.label : 'Nota';
+    return [
+      'a',
+      {
+        href,
+        class: 'note-link note-citation-link',
+      },
+      label,
+    ];
+  },
+
+  renderText({ node }) {
+    return typeof node.attrs.label === 'string' ? node.attrs.label : 'Nota';
+  },
+});
+
 const SmartLink = Link.extend({
-  renderHTML({ HTMLAttributes }) {
-    const href = typeof HTMLAttributes.href === 'string' ? HTMLAttributes.href : '';
-    if (href.startsWith('#mylife-note=')) {
-      const { target: _t, rel: _r, ...rest } = HTMLAttributes;
-      return ['a', { ...rest, class: 'note-link note-citation-link' }, 0];
-    }
-    return ['a', HTMLAttributes, 0];
+  parseHTML() {
+    return [
+      {
+        tag: 'a[href]:not([href *= "javascript:" i]):not([href^="#mylife-note="])',
+      },
+    ];
   },
 });
 
@@ -212,6 +259,7 @@ export const EDITOR_EXTENSIONS = [
     heading: false,
   }),
   Underline,
+  NoteCitation,
   SmartLink.configure({
     autolink: false,
     linkOnPaste: true,

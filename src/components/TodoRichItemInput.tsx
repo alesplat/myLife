@@ -55,6 +55,49 @@ function serializeEditableHtml(el: HTMLElement): string {
   return sanitized;
 }
 
+/** Finds an adjacent atomic <a> citation link immediately before (backward) or after (forward) a collapsed caret. */
+function findAdjacentAnchor(
+  root: HTMLElement,
+  range: Range,
+  direction: 'backward' | 'forward'
+): HTMLAnchorElement | null {
+  if (!range.collapsed) return null;
+  const { startContainer, startOffset } = range;
+
+  const isEmptyText = (node: globalThis.Node | null): boolean =>
+    Boolean(node && node.nodeType === globalThis.Node.TEXT_NODE && (node.textContent || '').length === 0);
+
+  if (startContainer.nodeType === globalThis.Node.TEXT_NODE) {
+    const text = startContainer.textContent || '';
+    if (direction === 'backward' && startOffset === 0) {
+      let prev: globalThis.Node | null = startContainer.previousSibling;
+      while (isEmptyText(prev)) prev = prev!.previousSibling;
+      if (prev instanceof HTMLAnchorElement) return prev;
+    } else if (direction === 'forward' && startOffset === text.length) {
+      let next: globalThis.Node | null = startContainer.nextSibling;
+      while (isEmptyText(next)) next = next!.nextSibling;
+      if (next instanceof HTMLAnchorElement) return next;
+    }
+    return null;
+  }
+
+  if (startContainer === root || startContainer instanceof HTMLElement) {
+    const children = startContainer.childNodes;
+    if (direction === 'backward') {
+      let idx = startOffset - 1;
+      while (idx >= 0 && isEmptyText(children[idx])) idx -= 1;
+      const candidate = idx >= 0 ? children[idx] : null;
+      if (candidate instanceof HTMLAnchorElement) return candidate;
+    } else {
+      let idx = startOffset;
+      while (idx < children.length && isEmptyText(children[idx])) idx += 1;
+      const candidate = idx < children.length ? children[idx] : null;
+      if (candidate instanceof HTMLAnchorElement) return candidate;
+    }
+  }
+  return null;
+}
+
 export const TodoRichItemInput: React.FC<TodoRichItemInputProps> = ({
   noteId,
   initialHtml = '',
@@ -196,8 +239,19 @@ export const TodoRichItemInput: React.FC<TodoRichItemInputProps> = ({
           onMouseUp={captureSelectionRange}
           onClick={(e) => {
             e.stopPropagation();
-            if ((e.target as HTMLElement | null)?.closest('a')) {
+            const clickedAnchor = (e.target as HTMLElement | null)?.closest('a');
+            if (clickedAnchor && editorRef.current?.contains(clickedAnchor)) {
               e.preventDefault();
+              const sel = window.getSelection();
+              if (sel) {
+                const after = document.createRange();
+                after.setStartAfter(clickedAnchor);
+                after.collapse(true);
+                sel.removeAllRanges();
+                sel.addRange(after);
+                savedRangeRef.current = after.cloneRange();
+              }
+              return;
             }
             captureSelectionRange();
           }}
@@ -214,10 +268,45 @@ export const TodoRichItemInput: React.FC<TodoRichItemInputProps> = ({
               e.preventDefault();
               e.stopPropagation();
               submit();
-            } else if (e.key === 'Escape' && mode === 'edit') {
+              return;
+            }
+            if (e.key === 'Escape' && mode === 'edit') {
               e.preventDefault();
               e.stopPropagation();
               onCancel?.();
+              return;
+            }
+            if ((e.key === 'Backspace' || e.key === 'Delete') && editorRef.current) {
+              const sel = window.getSelection();
+              if (sel && sel.rangeCount > 0) {
+                const range = sel.getRangeAt(0);
+                const adjacent = findAdjacentAnchor(
+                  editorRef.current,
+                  range,
+                  e.key === 'Backspace' ? 'backward' : 'forward'
+                );
+                if (adjacent) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const parent = adjacent.parentNode;
+                  const nextSibling = adjacent.nextSibling;
+                  adjacent.remove();
+                  if (parent) {
+                    const newRange = document.createRange();
+                    if (nextSibling && parent.contains(nextSibling)) {
+                      newRange.setStartBefore(nextSibling);
+                    } else {
+                      newRange.selectNodeContents(editorRef.current);
+                      newRange.collapse(false);
+                    }
+                    newRange.collapse(true);
+                    sel.removeAllRanges();
+                    sel.addRange(newRange);
+                    savedRangeRef.current = newRange.cloneRange();
+                  }
+                  syncHasContent();
+                }
+              }
             }
           }}
           onBlur={(e) => {
