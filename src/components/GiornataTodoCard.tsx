@@ -7,6 +7,7 @@ import {
   CalendarClock,
   CalendarDays,
   CheckCircle2,
+  ChevronDown,
   Circle,
   Clock,
   Flag,
@@ -116,6 +117,7 @@ export const GiornataTodoCard: React.FC<GiornataTodoCardProps> = ({
   const [bucketMenuOpen, setBucketMenuOpen] = useState(false);
   const [bucketDraft, setBucketDraft] = useState('');
   const [datePickerField, setDatePickerField] = useState<'start' | 'due' | null>(null);
+  const [expanded, setExpanded] = useState(false);
 
   const todayIso = useMemo(() => format(new Date(), 'yyyy-MM-dd'), []);
   const status: TodoStatus = getEffectiveTodoStatus(note) || 'todo';
@@ -337,47 +339,67 @@ export const GiornataTodoCard: React.FC<GiornataTodoCardProps> = ({
           </div>
         )}
 
-        {items.length > 0 && (
-          <div className="todo-progress" aria-label={`${checked} di ${items.length} completate`}>
-            <div className="todo-progress-track">
-              <div className="todo-progress-fill" style={{ width: `${pct}%` }} />
-            </div>
-            <span className="todo-progress-label">
-              {checked}/{items.length}
-            </span>
+        <div
+          className={`todo-progress ${expanded ? 'is-expanded' : 'is-collapsed'}`}
+          aria-label={
+            items.length > 0 ? `${checked} di ${items.length} completate` : 'Nessuna voce'
+          }
+        >
+          <div className="todo-progress-track">
+            <div className="todo-progress-fill" style={{ width: `${pct}%` }} />
           </div>
-        )}
-
-        <TodoChecklistItems
-          noteId={note.id}
-          contentHtml={note.contentHtml}
-          items={items}
-          onPatchNote={onPatchNote}
-        />
-
-        <TodoRichItemInput
-          noteId={note.id}
-          mode="add"
-          placeholder="Aggiungi voce"
-          onSubmitHtml={(innerHtml) => {
-            const nextHtml = appendChecklistHtmlItem(note.contentHtml, innerHtml);
-            onPatchNote(note.id, { contentHtml: nextHtml });
-          }}
-        />
-
-        <div className="todo-move-chips" aria-label="Sposta in">
-          {TODO_STATUS_ORDER.filter((s) => s !== status).map((s) => (
-            <button
-              key={s}
-              type="button"
-              className={`todo-move-chip status-${s}`}
-              onClick={() => onPatchNote(note.id, { todoStatus: s })}
-            >
-              <ArrowRight size={11} />
-              {TODO_STATUS_META[s].shortLabel}
-            </button>
-          ))}
+          <span className="todo-progress-label">
+            {checked}/{items.length}
+          </span>
+          <button
+            type="button"
+            className={`todo-expand-btn ${expanded ? 'expanded' : ''}`}
+            aria-expanded={expanded}
+            aria-label={expanded ? 'Comprimi checklist' : 'Espandi checklist'}
+            title={expanded ? 'Comprimi checklist' : 'Mostra checklist'}
+            onClick={(e) => {
+              e.stopPropagation();
+              setExpanded((v) => !v);
+            }}
+          >
+            <ChevronDown size={14} />
+          </button>
         </div>
+
+        {expanded && (
+          <>
+            <TodoChecklistItems
+              noteId={note.id}
+              contentHtml={note.contentHtml}
+              items={items}
+              onPatchNote={onPatchNote}
+            />
+
+            <TodoRichItemInput
+              noteId={note.id}
+              mode="add"
+              placeholder="Aggiungi voce"
+              onSubmitHtml={(innerHtml) => {
+                const nextHtml = appendChecklistHtmlItem(note.contentHtml, innerHtml);
+                onPatchNote(note.id, { contentHtml: nextHtml });
+              }}
+            />
+
+            <div className="todo-move-chips" aria-label="Sposta in">
+              {TODO_STATUS_ORDER.filter((s) => s !== status).map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  className={`todo-move-chip status-${s}`}
+                  onClick={() => onPatchNote(note.id, { todoStatus: s })}
+                >
+                  <ArrowRight size={11} />
+                  {TODO_STATUS_META[s].shortLabel}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
       </article>
 
       <M3DatePickerDialog

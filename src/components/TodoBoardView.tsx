@@ -10,6 +10,7 @@ import {
   CalendarDays,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   Circle,
   Flame,
@@ -212,6 +213,15 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
   const [openSortCol, setOpenSortCol] = useState<TodoStatus | null>(null);
   const [activeSortGroup, setActiveSortGroup] = useState<TodoSortGroupKey | null>(null);
   const [fullscreenNoteId, setFullscreenNoteId] = useState<string | null>(null);
+  const [expandedNoteIds, setExpandedNoteIds] = useState<Set<string>>(() => new Set());
+  const toggleCardExpanded = (noteId: string) => {
+    setExpandedNoteIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(noteId)) next.delete(noteId);
+      else next.add(noteId);
+      return next;
+    });
+  };
   const sortPopoverRef = useRef<HTMLDivElement | null>(null);
 
   const fullscreenNote = useMemo(
@@ -1236,48 +1246,80 @@ export const TodoBoardView: React.FC<TodoBoardViewProps> = ({
                         </div>
                       )}
 
-                      {items.length > 0 && (
-                        <div className="todo-progress" aria-label={`${checked} di ${items.length} completate`}>
-                          <div className="todo-progress-track">
-                            <div className="todo-progress-fill" style={{ width: `${pct}%` }} />
-                          </div>
-                          <span className="todo-progress-label">
-                            {checked}/{items.length}
-                          </span>
-                        </div>
-                      )}
+                      {(() => {
+                        const isExpanded = expandedNoteIds.has(note.id);
+                        return (
+                          <>
+                            <div
+                              className={`todo-progress ${isExpanded ? 'is-expanded' : 'is-collapsed'}`}
+                              aria-label={
+                                items.length > 0
+                                  ? `${checked} di ${items.length} completate`
+                                  : 'Nessuna voce'
+                              }
+                            >
+                              <div className="todo-progress-track">
+                                <div className="todo-progress-fill" style={{ width: `${pct}%` }} />
+                              </div>
+                              <span className="todo-progress-label">
+                                {checked}/{items.length}
+                              </span>
+                              <button
+                                type="button"
+                                className={`todo-expand-btn ${isExpanded ? 'expanded' : ''}`}
+                                aria-expanded={isExpanded}
+                                aria-label={isExpanded ? 'Comprimi checklist' : 'Espandi checklist'}
+                                title={isExpanded ? 'Comprimi checklist' : 'Mostra checklist'}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleCardExpanded(note.id);
+                                }}
+                              >
+                                <ChevronDown size={14} />
+                              </button>
+                            </div>
 
-                      <TodoChecklistItems
-                        noteId={note.id}
-                        contentHtml={note.contentHtml}
-                        items={items}
-                        onPatchNote={onPatchNote}
-                      />
+                            {isExpanded && (
+                              <>
+                                <TodoChecklistItems
+                                  noteId={note.id}
+                                  contentHtml={note.contentHtml}
+                                  items={items}
+                                  onPatchNote={onPatchNote}
+                                />
 
-                      <TodoRichItemInput
-                        noteId={note.id}
-                        mode="add"
-                        placeholder="Aggiungi voce"
-                        onSubmitHtml={(innerHtml) => {
-                          onPatchNote(note.id, {
-                            contentHtml: appendChecklistHtmlItem(note.contentHtml, innerHtml),
-                          });
-                        }}
-                      />
+                                <TodoRichItemInput
+                                  noteId={note.id}
+                                  mode="add"
+                                  placeholder="Aggiungi voce"
+                                  onSubmitHtml={(innerHtml) => {
+                                    onPatchNote(note.id, {
+                                      contentHtml: appendChecklistHtmlItem(
+                                        note.contentHtml,
+                                        innerHtml
+                                      ),
+                                    });
+                                  }}
+                                />
 
-                      <div className="todo-move-chips" aria-label="Sposta in">
-                        {TODO_STATUS_ORDER.filter((s) => s !== status).map((s) => (
-                          <button
-                            key={s}
-                            type="button"
-                            className={`todo-move-chip status-${s}`}
-                            onClick={() => moveTo(note.id, s)}
-                          >
-                            <ArrowRight size={11} />
-                            {TODO_STATUS_META[s].shortLabel}
-                          </button>
-                        ))}
-                      </div>
+                                <div className="todo-move-chips" aria-label="Sposta in">
+                                  {TODO_STATUS_ORDER.filter((s) => s !== status).map((s) => (
+                                    <button
+                                      key={s}
+                                      type="button"
+                                      className={`todo-move-chip status-${s}`}
+                                      onClick={() => moveTo(note.id, s)}
+                                    >
+                                      <ArrowRight size={11} />
+                                      {TODO_STATUS_META[s].shortLabel}
+                                    </button>
+                                  ))}
+                                </div>
+                              </>
+                            )}
+                          </>
+                        );
+                      })()}
                     </article>
                   );
                 })}
