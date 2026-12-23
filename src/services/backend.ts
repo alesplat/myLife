@@ -241,6 +241,7 @@ function buildCleanDefaultUiSettings(): UiSettings {
     surfaceTintMode: 'dynamic',
     staticSurfaceColor: 'neutral',
     uiFontScale: 'default',
+    uiDensity: 'normal',
     defaultNoteFontSize: 13,
     defaultNoteFontFamily: 'default',
     defaultNoteLineHeight: '1.2',
@@ -389,6 +390,14 @@ function normalizeEnvironmentPreferences(raw: Partial<EnvironmentPreferences>): 
   ) {
     values.uiFontScale = raw.uiFontScale;
   }
+  if (
+    raw.uiDensity === 'xcompact' ||
+    raw.uiDensity === 'compact' ||
+    raw.uiDensity === 'normal' ||
+    raw.uiDensity === 'comfortable'
+  ) {
+    values.uiDensity = raw.uiDensity;
+  }
   const size = raw.defaultNoteFontSize;
   if (typeof size === 'number' && size >= 11 && size <= 32) values.defaultNoteFontSize = Math.round(size);
   if (typeof raw.defaultNoteFontFamily === 'string' && raw.defaultNoteFontFamily.trim()) {
@@ -510,6 +519,13 @@ function normalizeUiSettings(raw: Partial<UiSettings> | null | undefined): UiSet
       raw.uiFontScale === 'large'
         ? raw.uiFontScale
         : base.uiFontScale,
+    uiDensity:
+      raw.uiDensity === 'xcompact' ||
+      raw.uiDensity === 'compact' ||
+      raw.uiDensity === 'normal' ||
+      raw.uiDensity === 'comfortable'
+        ? raw.uiDensity
+        : base.uiDensity || 'normal',
     defaultNoteFontSize:
       Number.isFinite(nfs) && nfs >= 11 && nfs <= 32 ? Math.round(nfs) : base.defaultNoteFontSize,
     defaultNoteFontFamily:

@@ -12,7 +12,6 @@ import {
   Flag,
   Flame,
   FolderKanban,
-  Link2,
   ListTodo,
   Maximize2,
   Minus,
@@ -23,16 +22,14 @@ import type { Note, TodoPriority, TodoStatus } from '../types';
 import type { NotePatch } from './NoteEditor';
 import { BulkItemCheckbox, type BulkSelectionControls } from './BulkSelection';
 import { M3DatePickerDialog } from './M3DatePickerDialog';
-import { NoteCitationPickerModal } from './NoteCitationPickerModal';
 import { TodoChecklistItems } from './TodoChecklistItems';
-import { buildNoteCitationHtml } from '../utils/noteCitation';
+import { TodoRichItemInput } from './TodoRichItemInput';
 import {
   DEFAULT_TODO_PRIORITY,
   TODO_PRIORITY_META,
   TODO_PRIORITY_ORDER,
   TODO_STATUS_META,
   TODO_STATUS_ORDER,
-  appendChecklistItem,
   appendChecklistHtmlItem,
   collectTodoBuckets,
   extractChecklistItems,
@@ -116,11 +113,9 @@ export const GiornataTodoCard: React.FC<GiornataTodoCardProps> = ({
   onOpenTodo,
   onCreateBucket,
 }) => {
-  const [itemDraft, setItemDraft] = useState('');
   const [bucketMenuOpen, setBucketMenuOpen] = useState(false);
   const [bucketDraft, setBucketDraft] = useState('');
   const [datePickerField, setDatePickerField] = useState<'start' | 'due' | null>(null);
-  const [citationOpen, setCitationOpen] = useState(false);
 
   const todayIso = useMemo(() => format(new Date(), 'yyyy-MM-dd'), []);
   const status: TodoStatus = getEffectiveTodoStatus(note) || 'todo';
@@ -149,14 +144,6 @@ export const GiornataTodoCard: React.FC<GiornataTodoCardProps> = ({
     onPatchNote(note.id, { todoBucket: resolved });
     setBucketMenuOpen(false);
     setBucketDraft('');
-  };
-
-  const submitItem = () => {
-    const text = itemDraft.trim();
-    if (!text) return;
-    const nextHtml = appendChecklistItem(note.contentHtml, text);
-    onPatchNote(note.id, { contentHtml: nextHtml });
-    setItemDraft('');
   };
 
   return (
@@ -368,39 +355,15 @@ export const GiornataTodoCard: React.FC<GiornataTodoCardProps> = ({
           onPatchNote={onPatchNote}
         />
 
-        <form
-          className="todo-add-item"
-          onSubmit={(e) => {
-            e.preventDefault();
-            submitItem();
+        <TodoRichItemInput
+          noteId={note.id}
+          mode="add"
+          placeholder="Aggiungi voce"
+          onSubmitHtml={(innerHtml) => {
+            const nextHtml = appendChecklistHtmlItem(note.contentHtml, innerHtml);
+            onPatchNote(note.id, { contentHtml: nextHtml });
           }}
-        >
-          <input
-            type="text"
-            className="todo-input"
-            placeholder="Aggiungi voce"
-            value={itemDraft}
-            onChange={(e) => setItemDraft(e.target.value)}
-          />
-          <button
-            type="button"
-            className="todo-cite-item-btn"
-            title="Cita nota o box data"
-            aria-label="Cita nota o box data"
-            onClick={() => setCitationOpen(true)}
-          >
-            <Link2 size={14} />
-          </button>
-          <button
-            type="submit"
-            className="todo-add-item-btn"
-            disabled={!itemDraft.trim()}
-            title="Aggiungi voce"
-            aria-label="Aggiungi voce"
-          >
-            <Plus size={15} />
-          </button>
-        </form>
+        />
 
         <div className="todo-move-chips" aria-label="Sposta in">
           {TODO_STATUS_ORDER.filter((s) => s !== status).map((s) => (
@@ -431,25 +394,6 @@ export const GiornataTodoCard: React.FC<GiornataTodoCardProps> = ({
           setDatePickerField(null);
         }}
         onClose={() => setDatePickerField(null)}
-      />
-
-      <NoteCitationPickerModal
-        open={citationOpen}
-        excludeNoteId={note.id}
-        onSelect={(citedNote) => {
-          const prefix = itemDraft.trim();
-          const linkHtml = buildNoteCitationHtml(citedNote);
-          const itemHtml = prefix
-            ? `${prefix
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')} ${linkHtml}`
-            : linkHtml;
-          const nextHtml = appendChecklistHtmlItem(note.contentHtml, itemHtml);
-          onPatchNote(note.id, { contentHtml: nextHtml });
-          setItemDraft('');
-        }}
-        onClose={() => setCitationOpen(false)}
       />
     </>
   );

@@ -10401,6 +10401,60 @@ html.pwa-standalone #root {
   opacity: 1;
   background: color-mix(in srgb, var(--accent) 22%, transparent);
 }
+.todo-rich-add-item {
+  align-items: center;
+}
+.todo-rich-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 30px;
+  padding: 5px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--outline-subtle);
+  background: var(--surface-container-low);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+  outline: none;
+  white-space: pre-wrap;
+  word-break: break-word;
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.todo-rich-input:focus {
+  border-color: var(--col-color, var(--accent));
+  background: var(--surface-sheet);
+}
+.todo-rich-input.is-edit {
+  min-height: 26px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  border: 1.5px solid var(--col-color, var(--accent));
+  background: var(--surface-sheet);
+}
+.todo-rich-input.is-empty::before {
+  content: attr(data-placeholder);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+.todo-rich-input .note-citation-link {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: baseline;
+  padding: 0 6px;
+  margin: 0 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  user-select: none;
+}
 .todo-item-edit,
 .todo-item-remove {
   flex-shrink: 0;
@@ -11684,3 +11738,279 @@ a[href^='#mylife-note=']:hover,
   color: var(--text-muted);
   text-transform: capitalize;
 }
+
+/* ==================== UI DENSITY LEVELS (xcompact / compact / normal / comfortable) ==================== */
+
+/* --- Molto stretto (xcompact) --- */
+html[data-ui-density='xcompact'] .top-bar {
+  height: 38px;
+  padding: 0 8px;
+  gap: 6px;
+}
+html[data-ui-density='xcompact'] .workspace {
+  padding: 2px 6px 6px 6px;
+}
+html[data-ui-density='xcompact'] .sidebar {
+  padding: 3px 2px;
+  gap: 2px;
+}
+html[data-ui-density='xcompact'] .section-item {
+  height: 27px;
+  padding: 0 7px 0 9px;
+  gap: 6px;
+}
+html[data-ui-density='xcompact'] .note-list-item,
+html[data-ui-density='xcompact'] .note-card-row {
+  padding: 6px 8px;
+  gap: 2px;
+}
+html[data-ui-density='xcompact'] .editor-sheet {
+  border-radius: 16px;
+}
+html[data-ui-density='xcompact'] .editor-header {
+  padding: 8px 14px 6px;
+}
+html[data-ui-density='xcompact'] .editor-body-scroll {
+  padding: 4px 14px 20px;
+}
+html[data-ui-density='xcompact'] .giornata-sticky-header {
+  padding: 6px 12px 6px;
+}
+html[data-ui-density='xcompact'] .giornata-feed-scroll {
+  padding: 8px 12px 28px;
+}
+html[data-ui-density='xcompact'] .giornata-feed-inner {
+  gap: 8px;
+  padding-top: 4px;
+}
+html[data-ui-density='xcompact'] .giornata-note-card,
+html[data-ui-density='xcompact'] .giornata-event-card {
+  padding: 6px 9px 7px;
+  border-radius: 12px;
+  gap: 4px;
+}
+html[data-ui-density='xcompact'] .giornata-notes-list {
+  gap: 6px;
+}
+html[data-ui-density='xcompact'] .todo-header {
+  padding: 8px 12px 6px;
+  gap: 6px;
+}
+html[data-ui-density='xcompact'] .todo-bucket-strip {
+  padding: 4px 12px;
+  gap: 5px;
+}
+html[data-ui-density='xcompact'] .todo-filters-panel {
+  padding: 5px 12px;
+  gap: 6px;
+}
+html[data-ui-density='xcompact'] .todo-columns {
+  padding: 8px 10px 14px;
+  gap: 8px;
+}
+html[data-ui-density='xcompact'] .todo-column {
+  border-radius: 18px;
+}
+html[data-ui-density='xcompact'] .todo-column-header {
+  padding: 8px 10px 6px;
+}
+html[data-ui-density='xcompact'] .todo-column-body {
+  padding: 0 6px 8px;
+  gap: 6px;
+}
+html[data-ui-density='xcompact'] .todo-card,
+html[data-ui-density='xcompact'] .todo-new-card {
+  padding: 7px 9px;
+  border-radius: 14px;
+}
+html[data-ui-density='xcompact'] .todo-card-title {
+  margin: 2px 0 5px;
+}
+html[data-ui-density='xcompact'] .todo-items {
+  gap: 2px;
+}
+html[data-ui-density='xcompact'] .todo-add-item {
+  margin-top: 5px;
+  gap: 4px;
+}
+html[data-ui-density='xcompact'] .todo-move-chips {
+  margin-top: 5px;
+  gap: 4px;
+}
+
+/* --- Stretto (compact) --- */
+html[data-ui-density='compact'] .top-bar {
+  height: 42px;
+  padding: 0 10px;
+  gap: 8px;
+}
+html[data-ui-density='compact'] .workspace {
+  padding: 2px 8px 8px 8px;
+}
+html[data-ui-density='compact'] .sidebar {
+  padding: 4px 3px;
+  gap: 3px;
+}
+html[data-ui-density='compact'] .section-item {
+  height: 31px;
+  padding: 0 8px 0 10px;
+  gap: 7px;
+}
+html[data-ui-density='compact'] .note-list-item,
+html[data-ui-density='compact'] .note-card-row {
+  padding: 8px 10px;
+  gap: 3px;
+}
+html[data-ui-density='compact'] .editor-sheet {
+  border-radius: 20px;
+}
+html[data-ui-density='compact'] .editor-header {
+  padding: 10px 18px 8px;
+}
+html[data-ui-density='compact'] .editor-body-scroll {
+  padding: 4px 20px 28px;
+}
+html[data-ui-density='compact'] .giornata-sticky-header {
+  padding: 9px 16px 8px;
+}
+html[data-ui-density='compact'] .giornata-feed-scroll {
+  padding: 12px 16px 36px;
+}
+html[data-ui-density='compact'] .giornata-feed-inner {
+  gap: 11px;
+  padding-top: 6px;
+}
+html[data-ui-density='compact'] .giornata-note-card,
+html[data-ui-density='compact'] .giornata-event-card {
+  padding: 8px 11px 9px;
+  border-radius: 14px;
+  gap: 5px;
+}
+html[data-ui-density='compact'] .giornata-notes-list {
+  gap: 8px;
+}
+html[data-ui-density='compact'] .todo-header {
+  padding: 10px 16px 8px;
+}
+html[data-ui-density='compact'] .todo-bucket-strip {
+  padding: 5px 16px;
+}
+html[data-ui-density='compact'] .todo-filters-panel {
+  padding: 6px 16px;
+}
+html[data-ui-density='compact'] .todo-columns {
+  padding: 10px 14px 18px;
+  gap: 11px;
+}
+html[data-ui-density='compact'] .todo-column {
+  border-radius: 22px;
+}
+html[data-ui-density='compact'] .todo-column-header {
+  padding: 10px 12px 8px;
+}
+html[data-ui-density='compact'] .todo-column-body {
+  padding: 0 8px 10px;
+  gap: 8px;
+}
+html[data-ui-density='compact'] .todo-card,
+html[data-ui-density='compact'] .todo-new-card {
+  padding: 9px 11px;
+  border-radius: 16px;
+}
+html[data-ui-density='compact'] .todo-items {
+  gap: 3px;
+}
+
+/* --- Largo (comfortable) --- */
+html[data-ui-density='comfortable'] .top-bar {
+  height: 54px;
+  padding: 0 20px;
+  gap: 16px;
+}
+html[data-ui-density='comfortable'] .workspace {
+  padding: 6px 18px 18px 14px;
+}
+html[data-ui-density='comfortable'] .sidebar {
+  padding: 10px 6px;
+  gap: 6px;
+}
+html[data-ui-density='comfortable'] .section-item {
+  height: 41px;
+  padding: 0 14px 0 16px;
+  gap: 10px;
+}
+html[data-ui-density='comfortable'] .note-list-item,
+html[data-ui-density='comfortable'] .note-card-row {
+  padding: 13px 15px;
+  gap: 6px;
+}
+html[data-ui-density='comfortable'] .editor-sheet {
+  border-radius: 28px;
+}
+html[data-ui-density='comfortable'] .editor-header {
+  padding: 18px 34px 14px;
+}
+html[data-ui-density='comfortable'] .editor-body-scroll {
+  padding: 10px 38px 48px;
+}
+html[data-ui-density='comfortable'] .giornata-sticky-header {
+  padding: 16px 28px 14px;
+}
+html[data-ui-density='comfortable'] .giornata-feed-scroll {
+  padding: 22px 28px 60px;
+}
+html[data-ui-density='comfortable'] .giornata-feed-inner {
+  gap: 22px;
+  padding-top: 12px;
+}
+html[data-ui-density='comfortable'] .giornata-note-card,
+html[data-ui-density='comfortable'] .giornata-event-card {
+  padding: 15px 19px 17px;
+  border-radius: 20px;
+  gap: 9px;
+}
+html[data-ui-density='comfortable'] .giornata-notes-list {
+  gap: 14px;
+}
+html[data-ui-density='comfortable'] .todo-header {
+  padding: 18px 26px 14px;
+}
+html[data-ui-density='comfortable'] .todo-bucket-strip {
+  padding: 10px 26px;
+  gap: 10px;
+}
+html[data-ui-density='comfortable'] .todo-filters-panel {
+  padding: 10px 26px;
+  gap: 12px;
+}
+html[data-ui-density='comfortable'] .todo-columns {
+  padding: 18px 24px 28px;
+  gap: 20px;
+}
+html[data-ui-density='comfortable'] .todo-column {
+  border-radius: 32px;
+}
+html[data-ui-density='comfortable'] .todo-column-header {
+  padding: 16px 18px 12px;
+}
+html[data-ui-density='comfortable'] .todo-column-body {
+  padding: 0 14px 16px;
+  gap: 14px;
+}
+html[data-ui-density='comfortable'] .todo-card,
+html[data-ui-density='comfortable'] .todo-new-card {
+  padding: 16px 18px;
+  border-radius: 24px;
+}
+html[data-ui-density='comfortable'] .todo-items {
+  gap: 7px;
+}
+html[data-ui-density='comfortable'] .todo-add-item {
+  margin-top: 12px;
+  gap: 8px;
+}
+html[data-ui-density='comfortable'] .todo-move-chips {
+  margin-top: 12px;
+  gap: 8px;
+}
+

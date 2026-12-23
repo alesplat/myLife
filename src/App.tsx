@@ -107,6 +107,7 @@ import type {
   StaticSurfaceColor,
   SurfaceTintMode,
   ThemeMode,
+  UiDensity,
   UiFontScale,
   UiSettings,
   WorkspaceEnvironment,
@@ -1061,7 +1062,7 @@ export const App: React.FC = () => {
   );
 
   const {
-    theme, surfaceTintMode = 'dynamic', staticSurfaceColor = 'neutral', uiFontScale,
+    theme, surfaceTintMode = 'dynamic', staticSurfaceColor = 'neutral', uiFontScale, uiDensity = 'normal',
     defaultNoteFontSize, defaultNoteFontFamily, defaultNoteLineHeight, sectionSortMode,
     hideGiornataDaysWithoutNotes,
   } = { ...legacyPreferences, ...activeEnvironment.preferences };
@@ -1178,6 +1179,15 @@ export const App: React.FC = () => {
       root.setAttribute('data-ui-scale', uiFontScale);
     }
   }, [uiFontScale]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (!uiDensity || uiDensity === 'normal') {
+      root.removeAttribute('data-ui-density');
+    } else {
+      root.setAttribute('data-ui-density', uiDensity);
+    }
+  }, [uiDensity]);
 
   // Preload Google Identity Services script eagerly and probe OAuth Worker health
   // so login/renewal never blocks on a VPN-dropped worker request.
@@ -1338,6 +1348,7 @@ export const App: React.FC = () => {
   const handleChangeSurfaceTintMode = (mode: SurfaceTintMode) => updateEnvironmentPreferences({ surfaceTintMode: mode });
   const handleChangeStaticSurfaceColor = (color: StaticSurfaceColor) => updateEnvironmentPreferences({ staticSurfaceColor: color });
   const handleChangeUiFontScale = (scale: UiFontScale) => updateEnvironmentPreferences({ uiFontScale: scale });
+  const handleChangeUiDensity = (density: UiDensity) => updateEnvironmentPreferences({ uiDensity: density });
 
   const freezeLegacyTypographyInState = useCallback(
     (defaults: {
@@ -5523,6 +5534,7 @@ export const App: React.FC = () => {
           surfaceTintMode={surfaceTintMode}
           staticSurfaceColor={staticSurfaceColor}
           uiFontScale={uiFontScale}
+          uiDensity={uiDensity}
           defaultNoteFontSize={defaultNoteFontSize}
           defaultNoteFontFamily={defaultNoteFontFamily}
           defaultNoteLineHeight={defaultNoteLineHeight}
@@ -5530,6 +5542,7 @@ export const App: React.FC = () => {
           onChangeSurfaceTintMode={handleChangeSurfaceTintMode}
           onChangeStaticSurfaceColor={handleChangeStaticSurfaceColor}
           onChangeUiFontScale={handleChangeUiFontScale}
+          onChangeUiDensity={handleChangeUiDensity}
           onChangeDefaultNoteFontSize={handleChangeDefaultNoteFontSize}
           onChangeDefaultNoteFontFamily={handleChangeDefaultNoteFontFamily}
           onChangeDefaultNoteLineHeight={handleChangeDefaultNoteLineHeight}
