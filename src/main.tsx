@@ -5,6 +5,82 @@ import { handleOAuthPopupCallbackIfPresent } from './services/webOAuth';
 import { isTauriRuntime } from './services/backend';
 import './styles/m3-expressive.css';
 
+const CHUNK_RELOAD_KEY = 'mylife_chunk_reload_at';
+
+function isChunkLoadFailure(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error || '');
+  return (
+    /Failed to fetch dynamically imported module/i.test(msg) ||
+    /Importing a module script failed/i.test(msg) ||
+    /error loading dynamically imported module/i.test(msg) ||
+    /ChunkLoadError/i.test(msg)
+  );
+}
+
+function trySafeReloadForChunkError(): boolean {
+  try {
+    const now = Date.now();
+    const last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || '0');
+    if (now - last < 30_000) return false;
+    sessionStorage.setItem(CHUNK_RELOAD_KEY, String(now));
+    window.location.reload();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Recover cleanly when a lazy chunk URL becomes stale right after a new deploy
+window.addEventListener('vite:preloadError', (event) => {
+  event.preventDefault();
+  trySafeReloadForChunkError();
+});
+
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error) {
+    if (isChunkLoadFailure(error)) {
+      trySafeReloadForChunkError();
+    }
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children;
+    const staleChunk = isChunkLoadFailure(this.state.error);
+    return (
+      <div className="cloud-gate-screen">
+        <div className="cloud-gate-card" role="alert">
+          <h2 style={{ margin: '0 0 8px', fontSize: '1.1rem' }}>
+            {staleChunk
+              ? 'Aggiornamento disponibile'
+              : 'Si è verificato un errore imprevisto'}
+          </h2>
+          <p style={{ margin: '0 0 18px', color: 'var(--text-secondary)', fontSize: '0.88rem' }}>
+            {staleChunk
+              ? "L'app è stata aggiornata mentre questa scheda era aperta. Ricarica la pagina per continuare senza perdere i dati."
+              : 'Ricarica la pagina per ripristinare correttamente l’interfaccia.'}
+          </p>
+          <button
+            type="button"
+            className="pill-btn primary"
+            onClick={() => window.location.reload()}
+          >
+            Ricarica pagina
+          </button>
+        </div>
+      </div>
+    );
+  }
+}
+
 // If this window was opened as an OAuth popup redirect, hand token back to opener and close.
 const isPopupCallback = handleOAuthPopupCallbackIfPresent();
 
@@ -27,7 +103,9 @@ if (!isPopupCallback) {
 
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
-      <App />
+      <AppErrorBoundary>
+        <App />
+      </AppErrorBoundary>
     </React.StrictMode>
   );
 }
