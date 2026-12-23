@@ -241,6 +241,7 @@ function buildCleanDefaultUiSettings(): UiSettings {
     surfaceTintMode: 'dynamic',
     staticSurfaceColor: 'neutral',
     uiFontScale: 'default',
+    uiDensity: 'normal',
     defaultNoteFontSize: 13,
     defaultNoteFontFamily: 'default',
     defaultNoteLineHeight: '1.2',
@@ -381,8 +382,21 @@ function normalizeEnvironmentPreferences(raw: Partial<EnvironmentPreferences>): 
     }
     values.todoBuckets = clean;
   }
-  if (raw.uiFontScale === 'small' || raw.uiFontScale === 'default' || raw.uiFontScale === 'large') {
+  if (
+    raw.uiFontScale === 'xsmall' ||
+    raw.uiFontScale === 'small' ||
+    raw.uiFontScale === 'default' ||
+    raw.uiFontScale === 'large'
+  ) {
     values.uiFontScale = raw.uiFontScale;
+  }
+  if (
+    raw.uiDensity === 'xcompact' ||
+    raw.uiDensity === 'compact' ||
+    raw.uiDensity === 'normal' ||
+    raw.uiDensity === 'comfortable'
+  ) {
+    values.uiDensity = raw.uiDensity;
   }
   const size = raw.defaultNoteFontSize;
   if (typeof size === 'number' && size >= 11 && size <= 32) values.defaultNoteFontSize = Math.round(size);
@@ -499,9 +513,19 @@ function normalizeUiSettings(raw: Partial<UiSettings> | null | undefined): UiSet
         ? raw.staticSurfaceColor
         : base.staticSurfaceColor,
     uiFontScale:
-      raw.uiFontScale === 'small' || raw.uiFontScale === 'default' || raw.uiFontScale === 'large'
+      raw.uiFontScale === 'xsmall' ||
+      raw.uiFontScale === 'small' ||
+      raw.uiFontScale === 'default' ||
+      raw.uiFontScale === 'large'
         ? raw.uiFontScale
         : base.uiFontScale,
+    uiDensity:
+      raw.uiDensity === 'xcompact' ||
+      raw.uiDensity === 'compact' ||
+      raw.uiDensity === 'normal' ||
+      raw.uiDensity === 'comfortable'
+        ? raw.uiDensity
+        : base.uiDensity || 'normal',
     defaultNoteFontSize:
       Number.isFinite(nfs) && nfs >= 11 && nfs <= 32 ? Math.round(nfs) : base.defaultNoteFontSize,
     defaultNoteFontFamily:

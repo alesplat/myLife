@@ -83,6 +83,7 @@ import type {
   StaticSurfaceColor,
   SurfaceTintMode,
   ThemeMode,
+  UiDensity,
   UiFontScale,
   WorkspaceEnvironment,
 } from '../types';
@@ -1988,6 +1989,7 @@ interface SettingsModalProps {
   surfaceTintMode: SurfaceTintMode;
   staticSurfaceColor: StaticSurfaceColor;
   uiFontScale: UiFontScale;
+  uiDensity: UiDensity;
   defaultNoteFontSize: number;
   defaultNoteFontFamily: string;
   defaultNoteLineHeight: string;
@@ -1995,6 +1997,7 @@ interface SettingsModalProps {
   onChangeSurfaceTintMode: (mode: SurfaceTintMode) => void;
   onChangeStaticSurfaceColor: (color: StaticSurfaceColor) => void;
   onChangeUiFontScale: (scale: UiFontScale) => void;
+  onChangeUiDensity: (density: UiDensity) => void;
   onChangeDefaultNoteFontSize: (size: number) => void;
   onChangeDefaultNoteFontFamily: (family: string) => void;
   onChangeDefaultNoteLineHeight: (lineHeight: string) => void;
@@ -2054,6 +2057,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   surfaceTintMode,
   staticSurfaceColor,
   uiFontScale,
+  uiDensity,
   defaultNoteFontSize,
   defaultNoteFontFamily,
   defaultNoteLineHeight,
@@ -2061,6 +2065,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onChangeSurfaceTintMode,
   onChangeStaticSurfaceColor,
   onChangeUiFontScale,
+  onChangeUiDensity,
   onChangeDefaultNoteFontSize,
   onChangeDefaultNoteFontFamily,
   onChangeDefaultNoteLineHeight,
@@ -2241,6 +2246,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     surfaceTintMode !== 'dynamic' ||
     staticSurfaceColor !== 'neutral' ||
     uiFontScale !== 'default' ||
+    uiDensity !== 'normal' ||
     defaultNoteFontSize !== DEFAULT_FONT_SIZE ||
     defaultNoteFontFamily !== DEFAULT_FONT_FAMILY ||
     defaultNoteLineHeight !== DEFAULT_LINE_HEIGHT;
@@ -2250,6 +2256,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     onChangeSurfaceTintMode('dynamic');
     onChangeStaticSurfaceColor('neutral');
     onChangeUiFontScale('default');
+    onChangeUiDensity('normal');
     onChangeDefaultNoteFontSize(DEFAULT_FONT_SIZE);
     onChangeDefaultNoteFontFamily(DEFAULT_FONT_FAMILY);
     onChangeDefaultNoteLineHeight(DEFAULT_LINE_HEIGHT);
@@ -2529,6 +2536,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <button
                       type="button"
                       role="radio"
+                      aria-checked={uiFontScale === 'xsmall'}
+                      className={`settings-seg-btn ${uiFontScale === 'xsmall' ? 'active' : ''}`}
+                      onClick={() => onChangeUiFontScale('xsmall')}
+                    >
+                      Piccolissimo
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
                       aria-checked={uiFontScale === 'small'}
                       className={`settings-seg-btn ${uiFontScale === 'small' ? 'active' : ''}`}
                       onClick={() => onChangeUiFontScale('small')}
@@ -2552,6 +2568,64 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onClick={() => onChangeUiFontScale('large')}
                     >
                       Grande
+                    </button>
+                  </div>
+                </div>
+
+                <div className="settings-divider" />
+
+                <div className="settings-row">
+                  <div className="settings-row-info">
+                    <div className="settings-row-icon">
+                      <SlidersHorizontal size={16} />
+                    </div>
+                    <div>
+                      <div className="settings-row-title">Compattezza interfaccia</div>
+                      <div className="settings-row-desc">
+                        Regola spaziature, margini e densità di menu, card e liste
+                      </div>
+                    </div>
+                  </div>
+                  <div
+                    className="settings-segmented"
+                    role="radiogroup"
+                    aria-label="Compattezza interfaccia"
+                  >
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={uiDensity === 'xcompact'}
+                      className={`settings-seg-btn ${uiDensity === 'xcompact' ? 'active' : ''}`}
+                      onClick={() => onChangeUiDensity('xcompact')}
+                    >
+                      Molto stretto
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={uiDensity === 'compact'}
+                      className={`settings-seg-btn ${uiDensity === 'compact' ? 'active' : ''}`}
+                      onClick={() => onChangeUiDensity('compact')}
+                    >
+                      Stretto
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={uiDensity === 'normal'}
+                      className={`settings-seg-btn ${uiDensity === 'normal' ? 'active' : ''}`}
+                      onClick={() => onChangeUiDensity('normal')}
+                    >
+                      Normale
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={uiDensity === 'comfortable'}
+                      className={`settings-seg-btn ${uiDensity === 'comfortable' ? 'active' : ''}`}
+                      onClick={() => onChangeUiDensity('comfortable')}
+                    >
+                      Largo
                     </button>
                   </div>
                 </div>

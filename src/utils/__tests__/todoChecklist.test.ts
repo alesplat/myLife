@@ -4,6 +4,7 @@ import {
   NO_BUCKET_FILTER,
   appendChecklistItem,
   collectTodoBuckets,
+  composeChecklistItemHtml,
   countChecklistItems,
   extractChecklistItems,
   getEffectiveTodoStatus,
@@ -12,6 +13,9 @@ import {
   resolveAutoTodoStatusOnEdit,
   setChecklistItemChecked,
   sortTodoNotes,
+  splitChecklistItemHtml,
+  updateChecklistItemHtml,
+  updateChecklistItemText,
 } from '../todoChecklist';
 import type { Note } from '../../types';
 
@@ -147,5 +151,41 @@ describe('todoChecklist', () => {
     expect(sortTodoNotes([a, b, c], 'due-desc').map((n) => n.id)).toEqual(['a', 'c', 'b']);
     expect(sortTodoNotes([a, b, c], 'priority-desc').map((n) => n.id)).toEqual(['b', 'c', 'a']);
     expect(sortTodoNotes([a, b, c], 'priority-asc').map((n) => n.id)).toEqual(['a', 'c', 'b']);
+  });
+
+  it('updates checklist item text while preserving checked state and ignoring empty/unchanged values', () => {
+    const html = list(['Prima voce', false], ['Seconda voce', true]);
+    const updated = updateChecklistItemText(html, 1, 'Seconda voce modificata');
+    expect(updated).not.toBeNull();
+    expect(extractChecklistItems(updated)).toEqual([
+      { index: 0, text: 'Prima voce', html: 'Prima voce', checked: false },
+      { index: 1, text: 'Seconda voce modificata', html: 'Seconda voce modificata', checked: true },
+    ]);
+    expect(updateChecklistItemText(html, 0, '   ')).toBeNull();
+    expect(updateChecklistItemText(html, 0, 'Prima voce')).toBeNull();
+    expect(updateChecklistItemText(html, 99, 'Altro')).toBeNull();
+  });
+
+  it('splits, composes, and updates checklist items while preserving and adding note citation links', () => {
+    const linkA = '<a href="#mylife-note=n1" class="note-link note-citation-link">Nota A</a>';
+    const linkB = '<a href="#mylife-note=n2" class="note-link note-citation-link">Nota B</a>';
+    const html = `<ul data-type="taskList"><li data-type="taskItem" data-checked="false"><label><input type="checkbox"></label><div><p>Controlla ${linkA}</p></div></li></ul>`;
+
+    const parsed = splitChecklistItemHtml(`Controlla ${linkA}`);
+    expect(parsed.text).toBe('Controlla');
+    expect(parsed.links).toHaveLength(1);
+    expect(parsed.links[0].href).toBe('#mylife-note=n1');
+    expect(parsed.links[0].label).toBe('Nota A');
+
+    const composed = composeChecklistItemHtml('Rivedi subito', [
+      ...parsed.links,
+      { href: '#mylife-note=n2', label: 'Nota B', html: linkB },
+    ]);
+    const updated = updateChecklistItemHtml(html, 0, composed);
+    expect(updated).not.toBeNull();
+    const extracted = extractChecklistItems(updated);
+    expect(extracted[0].html).toContain('#mylife-note=n1');
+    expect(extracted[0].html).toContain('#mylife-note=n2');
+    expect(extracted[0].text).toContain('Rivedi subito');
   });
 });

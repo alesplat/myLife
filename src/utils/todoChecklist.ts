@@ -261,6 +261,142 @@ export function removeChecklistItem(html: string, index: number): string | null 
   return body.innerHTML.trim() ? body.innerHTML : '<p></p>';
 }
 
+/** Updates the text of the n-th taskItem while preserving checked state and nested sub-lists. Returns null if unchanged or not found. */
+export function updateChecklistItemText(
+  html: string,
+  index: number,
+  newText: string
+): string | null {
+  const trimmed = newText.trim();
+  if (!trimmed) return null;
+  const body = parseBody(html);
+  if (!body) return null;
+  const items = body.querySelectorAll('li[data-type="taskItem"]');
+  const li = items[index];
+  if (!li) return null;
+
+  let content = li.querySelector(':scope > div') as HTMLElement | null;
+  if (!content) {
+    content = body.ownerDocument.createElement('div');
+    li.appendChild(content);
+  }
+  const existingP = content.querySelector(':scope > p');
+  const currentText = (existingP ? existingP.textContent : content.textContent || '')?.trim() || '';
+  if (currentText === trimmed) return null;
+
+  if (existingP) {
+    existingP.textContent = trimmed;
+  } else {
+    const p = body.ownerDocument.createElement('p');
+    p.textContent = trimmed;
+    Array.from(content.childNodes).forEach((node) => {
+      if (
+        node.nodeType === Node.TEXT_NODE ||
+        (node.nodeType === Node.ELEMENT_NODE &&
+          (node as Element).tagName !== 'UL' &&
+          (node as Element).tagName !== 'OL')
+      ) {
+        node.remove();
+      }
+    });
+    content.insertBefore(p, content.firstChild);
+  }
+  return body.innerHTML;
+}
+
+export interface ChecklistLinkToken {
+  href: string;
+  label: string;
+  html: string;
+}
+
+/**
+ * Splits a checklist item's inner HTML into plain editable text plus preserved anchor links
+ * (e.g. internal note/date-box citations `#mylife-note=...`).
+ */
+export function splitChecklistItemHtml(itemHtml: string): {
+  text: string;
+  links: ChecklistLinkToken[];
+} {
+  if (!itemHtml || !itemHtml.includes('<a')) {
+    const body = parseBody(itemHtml || '');
+    return { text: (body?.textContent || '').replace(/\u00a0/g, ' ').trim(), links: [] };
+  }
+  const body = parseBody(itemHtml);
+  if (!body) return { text: '', links: [] };
+  const links: ChecklistLinkToken[] = [];
+  body.querySelectorAll('a[href]').forEach((a) => {
+    const href = (a.getAttribute('href') || '').trim();
+    const label = (a.textContent || '').replace(/\u00a0/g, ' ').trim() || href;
+    if (href) {
+      links.push({ href, label, html: a.outerHTML });
+    }
+    a.remove();
+  });
+  const text = (body.textContent || '')
+    .replace(/\u00a0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return { text, links };
+}
+
+/** Combines plain text and preserved/added anchor HTML into a single checklist item inner HTML string. */
+export function composeChecklistItemHtml(
+  text: string,
+  links: ChecklistLinkToken[]
+): string {
+  const parts: string[] = [];
+  const trimmed = text.trim();
+  if (trimmed) parts.push(escapeHtml(trimmed));
+  for (const link of links) {
+    if (link.html.trim()) parts.push(link.html.trim());
+  }
+  return parts.join(' ');
+}
+
+/** Updates the inner HTML of the n-th taskItem while preserving checked state and nested sub-lists. */
+export function updateChecklistItemHtml(
+  html: string,
+  index: number,
+  innerHtml: string
+): string | null {
+  const trimmed = innerHtml.trim();
+  if (!trimmed) return null;
+  const body = parseBody(html);
+  if (!body) return null;
+  const items = body.querySelectorAll('li[data-type="taskItem"]');
+  const li = items[index];
+  if (!li) return null;
+
+  let content = li.querySelector(':scope > div') as HTMLElement | null;
+  if (!content) {
+    content = body.ownerDocument.createElement('div');
+    li.appendChild(content);
+  }
+  const existingP = content.querySelector(':scope > p');
+  const currentInner = (existingP ? existingP.innerHTML : content.innerHTML).trim();
+  if (currentInner === trimmed) return null;
+
+  if (existingP) {
+    existingP.innerHTML = trimmed;
+  } else {
+    const p = body.ownerDocument.createElement('p');
+    p.innerHTML = trimmed;
+    Array.from(content.childNodes).forEach((node) => {
+      if (
+        node.nodeType === Node.TEXT_NODE ||
+        (node.nodeType === Node.ELEMENT_NODE &&
+          (node as Element).tagName !== 'UL' &&
+          (node as Element).tagName !== 'OL')
+      ) {
+        node.remove();
+      }
+    });
+    content.insertBefore(p, content.firstChild);
+  }
+  return body.innerHTML;
+}
+
 export type TodoDateFilterField = 'start' | 'due';
 
 export const NO_BUCKET_FILTER = '__none__';

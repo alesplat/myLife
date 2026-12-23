@@ -134,14 +134,15 @@ export interface SelectedGoogleCalendar {
   provider: 'google' | 'teams';
 }
 
-export type UiFontScale = 'small' | 'default' | 'large';
+export type UiFontScale = 'xsmall' | 'small' | 'default' | 'large';
+export type UiDensity = 'xcompact' | 'compact' | 'normal' | 'comfortable';
 export type SurfaceTintMode = 'dynamic' | 'static';
 export type StaticSurfaceColor = 'neutral' | SectionColorKey;
 
 export type GiornataDateVisibility = 'all' | 'notes' | 'notes-and-events';
 
 export type EnvironmentPreferences = Pick<UiSettings,
-  'theme' | 'surfaceTintMode' | 'staticSurfaceColor' | 'uiFontScale' |
+  'theme' | 'surfaceTintMode' | 'staticSurfaceColor' | 'uiFontScale' | 'uiDensity' |
   'defaultNoteFontSize' | 'defaultNoteFontFamily' | 'defaultNoteLineHeight' | 'sectionSortMode' |
   'hideGiornataDaysWithoutNotes'
 > & {
@@ -176,6 +177,7 @@ export interface UiSettings {
   surfaceTintMode?: SurfaceTintMode;
   staticSurfaceColor?: StaticSurfaceColor;
   uiFontScale: UiFontScale;
+  uiDensity?: UiDensity;
   defaultNoteFontSize: number;
   defaultNoteFontFamily: string;
   defaultNoteLineHeight: string;

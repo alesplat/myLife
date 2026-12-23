@@ -6,42 +6,35 @@ import {
   ArrowRight,
   CalendarClock,
   CalendarDays,
-  Check,
   CheckCircle2,
   Circle,
   Clock,
   Flag,
   Flame,
   FolderKanban,
-  Link2,
   ListTodo,
   Maximize2,
   Minus,
   Plus,
   Trash2,
-  X,
 } from 'lucide-react';
 import type { Note, TodoPriority, TodoStatus } from '../types';
 import type { NotePatch } from './NoteEditor';
 import { BulkItemCheckbox, type BulkSelectionControls } from './BulkSelection';
 import { M3DatePickerDialog } from './M3DatePickerDialog';
-import { NoteCitationPickerModal } from './NoteCitationPickerModal';
-import { buildNoteCitationHtml } from '../utils/noteCitation';
-import { sanitizeNoteHtml } from '../utils/sanitizeHtml';
+import { TodoChecklistItems } from './TodoChecklistItems';
+import { TodoRichItemInput } from './TodoRichItemInput';
 import {
   DEFAULT_TODO_PRIORITY,
   TODO_PRIORITY_META,
   TODO_PRIORITY_ORDER,
   TODO_STATUS_META,
   TODO_STATUS_ORDER,
-  appendChecklistItem,
   appendChecklistHtmlItem,
   collectTodoBuckets,
   extractChecklistItems,
   getEffectiveTodoStatus,
   normalizeBucketName,
-  removeChecklistItem,
-  setChecklistItemChecked,
 } from '../utils/todoChecklist';
 
 /**
@@ -120,11 +113,9 @@ export const GiornataTodoCard: React.FC<GiornataTodoCardProps> = ({
   onOpenTodo,
   onCreateBucket,
 }) => {
-  const [itemDraft, setItemDraft] = useState('');
   const [bucketMenuOpen, setBucketMenuOpen] = useState(false);
   const [bucketDraft, setBucketDraft] = useState('');
   const [datePickerField, setDatePickerField] = useState<'start' | 'due' | null>(null);
-  const [citationOpen, setCitationOpen] = useState(false);
 
   const todayIso = useMemo(() => format(new Date(), 'yyyy-MM-dd'), []);
   const status: TodoStatus = getEffectiveTodoStatus(note) || 'todo';
@@ -153,14 +144,6 @@ export const GiornataTodoCard: React.FC<GiornataTodoCardProps> = ({
     onPatchNote(note.id, { todoBucket: resolved });
     setBucketMenuOpen(false);
     setBucketDraft('');
-  };
-
-  const submitItem = () => {
-    const text = itemDraft.trim();
-    if (!text) return;
-    const nextHtml = appendChecklistItem(note.contentHtml, text);
-    onPatchNote(note.id, { contentHtml: nextHtml });
-    setItemDraft('');
   };
 
   return (
@@ -365,83 +348,22 @@ export const GiornataTodoCard: React.FC<GiornataTodoCardProps> = ({
           </div>
         )}
 
-        <ul className="todo-items">
-          {items.map((item) => (
-            <li key={item.index} className={item.checked ? 'checked' : ''}>
-              <button
-                type="button"
-                className="todo-check"
-                role="checkbox"
-                aria-checked={item.checked}
-                aria-label={item.text || 'Voce'}
-                onClick={() => {
-                  const next = setChecklistItemChecked(
-                    note.contentHtml,
-                    item.index,
-                    !item.checked
-                  );
-                  if (next !== null) onPatchNote(note.id, { contentHtml: next });
-                }}
-              >
-                {item.checked && <Check size={12} strokeWidth={3} />}
-              </button>
-              {item.html && item.html.includes('<a') ? (
-                <span
-                  className="todo-item-text"
-                  dangerouslySetInnerHTML={{ __html: sanitizeNoteHtml(item.html) }}
-                />
-              ) : (
-                <span className="todo-item-text">{item.text || '—'}</span>
-              )}
-              <button
-                type="button"
-                className="todo-item-remove"
-                title="Elimina voce"
-                aria-label={`Elimina ${item.text || 'voce'}`}
-                onClick={() => {
-                  const next = removeChecklistItem(note.contentHtml, item.index);
-                  if (next !== null) onPatchNote(note.id, { contentHtml: next });
-                }}
-              >
-                <X size={13} />
-              </button>
-            </li>
-          ))}
-        </ul>
+        <TodoChecklistItems
+          noteId={note.id}
+          contentHtml={note.contentHtml}
+          items={items}
+          onPatchNote={onPatchNote}
+        />
 
-        <form
-          className="todo-add-item"
-          onSubmit={(e) => {
-            e.preventDefault();
-            submitItem();
+        <TodoRichItemInput
+          noteId={note.id}
+          mode="add"
+          placeholder="Aggiungi voce"
+          onSubmitHtml={(innerHtml) => {
+            const nextHtml = appendChecklistHtmlItem(note.contentHtml, innerHtml);
+            onPatchNote(note.id, { contentHtml: nextHtml });
           }}
-        >
-          <input
-            type="text"
-            className="todo-input"
-            placeholder="Aggiungi voce"
-            value={itemDraft}
-            onChange={(e) => setItemDraft(e.target.value)}
-          />
-          <button
-            type="button"
-            className="todo-cite-item-btn"
-            title="Cita nota o box data"
-            aria-label="Cita nota o box data"
-            onClick={() => setCitationOpen(true)}
-          >
-            <Link2 size={14} />
-          </button>
-          <button
-            type="submit"
-            className="todo-add-item-btn"
-            disabled={!itemDraft.trim()}
-            title="Aggiungi voce"
-            aria-label="Aggiungi voce"
-          >
-            <Plus size={15} />
-          </button>
-        </form>
+        />
 
         <div className="todo-move-chips" aria-label="Sposta in">
           {TODO_STATUS_ORDER.filter((s) => s !== status).map((s) => (
@@ -472,25 +394,6 @@ export const GiornataTodoCard: React.FC<GiornataTodoCardProps> = ({
           setDatePickerField(null);
         }}
         onClose={() => setDatePickerField(null)}
-      />
-
-      <NoteCitationPickerModal
-        open={citationOpen}
-        excludeNoteId={note.id}
-        onSelect={(citedNote) => {
-          const prefix = itemDraft.trim();
-          const linkHtml = buildNoteCitationHtml(citedNote);
-          const itemHtml = prefix
-            ? `${prefix
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')} ${linkHtml}`
-            : linkHtml;
-          const nextHtml = appendChecklistHtmlItem(note.contentHtml, itemHtml);
-          onPatchNote(note.id, { contentHtml: nextHtml });
-          setItemDraft('');
-        }}
-        onClose={() => setCitationOpen(false)}
       />
     </>
   );
