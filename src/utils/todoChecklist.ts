@@ -261,6 +261,49 @@ export function removeChecklistItem(html: string, index: number): string | null 
   return body.innerHTML.trim() ? body.innerHTML : '<p></p>';
 }
 
+/** Updates the text of the n-th taskItem while preserving checked state and nested sub-lists. Returns null if unchanged or not found. */
+export function updateChecklistItemText(
+  html: string,
+  index: number,
+  newText: string
+): string | null {
+  const trimmed = newText.trim();
+  if (!trimmed) return null;
+  const body = parseBody(html);
+  if (!body) return null;
+  const items = body.querySelectorAll('li[data-type="taskItem"]');
+  const li = items[index];
+  if (!li) return null;
+
+  let content = li.querySelector(':scope > div') as HTMLElement | null;
+  if (!content) {
+    content = body.ownerDocument.createElement('div');
+    li.appendChild(content);
+  }
+  const existingP = content.querySelector(':scope > p');
+  const currentText = (existingP ? existingP.textContent : content.textContent || '')?.trim() || '';
+  if (currentText === trimmed) return null;
+
+  if (existingP) {
+    existingP.textContent = trimmed;
+  } else {
+    const p = body.ownerDocument.createElement('p');
+    p.textContent = trimmed;
+    Array.from(content.childNodes).forEach((node) => {
+      if (
+        node.nodeType === Node.TEXT_NODE ||
+        (node.nodeType === Node.ELEMENT_NODE &&
+          (node as Element).tagName !== 'UL' &&
+          (node as Element).tagName !== 'OL')
+      ) {
+        node.remove();
+      }
+    });
+    content.insertBefore(p, content.firstChild);
+  }
+  return body.innerHTML;
+}
+
 export type TodoDateFilterField = 'start' | 'due';
 
 export const NO_BUCKET_FILTER = '__none__';

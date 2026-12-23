@@ -6,7 +6,6 @@ import {
   ArrowRight,
   CalendarClock,
   CalendarDays,
-  Check,
   CheckCircle2,
   Circle,
   Clock,
@@ -19,15 +18,14 @@ import {
   Minus,
   Plus,
   Trash2,
-  X,
 } from 'lucide-react';
 import type { Note, TodoPriority, TodoStatus } from '../types';
 import type { NotePatch } from './NoteEditor';
 import { BulkItemCheckbox, type BulkSelectionControls } from './BulkSelection';
 import { M3DatePickerDialog } from './M3DatePickerDialog';
 import { NoteCitationPickerModal } from './NoteCitationPickerModal';
+import { TodoChecklistItems } from './TodoChecklistItems';
 import { buildNoteCitationHtml } from '../utils/noteCitation';
-import { sanitizeNoteHtml } from '../utils/sanitizeHtml';
 import {
   DEFAULT_TODO_PRIORITY,
   TODO_PRIORITY_META,
@@ -40,8 +38,6 @@ import {
   extractChecklistItems,
   getEffectiveTodoStatus,
   normalizeBucketName,
-  removeChecklistItem,
-  setChecklistItemChecked,
 } from '../utils/todoChecklist';
 
 /**
@@ -365,49 +361,12 @@ export const GiornataTodoCard: React.FC<GiornataTodoCardProps> = ({
           </div>
         )}
 
-        <ul className="todo-items">
-          {items.map((item) => (
-            <li key={item.index} className={item.checked ? 'checked' : ''}>
-              <button
-                type="button"
-                className="todo-check"
-                role="checkbox"
-                aria-checked={item.checked}
-                aria-label={item.text || 'Voce'}
-                onClick={() => {
-                  const next = setChecklistItemChecked(
-                    note.contentHtml,
-                    item.index,
-                    !item.checked
-                  );
-                  if (next !== null) onPatchNote(note.id, { contentHtml: next });
-                }}
-              >
-                {item.checked && <Check size={12} strokeWidth={3} />}
-              </button>
-              {item.html && item.html.includes('<a') ? (
-                <span
-                  className="todo-item-text"
-                  dangerouslySetInnerHTML={{ __html: sanitizeNoteHtml(item.html) }}
-                />
-              ) : (
-                <span className="todo-item-text">{item.text || '—'}</span>
-              )}
-              <button
-                type="button"
-                className="todo-item-remove"
-                title="Elimina voce"
-                aria-label={`Elimina ${item.text || 'voce'}`}
-                onClick={() => {
-                  const next = removeChecklistItem(note.contentHtml, item.index);
-                  if (next !== null) onPatchNote(note.id, { contentHtml: next });
-                }}
-              >
-                <X size={13} />
-              </button>
-            </li>
-          ))}
-        </ul>
+        <TodoChecklistItems
+          noteId={note.id}
+          contentHtml={note.contentHtml}
+          items={items}
+          onPatchNote={onPatchNote}
+        />
 
         <form
           className="todo-add-item"

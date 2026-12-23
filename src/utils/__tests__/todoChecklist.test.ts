@@ -12,6 +12,7 @@ import {
   resolveAutoTodoStatusOnEdit,
   setChecklistItemChecked,
   sortTodoNotes,
+  updateChecklistItemText,
 } from '../todoChecklist';
 import type { Note } from '../../types';
 
@@ -147,5 +148,18 @@ describe('todoChecklist', () => {
     expect(sortTodoNotes([a, b, c], 'due-desc').map((n) => n.id)).toEqual(['a', 'c', 'b']);
     expect(sortTodoNotes([a, b, c], 'priority-desc').map((n) => n.id)).toEqual(['b', 'c', 'a']);
     expect(sortTodoNotes([a, b, c], 'priority-asc').map((n) => n.id)).toEqual(['a', 'c', 'b']);
+  });
+
+  it('updates checklist item text while preserving checked state and ignoring empty/unchanged values', () => {
+    const html = list(['Prima voce', false], ['Seconda voce', true]);
+    const updated = updateChecklistItemText(html, 1, 'Seconda voce modificata');
+    expect(updated).not.toBeNull();
+    expect(extractChecklistItems(updated)).toEqual([
+      { index: 0, text: 'Prima voce', html: 'Prima voce', checked: false },
+      { index: 1, text: 'Seconda voce modificata', html: 'Seconda voce modificata', checked: true },
+    ]);
+    expect(updateChecklistItemText(html, 0, '   ')).toBeNull();
+    expect(updateChecklistItemText(html, 0, 'Prima voce')).toBeNull();
+    expect(updateChecklistItemText(html, 99, 'Altro')).toBeNull();
   });
 });

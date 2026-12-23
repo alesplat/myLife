@@ -10272,6 +10272,55 @@ html.pwa-standalone #root {
 .todo-items li { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 1.4; color: var(--text-primary); }
 .todo-items li.checked .todo-item-text { color: var(--text-muted); text-decoration: line-through; }
 .todo-item-text { flex: 1; min-width: 0; word-break: break-word; padding-top: 1px; }
+.todo-item-editable {
+  cursor: text;
+  border-radius: 6px;
+  padding: 1px 4px;
+  margin: -1px -4px;
+  transition: background 0.14s ease;
+}
+.todo-item-editable:hover {
+  background: color-mix(in srgb, var(--col-color) 10%, transparent);
+}
+.todo-item-edit-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.todo-item-edit-input {
+  flex: 1;
+  min-width: 0;
+  padding: 2px 8px;
+  border-radius: 8px;
+  border: 1.5px solid var(--col-color);
+  background: var(--surface-sheet);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  outline: none;
+}
+.todo-item-confirm {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: var(--col-color);
+  color: #fff;
+  cursor: pointer;
+  transition: filter 0.14s ease;
+}
+.todo-item-confirm:hover {
+  filter: brightness(1.08);
+}
+.todo-item-edit,
 .todo-item-remove {
   flex-shrink: 0;
   display: inline-flex;
@@ -10288,8 +10337,15 @@ html.pwa-standalone #root {
   cursor: pointer;
   transition: opacity 0.15s, background 0.15s, color 0.15s;
 }
+.todo-items li:hover .todo-item-edit,
+.todo-items li:focus-within .todo-item-edit,
 .todo-items li:hover .todo-item-remove,
 .todo-items li:focus-within .todo-item-remove { opacity: 0.75; }
+.todo-item-edit:hover {
+  opacity: 1 !important;
+  background: color-mix(in srgb, var(--col-color) 16%, transparent);
+  color: var(--col-color);
+}
 .todo-item-remove:hover {
   opacity: 1 !important;
   background: var(--danger-bg);
@@ -10393,6 +10449,7 @@ html.pwa-standalone #root {
   .todo-column { display: none; border-radius: 24px; }
   .todo-column.mobile-active { display: flex; }
   .todo-card-actions { opacity: 1; }
+  .todo-item-edit,
   .todo-item-remove { opacity: 0.7; }
 }
 
