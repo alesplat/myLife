@@ -10196,6 +10196,37 @@ html.pwa-standalone #root {
 .todo-card { cursor: grab; border-left: 4px solid var(--col-color); }
 .todo-card:hover { box-shadow: var(--shadow-md); border-radius: 24px 20px 20px 24px; }
 .todo-card.dragging { opacity: 0.45; transform: rotate(-1.5deg); }
+.giornata-todo-card {
+  --todo-c-todo: var(--accent);
+  --todo-c-progress: #E8A33D;
+  --todo-c-done: #3F9C6B;
+  --col-color: var(--todo-c-todo);
+  cursor: pointer;
+}
+.giornata-todo-card.status-in_progress { --col-color: var(--todo-c-progress); }
+.giornata-todo-card.status-done { --col-color: var(--todo-c-done); }
+.giornata-todo-card.search-jump-card {
+  box-shadow: 0 0 0 2px var(--accent), var(--shadow-md);
+}
+.giornata-todo-top-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.giornata-todo-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--col-color);
+  background: color-mix(in srgb, var(--col-color) 15%, transparent);
+  letter-spacing: 0.01em;
+}
 .todo-card-top {
   display: flex;
   align-items: center;

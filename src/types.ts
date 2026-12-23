@@ -80,6 +80,8 @@ export interface Note {
   todoPriority?: TodoPriority | null;
   /** Optional topic bucket for To-Do boxes (null/undefined = no bucket) */
   todoBucket?: string | null;
+  /** True when the box was created from the To-Do board (renders with To-Do card UI in Giornata too) */
+  createdInTodo?: boolean;
   createdAt: string;
   updatedAt: string;
   deleted?: boolean;

@@ -87,10 +87,13 @@ import { sanitizeNoteHtml } from '../utils/sanitizeHtml';
 import { createId } from '../utils/createId';
 import { isNoteContentEmpty } from '../utils/noteContent';
 import { resolveCalendarBadge } from '../utils/calendarBadge';
+import { GiornataTodoCard, isTodoCreatedNote } from './GiornataTodoCard';
 import type { NotePatch } from './NoteEditor';
 import type { CalendarEvent, GiornataDateVisibility, GoogleCalendarInfo, Note, Section } from '../types';
 
 const WEEKDAYS_IT = ['L', 'M', 'M', 'G', 'V', 'S', 'D'];
+const MODAL_DIALOG_SELECTOR =
+  '.modal-overlay, dialog[open], [role="dialog"], .note-citation-backdrop, .m3-datepicker-backdrop';
 
 function hasUnwrittenEventComment(note: Note | null | undefined): boolean {
   return Boolean(note?.linkedEvent && !note.syncGroupId && isNoteContentEmpty(note.contentHtml));
@@ -1647,6 +1650,9 @@ interface GiornataFeedViewProps {
   defaultNoteFontSize?: number;
   defaultNoteFontFamily?: string;
   defaultNoteLineHeight?: string;
+  savedBuckets?: string[];
+  onCreateBucket?: (name: string) => string | null;
+  onOpenTodo?: () => void;
 }
 
 interface SavedGiornataScroll {
@@ -1689,6 +1695,9 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   notesInSection,
   allEvents,
   availableGoogleCalendars = [],
+  savedBuckets = [],
+  onCreateBucket,
+  onOpenTodo,
   onTransferNote,
   onSelectNote,
   onPatchNote,
@@ -1961,7 +1970,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
       const target = e.target as HTMLElement | null;
       if (!target) return;
       if (toolbarRef.current?.contains(target)) return;
-      if (target.closest('[data-toolbar-popover="true"], .modal-overlay, dialog[open]')) return;
+      if (target.closest(`[data-toolbar-popover="true"], ${MODAL_DIALOG_SELECTOR}`)) return;
       if (cursorBannerRef.current?.contains(target)) return;
       if (target.closest('.giornata-note-card') || target.closest('.giornata-event-card')) {
         return;
@@ -2009,7 +2018,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       if (
         document.querySelector(
-          '.modal-overlay, dialog[open], [data-toolbar-popover="true"], .ai-popover-menu, .selection-ai-bubble, .m3-dropdown-menu'
+          `${MODAL_DIALOG_SELECTOR}, [data-toolbar-popover="true"], .ai-popover-menu, .selection-ai-bubble, .m3-dropdown-menu`
         )
       ) {
         return;
@@ -2165,7 +2174,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     if (!hideDaysWithoutNotes || !revealedDateIso) return;
     const dismissOnOutsideClick = (event: MouseEvent) => {
       if (!(event.target instanceof Element)) return;
-      if (event.target.closest('.giornata-sticky-header, .modal-overlay, dialog[open], [data-toolbar-popover="true"]')) return;
+      if (event.target.closest(`.giornata-sticky-header, ${MODAL_DIALOG_SELECTOR}, [data-toolbar-popover="true"]`)) return;
       if (event.target.closest('[data-giornata-date]')?.getAttribute('data-giornata-date') !== revealedDateIso) {
         setRevealedDateIso(null);
       }
@@ -2522,11 +2531,11 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
         if (nextTarget.closest('.ai-popover-menu') || nextTarget.closest('.selection-ai-bubble')) {
           return;
         }
-        if (nextTarget.closest('.modal-overlay, dialog[open]')) return;
+        if (nextTarget.closest(MODAL_DIALOG_SELECTOR)) return;
         if (cursorBannerRef.current?.contains(nextTarget)) return;
         if (ed.view?.dom && ed.view.dom.contains(nextTarget)) return;
       } else if (
-        document.querySelector('.modal-overlay, dialog[open], .ai-popover-menu')
+        document.querySelector(`${MODAL_DIALOG_SELECTOR}, .ai-popover-menu`)
       ) {
         return;
       }
@@ -3057,7 +3066,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                                     cursorBannerRef.current?.contains(nextTarget) ||
                                     (nextTarget instanceof Element &&
                                       nextTarget.closest(
-                                        '[data-toolbar-popover="true"], .modal-overlay, dialog[open]'
+                                        `[data-toolbar-popover="true"], ${MODAL_DIALOG_SELECTOR}`
                                       )))
                                 ) {
                                   return;
@@ -3280,6 +3289,46 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                   <div className="giornata-notes-list">
                     {freeNotes.map((note) => {
                       const isFocused = note.id === currentHighlightedNoteId;
+                      if (isTodoCreatedNote(note)) {
+                        return (
+                          <GiornataTodoCard
+                            key={note.id}
+                            note={note}
+                            allNotes={allNotes}
+                            savedBuckets={savedBuckets}
+                            isFocused={isFocused}
+                            isSearchJump={searchJumpTarget?.noteId === note.id}
+                            isBulkSelecting={isBulkSelecting}
+                            bulk={bulk}
+                            cardRef={(el) => {
+                              if (el) noteCardRefs.current.set(note.id, el);
+                              else noteCardRefs.current.delete(note.id);
+                            }}
+                            onDragStart={(e) => {
+                              if ((e.target as HTMLElement | null)?.closest('input, textarea, button, a')) {
+                                return;
+                              }
+                              e.dataTransfer.effectAllowed = 'copyMove';
+                              e.dataTransfer.setData(NOTE_DRAG_MIME, note.id);
+                              e.dataTransfer.setData('text/plain', note.id);
+                            }}
+                            onSelectCard={() => {
+                              onSelectDate(dayIso);
+                              onSelectNote(note.id);
+                            }}
+                            onPatchNote={onPatchNote}
+                            onRequestDeleteNote={onRequestDeleteNote}
+                            onOpenFullscreen={() => {
+                              onSelectDate(dayIso);
+                              onSelectNote(note.id);
+                              setFocusedNoteId(note.id);
+                              setFullscreenNoteId(note.id);
+                            }}
+                            onOpenTodo={onOpenTodo}
+                            onCreateBucket={onCreateBucket}
+                          />
+                        );
+                      }
                       return (
                         <div
                           key={note.id}
@@ -3309,7 +3358,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                                 card.contains(nextTarget) || toolbarRef.current?.contains(nextTarget) ||
                                 cursorBannerRef.current?.contains(nextTarget) ||
                                 (nextTarget instanceof Element &&
-                                  nextTarget.closest('[data-toolbar-popover="true"], .modal-overlay, dialog[open]'))
+                                  nextTarget.closest(`[data-toolbar-popover="true"], ${MODAL_DIALOG_SELECTOR}`))
                               )) return;
                               setFocusedNoteId((cur) => (cur === note.id ? null : cur));
                               setAutoFocusNoteId((cur) => (cur === note.id ? null : cur));

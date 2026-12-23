@@ -47,6 +47,7 @@ export const InsertMenuButton: React.FC<InsertMenuButtonProps> = ({
   const [hoverRows, setHoverRows] = useState(3);
   const [hoverCols, setHoverCols] = useState(3);
   const anchorRef = useRef<HTMLDivElement | null>(null);
+  const citationEditorRef = useRef<Editor | null>(null);
 
   const ready = Boolean(editor && !editor.isDestroyed);
   const isInInsertedBlock =
@@ -156,6 +157,7 @@ export const InsertMenuButton: React.FC<InsertMenuButtonProps> = ({
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
                     if (!ready) return;
+                    citationEditorRef.current = editor;
                     handleClose();
                     setCitationOpen(true);
                   }}
@@ -390,12 +392,17 @@ export const InsertMenuButton: React.FC<InsertMenuButtonProps> = ({
       <NoteCitationPickerModal
         open={citationOpen}
         onSelect={(targetNote) => {
-          if (!editor || editor.isDestroyed) return;
+          const targetEditor =
+            editor && !editor.isDestroyed ? editor : citationEditorRef.current;
+          if (!targetEditor || targetEditor.isDestroyed) return;
           const html = `${buildNoteCitationHtml(targetNote)}&nbsp;`;
-          editor.chain().focus().insertContent(html).run();
+          targetEditor.chain().focus().insertContent(html).run();
           onApplied?.();
         }}
-        onClose={() => setCitationOpen(false)}
+        onClose={() => {
+          setCitationOpen(false);
+          citationEditorRef.current = null;
+        }}
       />
     </div>
   );

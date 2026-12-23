@@ -104,6 +104,8 @@ pub struct Note {
     pub todo_priority: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todo_bucket: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_in_todo: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

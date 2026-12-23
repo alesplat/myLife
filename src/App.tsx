@@ -2541,6 +2541,7 @@ export const App: React.FC = () => {
         todoDueDate: todoDueDate || null,
         todoPriority: todoPriority || 'medium',
         todoBucket: resolvedBucket,
+        createdInTodo: true,
         defaultFontSize: defaultNoteFontSize,
         defaultFontFamily: defaultNoteFontFamily,
         defaultLineHeight: defaultNoteLineHeight,
@@ -5291,6 +5292,13 @@ export const App: React.FC = () => {
             notesInSection={notesInActiveSection}
             allEvents={visibleEvents}
             availableGoogleCalendars={availableGoogleCalendars}
+            savedBuckets={activeEnvironment.preferences?.todoBuckets || []}
+            onCreateBucket={handleCreateTodoBucket}
+            onOpenTodo={() => {
+              setIsTrashViewRaw(false);
+              setIsTodoView(true);
+              setMobileNavOpen(false);
+            }}
             onSelectNote={setActiveNoteId}
             onPatchNote={handlePatchNote}
             getNoteSaveLabel={getNoteSaveLabel}
