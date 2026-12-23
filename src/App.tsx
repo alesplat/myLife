@@ -11,7 +11,7 @@ import {
   parseISO,
   subDays,
 } from 'date-fns';
-import { RefreshCw, AlertTriangle, Cloud, CloudOff, History, LogOut } from 'lucide-react';
+import { RefreshCw, AlertTriangle, Cloud, CloudOff, History, LogOut, ArrowLeft, X } from 'lucide-react';
 import {
   backend,
   isTauriRuntime,
@@ -162,6 +162,18 @@ interface ToastBannerState {
   onAction?: () => void;
 }
 
+interface CitationReturnSnapshot {
+  environmentId: string;
+  sectionId: string;
+  isTodoView: boolean;
+  isTrashView: boolean;
+  selectedDateIso: string;
+  activeNoteId: string | null;
+  mobileNavOpen: boolean;
+  mobileEditorOpen: boolean;
+  originLabel: string;
+}
+
 type CloudBootStage = 'booting' | 'syncing' | 'reauth' | 'network-error' | 'ready';
 
 interface DriveSyncIssue {
@@ -226,6 +238,7 @@ export const App: React.FC = () => {
   const [transferSource, setTransferSource] = useState<EnvironmentTransferSource | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
   const [toast, setToast] = useState<ToastBannerState | null>(null);
+  const [citationBackStack, setCitationBackStack] = useState<CitationReturnSnapshot[]>([]);
 
   const [authLoading, setAuthLoading] = useState<'google' | 'microsoft' | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -3317,6 +3330,61 @@ export const App: React.FC = () => {
     [activeEnvironment.id, getNoteEnvironmentId]
   );
 
+  const citationNavContextRef = useRef({
+    environmentId: activeEnvironment.id,
+    sectionId: activeSectionId,
+    isTodoView,
+    isTrashView,
+    selectedDateIso,
+    activeNoteId,
+    mobileNavOpen,
+    mobileEditorOpen,
+    activeSectionName: activeSection.name,
+  });
+  citationNavContextRef.current = {
+    environmentId: activeEnvironment.id,
+    sectionId: activeSectionId,
+    isTodoView,
+    isTrashView,
+    selectedDateIso,
+    activeNoteId,
+    mobileNavOpen,
+    mobileEditorOpen,
+    activeSectionName: activeSection.name,
+  };
+
+  const handleCitationGoBack = useCallback(() => {
+    if (citationBackStack.length === 0) return;
+    const target = citationBackStack[citationBackStack.length - 1];
+    setCitationBackStack((prev) => prev.slice(0, -1));
+
+    if (target.environmentId !== activeEnvironment.id) {
+      userSwitchedEnvInSessionRef.current = true;
+      setActiveEnvironmentId(target.environmentId);
+    }
+    if (target.isTodoView) {
+      setIsTrashViewRaw(false);
+      setIsTodoView(true);
+    } else if (target.isTrashView) {
+      setIsTodoView(false);
+      setIsTrashViewRaw(true);
+    } else {
+      setIsTrashView(false);
+    }
+    setActiveSectionId(target.sectionId);
+    setSelectedDateIso(target.selectedDateIso);
+    setActiveNoteId(target.activeNoteId);
+    setMobileNavOpen(target.mobileNavOpen);
+    setMobileEditorOpen(target.mobileEditorOpen);
+    if (!target.isTodoView && !target.isTrashView && target.activeNoteId) {
+      setSearchJumpTarget({
+        noteId: target.activeNoteId,
+        query: '',
+        token: Date.now(),
+      });
+    }
+  }, [activeEnvironment.id, citationBackStack, setIsTrashView]);
+
   // Global handler for clickable internal note/date-box citations (#mylife-note=<id>)
   // and external links inside contentEditable ProseMirror editors (where native <a> navigation is disabled).
   useEffect(() => {
@@ -3344,6 +3412,63 @@ export const App: React.FC = () => {
           showToast('La nota citata è stata eliminata o si trova nel Cestino');
           return;
         }
+
+        const ctx = citationNavContextRef.current;
+        const originDomNoteId =
+          anchor.closest('[data-note-id]')?.getAttribute('data-note-id') || null;
+        const originNoteId =
+          ctx.isTodoView || ctx.isTrashView
+            ? ctx.activeNoteId
+            : originDomNoteId || ctx.activeNoteId;
+        const originNote = originNoteId
+          ? allNotesRef.current.find((n) => n.id === originNoteId && !n.deleted) || null
+          : null;
+        const targetEnvId = getNoteEnvironmentId(found);
+        const isSameSpot =
+          !ctx.isTodoView &&
+          !ctx.isTrashView &&
+          targetEnvId === ctx.environmentId &&
+          found.sectionId === ctx.sectionId &&
+          found.id === originNoteId;
+
+        if (!isSameSpot) {
+          let originLabel = ctx.activeSectionName || 'Nota';
+          if (ctx.isTodoView) {
+            originLabel = 'To-Do';
+          } else if (ctx.isTrashView) {
+            originLabel = 'Cestino';
+          } else if (ctx.sectionId === 'giornata') {
+            if (originNote?.title?.trim()) {
+              originLabel = originNote.title.trim();
+            } else if (originNote?.dateIso) {
+              try {
+                originLabel = `Giornata (${format(parseISO(originNote.dateIso), 'dd/MM/yyyy')})`;
+              } catch {
+                originLabel = 'Giornata';
+              }
+            } else {
+              originLabel = 'Giornata';
+            }
+          } else if (originNote?.title?.trim()) {
+            originLabel = originNote.title.trim();
+          }
+
+          setCitationBackStack((prev) => [
+            ...prev.slice(-19),
+            {
+              environmentId: ctx.environmentId,
+              sectionId: ctx.sectionId,
+              isTodoView: ctx.isTodoView,
+              isTrashView: ctx.isTrashView,
+              selectedDateIso: originNote?.dateIso || ctx.selectedDateIso,
+              activeNoteId: originNoteId,
+              mobileNavOpen: ctx.mobileNavOpen,
+              mobileEditorOpen: ctx.mobileEditorOpen,
+              originLabel,
+            },
+          ]);
+        }
+
         handleJumpToNote(found);
         return;
       }
@@ -3367,7 +3492,7 @@ export const App: React.FC = () => {
     };
     document.addEventListener('click', handleCitationClick, true);
     return () => document.removeEventListener('click', handleCitationClick, true);
-  }, [handleJumpToNote, showToast]);
+  }, [getNoteEnvironmentId, handleJumpToNote, showToast]);
 
   const handleEnvironmentTransfer = async (
     source: EnvironmentTransferSource,
@@ -5266,6 +5391,40 @@ export const App: React.FC = () => {
           </>
         )}
       </div>
+
+      {citationBackStack.length > 0 && (() => {
+        const latestOrigin = citationBackStack[citationBackStack.length - 1];
+        return (
+          <div
+            className={`citation-return-pill${toast ? ' with-toast' : ''}`}
+            role="region"
+            aria-label="Navigazione collegamento"
+          >
+            <button
+              type="button"
+              className="citation-return-btn"
+              onClick={handleCitationGoBack}
+              title={`Torna indietro a ${latestOrigin.originLabel}`}
+            >
+              <ArrowLeft size={16} />
+              <span className="citation-return-label">Torna indietro</span>
+              {latestOrigin.originLabel && (
+                <span className="citation-return-origin">· {latestOrigin.originLabel}</span>
+              )}
+            </button>
+            <span className="citation-return-divider" aria-hidden="true" />
+            <button
+              type="button"
+              className="citation-return-close"
+              onClick={() => setCitationBackStack([])}
+              aria-label="Chiudi pulsante torna indietro"
+              title="Chiudi"
+            >
+              <X size={15} />
+            </button>
+          </div>
+        );
+      })()}
 
       {toast && (
         <div className="m3-toast" role="status" aria-live="polite">

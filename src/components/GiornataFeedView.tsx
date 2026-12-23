@@ -2323,6 +2323,9 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
 
     lastHandledSearchTokenRef.current = searchJumpTarget.token;
     pendingScrollDateRef.current = null;
+    if (fullscreenNoteIdRef.current && fullscreenNoteIdRef.current !== targetNote.id) {
+      setFullscreenNoteId(null);
+    }
     setFocusedNoteId(targetNote.id);
 
     // Wait 2 frames so ProseMirror search highlight decorations are painted in DOM
@@ -3014,6 +3017,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                         return (
                           <div
                             key={ev.id}
+                            data-note-id={linkedNote?.id}
                             ref={(el) => {
                               if (!linkedNote) return;
                               if (el) noteCardRefs.current.set(linkedNote.id, el);
@@ -3279,6 +3283,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                       return (
                         <div
                           key={note.id}
+                          data-note-id={note.id}
                           ref={(el) => {
                             if (el) noteCardRefs.current.set(note.id, el);
                             else noteCardRefs.current.delete(note.id);
@@ -3670,7 +3675,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                 />
               </div>
 
-              <div className="giornata-fullscreen-body">
+              <div className="giornata-fullscreen-body" data-note-id={fsNote.id}>
                 <FeedNoteBody
                   key={`fs_${fsNote.id}`}
                   note={fsNote}

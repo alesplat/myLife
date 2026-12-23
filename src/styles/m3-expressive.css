@@ -2321,6 +2321,96 @@ body.is-resizing-pane iframe {
   filter: brightness(1.06);
 }
 
+/* ==================== CITATION RETURN FLOATING PILL ==================== */
+.citation-return-pill {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 480;
+  display: inline-flex;
+  align-items: center;
+  max-width: min(92vw, 440px);
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-on, #ffffff);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.26), 0 2px 8px rgba(0, 0, 0, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  overflow: hidden;
+  animation: m3ToastIn 0.2s cubic-bezier(0.2, 0, 0, 1);
+  transition: bottom 0.18s ease;
+}
+
+.citation-return-pill.with-toast {
+  bottom: 68px;
+}
+
+.citation-return-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 14px 10px 16px;
+  color: inherit;
+  font-size: 0.84375rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+.citation-return-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.citation-return-btn:active {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.citation-return-label {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.citation-return-origin {
+  font-weight: 500;
+  opacity: 0.88;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 170px;
+}
+
+.citation-return-divider {
+  width: 1px;
+  align-self: stretch;
+  margin: 8px 0;
+  background: rgba(255, 255, 255, 0.28);
+  flex-shrink: 0;
+}
+
+.citation-return-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
+  color: inherit;
+  opacity: 0.9;
+  cursor: pointer;
+  transition: background-color 0.14s ease, opacity 0.14s ease;
+}
+
+.citation-return-close:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.citation-return-close:active {
+  background: rgba(255, 255, 255, 0.24);
+}
+
 /* ==================== GIORNATA CONTINUOUS FEED VIEW ==================== */
 .giornata-sheet {
   display: flex;
@@ -4441,6 +4531,19 @@ body.is-resizing-pane iframe {
     bottom: calc(14px + env(safe-area-inset-bottom));
     transform: none;
     justify-content: space-between;
+  }
+
+  .citation-return-pill {
+    bottom: calc(16px + env(safe-area-inset-bottom));
+    max-width: calc(100vw - 24px);
+  }
+
+  .citation-return-pill.with-toast {
+    bottom: calc(64px + env(safe-area-inset-bottom));
+  }
+
+  .citation-return-origin {
+    max-width: 120px;
   }
 }
 
