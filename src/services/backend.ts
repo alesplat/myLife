@@ -381,7 +381,12 @@ function normalizeEnvironmentPreferences(raw: Partial<EnvironmentPreferences>): 
     }
     values.todoBuckets = clean;
   }
-  if (raw.uiFontScale === 'small' || raw.uiFontScale === 'default' || raw.uiFontScale === 'large') {
+  if (
+    raw.uiFontScale === 'xsmall' ||
+    raw.uiFontScale === 'small' ||
+    raw.uiFontScale === 'default' ||
+    raw.uiFontScale === 'large'
+  ) {
     values.uiFontScale = raw.uiFontScale;
   }
   const size = raw.defaultNoteFontSize;
@@ -499,7 +504,10 @@ function normalizeUiSettings(raw: Partial<UiSettings> | null | undefined): UiSet
         ? raw.staticSurfaceColor
         : base.staticSurfaceColor,
     uiFontScale:
-      raw.uiFontScale === 'small' || raw.uiFontScale === 'default' || raw.uiFontScale === 'large'
+      raw.uiFontScale === 'xsmall' ||
+      raw.uiFontScale === 'small' ||
+      raw.uiFontScale === 'default' ||
+      raw.uiFontScale === 'large'
         ? raw.uiFontScale
         : base.uiFontScale,
     defaultNoteFontSize:

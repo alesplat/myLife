@@ -134,7 +134,7 @@ export interface SelectedGoogleCalendar {
   provider: 'google' | 'teams';
 }
 
-export type UiFontScale = 'small' | 'default' | 'large';
+export type UiFontScale = 'xsmall' | 'small' | 'default' | 'large';
 export type SurfaceTintMode = 'dynamic' | 'static';
 export type StaticSurfaceColor = 'neutral' | SectionColorKey;
 

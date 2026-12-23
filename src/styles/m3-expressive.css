@@ -96,6 +96,10 @@ html {
   font-size: 16px;
 }
 
+html[data-ui-scale='xsmall'] {
+  font-size: 13.5px;
+}
+
 html[data-ui-scale='small'] {
   font-size: 14.75px;
 }
@@ -10282,6 +10286,13 @@ html.pwa-standalone #root {
 .todo-item-editable:hover {
   background: color-mix(in srgb, var(--col-color) 10%, transparent);
 }
+.todo-item-edit-box {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
 .todo-item-edit-wrap {
   flex: 1;
   min-width: 0;
@@ -10302,6 +10313,32 @@ html.pwa-standalone #root {
   line-height: 1.4;
   outline: none;
 }
+.todo-item-cite-btn,
+.todo-item-cancel {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--outline-subtle);
+  border-radius: 999px;
+  background: var(--surface-container-low);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.todo-item-cite-btn:hover {
+  background: color-mix(in srgb, var(--col-color) 15%, transparent);
+  border-color: var(--col-color);
+  color: var(--col-color);
+}
+.todo-item-cancel:hover {
+  background: var(--danger-bg);
+  border-color: transparent;
+  color: var(--danger);
+}
 .todo-item-confirm {
   flex-shrink: 0;
   display: inline-flex;
@@ -10319,6 +10356,50 @@ html.pwa-standalone #root {
 }
 .todo-item-confirm:hover {
   filter: brightness(1.08);
+}
+.todo-item-edit-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.todo-item-edit-link-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 6px 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface-container-low));
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.todo-item-edit-link-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
+}
+.todo-item-edit-link-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.75;
+  cursor: pointer;
+  transition: opacity 0.12s ease, background 0.12s ease;
+}
+.todo-item-edit-link-remove:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
 }
 .todo-item-edit,
 .todo-item-remove {

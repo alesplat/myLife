@@ -2529,6 +2529,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <button
                       type="button"
                       role="radio"
+                      aria-checked={uiFontScale === 'xsmall'}
+                      className={`settings-seg-btn ${uiFontScale === 'xsmall' ? 'active' : ''}`}
+                      onClick={() => onChangeUiFontScale('xsmall')}
+                    >
+                      Piccolissimo
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
                       aria-checked={uiFontScale === 'small'}
                       className={`settings-seg-btn ${uiFontScale === 'small' ? 'active' : ''}`}
                       onClick={() => onChangeUiFontScale('small')}
