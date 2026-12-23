@@ -759,14 +759,22 @@ body.is-resizing-pane iframe {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  line-height: 1.2;
 }
 
 .section-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
   font-size: 0.6875rem;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  padding-top: 1px;
   color: var(--text-muted);
   min-width: 18px;
   text-align: right;
+  flex-shrink: 0;
 }
 
 .section-item.active .section-count {
