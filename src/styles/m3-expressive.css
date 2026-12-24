@@ -9720,14 +9720,36 @@ body.is-resizing-pane iframe {
 }
 
 /* Links riconosciuti automaticamente nelle note */
+.tiptap,
+.ProseMirror,
+.giornata-static-preview,
+.ai-result-preview {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.giornata-note-card,
+.giornata-event-card,
+.giornata-note-body,
+.giornata-note-preview {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .ProseMirror a,
-.ProseMirror a.note-link {
+.ProseMirror a.note-link,
+.giornata-static-preview a,
+.ai-result-preview a {
   color: #1a73e8;
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
-[data-theme='dark'] .ProseMirror a {
+[data-theme='dark'] .ProseMirror a,
+[data-theme='dark'] .giornata-static-preview a,
+[data-theme='dark'] .ai-result-preview a {
   color: #8ab4f8;
 }
 
@@ -10086,9 +10108,16 @@ body.is-resizing-pane iframe {
   }
 
   /* Giornata: floating GPU sticky-header + constant-height .giornata-feed-scroll
-     Eliminates ALL layout reflow & iOS WebKit sticky day-header stuttering during date changes */
+     Eliminates ALL layout reflow while keeping sticky day headers flush right below the toolbar */
   html:not(.mobile-kbd-open) .giornata-sheet {
     position: relative;
+  }
+
+  html:not(.mobile-kbd-open) .giornata-sheet:not(:has(.giornata-fullscreen-overlay)) {
+    clip-path: inset(
+      max(0px, calc(var(--mobile-topbar-offset, 62px) - var(--mobile-topbar-hide, 0px))) 0 0 0
+        round 18px 18px 0 0
+    );
   }
 
   html:not(.mobile-kbd-open) .giornata-sticky-header {
@@ -10097,10 +10126,11 @@ body.is-resizing-pane iframe {
     left: 0 !important;
     right: 0 !important;
     z-index: 25 !important;
-    border-radius: 16px 16px 0 0;
+    border-top: 1px solid var(--outline-subtle);
+    border-radius: 18px 18px 0 0;
     transform: translate3d(
       0,
-      calc(var(--mobile-topbar-offset, 62px) - var(--mobile-topbar-hide, 0px)),
+      max(0px, calc(var(--mobile-topbar-offset, 62px) - var(--mobile-topbar-hide, 0px))),
       0
     ) !important;
     will-change: transform;
@@ -10108,18 +10138,21 @@ body.is-resizing-pane iframe {
   }
 
   html:not(.mobile-kbd-open) .giornata-feed-scroll {
-    padding: calc(var(--giornata-header-h, 82px) + var(--mobile-topbar-offset, 62px) + 8px) 10px
+    padding: calc(var(--giornata-header-h, 100px) + var(--mobile-topbar-offset, 62px)) 10px
       calc(24px + env(safe-area-inset-bottom)) !important;
   }
 
   html:not(.mobile-kbd-open) .giornata-day-header {
-    top: var(--giornata-header-h, 82px) !important;
+    top: calc(
+      var(--giornata-header-h, 100px) +
+        max(0px, calc(var(--mobile-topbar-offset, 62px) - var(--mobile-topbar-hide, 0px))) - 1px
+    ) !important;
   }
 
   /* Non-Giornata views: keep headers cleanly below the fixed .top-bar */
   html:not(.mobile-kbd-open) .workspace.mobile-list-open .calendar-col,
-  html:not(.mobile-kbd-open) .workspace.mobile-editor-open .editor-sheet:not(.giornata-sheet):not(.todo-board-view) {
-    margin-top: calc(var(--mobile-topbar-offset, 62px) - var(--mobile-topbar-hide, 0px));
+  html:not(.mobile-kbd-open) .workspace.mobile-editor-open .editor-sheet:not(.giornata-sheet):not(.todo-board-view):not(.editor-sheet-fullscreen) {
+    margin-top: max(0px, calc(var(--mobile-topbar-offset, 62px) - var(--mobile-topbar-hide, 0px)));
   }
 
   html:not(.mobile-kbd-open) .todo-board-view,

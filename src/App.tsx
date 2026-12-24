@@ -444,7 +444,7 @@ export const App: React.FC = () => {
             return;
           }
           // Frame-rate independent exponential smoothing (silky on both 60Hz and 120Hz ProMotion iOS)
-          const speed = isSettling ? 5.5 : 8.5;
+          const speed = isSettling ? 4.8 : 7.5;
           const alpha = 1 - Math.exp(-dt * speed);
           writeCssVars(hidePx + diff * alpha);
           lerpRafId = window.requestAnimationFrame(tick);
@@ -496,16 +496,21 @@ export const App: React.FC = () => {
         const hasRealScrollRange = scroller.scrollHeight > scroller.clientHeight + 20;
         if (hasRealScrollRange && lastDirection < 0 && scroller.scrollTop <= 16) {
           applyHidePx(0, true);
+        } else if (lastDirection > 0) {
+          // Scrolling down: commit hide past 28%, otherwise gently settle open
+          applyHidePx(targetHidePx >= MOBILE_TOPBAR_HEIGHT * 0.28 ? MOBILE_TOPBAR_HEIGHT : 0, true);
         } else {
-          applyHidePx(targetHidePx >= MOBILE_TOPBAR_HEIGHT * 0.5 ? MOBILE_TOPBAR_HEIGHT : 0, true);
+          // Scrolling up: commit reveal once pulled past 28% (<= 72% hidden), never bounce back shut
+          applyHidePx(targetHidePx <= MOBILE_TOPBAR_HEIGHT * 0.72 ? 0 : MOBILE_TOPBAR_HEIGHT, true);
         }
-      }, 320);
+      }, 340);
     };
 
-    const REVERSAL_DEADZONE_PX = 18;
-    const HIDE_DAMPING = 0.28;
-    const REVEAL_DAMPING = 0.25;
-    const MAX_STEP_PER_EVENT = 8;
+    const INITIAL_MOVE_DEADZONE_PX = 12;
+    const REVERSAL_DEADZONE_PX = 20;
+    const HIDE_DAMPING = 0.26;
+    const REVEAL_DAMPING = 0.24;
+    const MAX_STEP_PER_EVENT = 7;
     const clampStep = (v: number) => Math.max(-MAX_STEP_PER_EVENT, Math.min(MAX_STEP_PER_EVENT, v));
 
     const onTouchStart = (e: TouchEvent) => {
@@ -573,15 +578,17 @@ export const App: React.FC = () => {
       if (maxScroll > 0 && scroller.scrollTop >= maxScroll && fingerDy > 0) return;
 
       const dir: -1 | 1 = fingerDy > 0 ? 1 : -1;
+      const requiredDeadzone =
+        activeTouch.currentDir === 0 ? INITIAL_MOVE_DEADZONE_PX : REVERSAL_DEADZONE_PX;
 
-      // Require a small deadzone on direction reversal so finger tremors never jiggle the bar
+      // Require a small deadzone on fresh gesture or direction reversal so micro-nudges never wiggle the bar
       if (activeTouch.currentDir !== dir) {
         activeTouch.currentDir = dir;
         activeTouch.accumulatedDirDelta = Math.abs(fingerDy);
-        if (activeTouch.accumulatedDirDelta < REVERSAL_DEADZONE_PX) return;
-      } else if (activeTouch.accumulatedDirDelta < REVERSAL_DEADZONE_PX) {
+        if (activeTouch.accumulatedDirDelta < requiredDeadzone) return;
+      } else if (activeTouch.accumulatedDirDelta < requiredDeadzone) {
         activeTouch.accumulatedDirDelta += Math.abs(fingerDy);
-        if (activeTouch.accumulatedDirDelta < REVERSAL_DEADZONE_PX) return;
+        if (activeTouch.accumulatedDirDelta < requiredDeadzone) return;
       }
 
       lastDirection = dir;
@@ -636,6 +643,10 @@ export const App: React.FC = () => {
       const prev = lastMetricsByEl.get(target);
       lastMetricsByEl.set(target, { top, clientH });
 
+      // Ignore programmatic scroll jumps (e.g. changing date via calendar/Oggi, search jump, card collapse)
+      const ignoreUntil = Number(target.dataset.ignoreTopbarScrollUntil || 0);
+      if (ignoreUntil > performance.now()) return;
+
       // While finger is touching or wheel just fired, direct input already drives targetHidePx
       if (!prev || activeTouch || performance.now() - lastWheelAt < 120) return;
       if (target !== activeMomentumScroller) return;
@@ -663,7 +674,7 @@ export const App: React.FC = () => {
       if (Math.abs(effectiveDelta) < 1.2) return;
 
       lastDirection = effectiveDelta > 0 ? 1 : -1;
-      const step = clampStep(effectiveDelta < 0 ? effectiveDelta * 0.2 : effectiveDelta * 0.22);
+      const step = clampStep(effectiveDelta < 0 ? effectiveDelta * 0.18 : effectiveDelta * 0.2);
       applyHidePx(targetHidePx + step, false);
     };
 

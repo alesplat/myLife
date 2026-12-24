@@ -1,5 +1,5 @@
 const CACHE_PREFIX = `mylife-pwa:${self.registration.scope}:`;
-const CACHE_NAME = `${CACHE_PREFIX}8`;
+const CACHE_NAME = `${CACHE_PREFIX}9`;
 const ASSETS_PREFIX = new URL('./assets/', self.registration.scope).href;
 const DEV_SCOPE_PREFIX = new URL('./dev/', self.registration.scope).href;
 const MAX_CACHED_ASSETS = 80;
@@ -32,6 +32,13 @@ async function pruneSupersededAssets(cache, oldHtml, newHtml) {
   }
 }
 
+async function notifyClientsUpdated() {
+  const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: false });
+  for (const client of windowClients) {
+    client.postMessage({ type: 'MYLIFE_APP_UPDATED' });
+  }
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
@@ -46,6 +53,7 @@ self.addEventListener('install', (event) => {
       await cache.addAll([manifestAsset, ...assets]);
       await cache.put(shellUrl, shell.clone());
       await cache.put(new URL('./', self.registration.scope), shell);
+      await self.skipWaiting();
     })()
   );
 });
@@ -54,10 +62,12 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
       const keys = await caches.keys();
-      await Promise.all(
-        keys.filter((k) => k.startsWith(CACHE_PREFIX) && k !== CACHE_NAME).map((k) => caches.delete(k))
-      );
+      const oldKeys = keys.filter((k) => k.startsWith(CACHE_PREFIX) && k !== CACHE_NAME);
+      await Promise.all(oldKeys.map((k) => caches.delete(k)));
       await self.clients.claim();
+      if (oldKeys.length > 0) {
+        await notifyClientsUpdated();
+      }
     })()
   );
 });
@@ -131,6 +141,9 @@ self.addEventListener('fetch', (event) => {
                   })
                 );
                 await pruneSupersededAssets(cache, prevHtml, nextHtml);
+                if (prevHtml) {
+                  await notifyClientsUpdated();
+                }
               }
             }
             return res;
