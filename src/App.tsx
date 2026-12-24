@@ -390,9 +390,12 @@ export const App: React.FC = () => {
       startY: number;
       lastY: number;
       lockedAxis: 'v' | 'h' | null;
-      velocityY: number;
-      lastTime: number;
+      accumulatedDirDelta: number;
+      currentDir: -1 | 0 | 1;
     } | null = null;
+
+    let targetHidePx = 0;
+    let lerpRafId = 0;
 
     const clearSnapTimer = () => {
       if (snapTimer !== null) {
@@ -401,8 +404,15 @@ export const App: React.FC = () => {
       }
     };
 
-    const applyHidePx = (next: number, animate: boolean) => {
-      const clamped = Math.max(0, Math.min(MOBILE_TOPBAR_HEIGHT, next));
+    const stopLerp = () => {
+      if (lerpRafId) {
+        window.cancelAnimationFrame(lerpRafId);
+        lerpRafId = 0;
+      }
+    };
+
+    const writeCssVars = (val: number, animate: boolean) => {
+      const clamped = Math.max(0, Math.min(MOBILE_TOPBAR_HEIGHT, val));
       hidePx = clamped;
       const progress = clamped / MOBILE_TOPBAR_HEIGHT;
       root.classList.toggle('mobile-topbar-snapping', animate);
@@ -411,11 +421,38 @@ export const App: React.FC = () => {
       root.style.setProperty('--mobile-topbar-progress', progress.toFixed(4));
     };
 
+    const applyHidePx = (next: number, animate: boolean) => {
+      const clamped = Math.max(0, Math.min(MOBILE_TOPBAR_HEIGHT, next));
+      targetHidePx = clamped;
+      if (animate) {
+        stopLerp();
+        writeCssVars(clamped, true);
+        return;
+      }
+      root.classList.remove('mobile-topbar-snapping');
+      if (!lerpRafId) {
+        const tick = () => {
+          const diff = targetHidePx - hidePx;
+          if (Math.abs(diff) < 0.25) {
+            lerpRafId = 0;
+            writeCssVars(targetHidePx, false);
+            return;
+          }
+          // Exponential low-pass damping for silky, weighted iOS-native glide
+          writeCssVars(hidePx + diff * 0.32, false);
+          lerpRafId = window.requestAnimationFrame(tick);
+        };
+        lerpRafId = window.requestAnimationFrame(tick);
+      }
+    };
+
     const resetTopBar = () => {
       clearSnapTimer();
+      stopLerp();
       activeTouch = null;
       activeMomentumScroller = null;
-      applyHidePx(0, false);
+      targetHidePx = 0;
+      writeCssVars(0, false);
     };
     resetMobileTopBarRef.current = resetTopBar;
 
@@ -443,15 +480,24 @@ export const App: React.FC = () => {
       snapTimer = window.setTimeout(() => {
         snapTimer = null;
         if (activeTouch) return;
-        if (hidePx <= 0.5 || hidePx >= MOBILE_TOPBAR_HEIGHT - 0.5) return;
+        if (targetHidePx <= 0.5 || targetHidePx >= MOBILE_TOPBAR_HEIGHT - 0.5) {
+          if (Math.abs(hidePx - targetHidePx) > 0.5) {
+            applyHidePx(targetHidePx, true);
+          }
+          return;
+        }
         const hasRealScrollRange = scroller.scrollHeight > scroller.clientHeight + 20;
-        if (hasRealScrollRange && lastDirection < 0 && scroller.scrollTop <= 10) {
+        if (hasRealScrollRange && lastDirection < 0 && scroller.scrollTop <= 16) {
           applyHidePx(0, true);
         } else {
-          applyHidePx(hidePx >= MOBILE_TOPBAR_HEIGHT * 0.45 ? MOBILE_TOPBAR_HEIGHT : 0, true);
+          applyHidePx(targetHidePx >= MOBILE_TOPBAR_HEIGHT * 0.5 ? MOBILE_TOPBAR_HEIGHT : 0, true);
         }
-      }, 130);
+      }, 240);
     };
+
+    const REVERSAL_DEADZONE_PX = 14;
+    const HIDE_DAMPING = 0.38;
+    const REVEAL_DAMPING = 0.34;
 
     const onTouchStart = (e: TouchEvent) => {
       if (window.innerWidth > 768) {
@@ -476,8 +522,8 @@ export const App: React.FC = () => {
         startY: e.touches[0].clientY,
         lastY: e.touches[0].clientY,
         lockedAxis: null,
-        velocityY: 0,
-        lastTime: performance.now(),
+        accumulatedDirDelta: 0,
+        currentDir: 0,
       };
       activeMomentumScroller = scroller;
     };
@@ -493,41 +539,43 @@ export const App: React.FC = () => {
       if (!activeTouch.lockedAxis) {
         const dx = Math.abs(x - activeTouch.startX);
         const dy = Math.abs(y - activeTouch.startY);
-        if (dx < 6 && dy < 6) return;
+        if (dx < 8 && dy < 8) return;
         activeTouch.lockedAxis = dx > dy * 1.15 ? 'h' : 'v';
         activeTouch.lastY = y;
-        activeTouch.lastTime = performance.now();
         return;
       }
       if (activeTouch.lockedAxis !== 'v') return;
 
-      const now = performance.now();
-      const dt = Math.max(1, now - activeTouch.lastTime);
       // fingerDy > 0 when finger moves up (scrolling down); < 0 when finger moves down (scrolling up)
       const fingerDy = activeTouch.lastY - y;
       activeTouch.lastY = y;
-      activeTouch.lastTime = now;
-      activeTouch.velocityY = activeTouch.velocityY * 0.5 + (fingerDy / dt) * 0.5;
 
-      if (Math.abs(fingerDy) < 0.2) return;
-      lastDirection = fingerDy > 0 ? 1 : -1;
-      const step = fingerDy < 0 ? fingerDy * 0.85 : fingerDy;
-      applyHidePx(hidePx + step, false);
+      if (Math.abs(fingerDy) < 0.3) return;
+      const dir: -1 | 1 = fingerDy > 0 ? 1 : -1;
+
+      // Require a small deadzone on direction reversal so finger tremors never jiggle the bar
+      if (activeTouch.currentDir !== dir) {
+        activeTouch.currentDir = dir;
+        activeTouch.accumulatedDirDelta = Math.abs(fingerDy);
+        if (activeTouch.accumulatedDirDelta < REVERSAL_DEADZONE_PX) return;
+      } else if (activeTouch.accumulatedDirDelta < REVERSAL_DEADZONE_PX) {
+        activeTouch.accumulatedDirDelta += Math.abs(fingerDy);
+        if (activeTouch.accumulatedDirDelta < REVERSAL_DEADZONE_PX) return;
+      }
+
+      lastDirection = dir;
+      const step = fingerDy < 0 ? fingerDy * REVEAL_DAMPING : fingerDy * HIDE_DAMPING;
+      applyHidePx(targetHidePx + step, false);
     };
 
     const onTouchEnd = () => {
       if (!activeTouch) return;
-      const { scroller, velocityY, lockedAxis } = activeTouch;
+      const { scroller, lockedAxis } = activeTouch;
       activeTouch = null;
       if (lockedAxis !== 'v') return;
 
-      if (velocityY > 0.45) {
-        lastDirection = 1;
-        applyHidePx(MOBILE_TOPBAR_HEIGHT, true);
-        return;
-      }
-      if (velocityY < -0.5 && scroller.scrollTop <= 12) {
-        lastDirection = -1;
+      // Never slam shut on touchend; let momentum glide naturally and gently settle after pause
+      if (scroller.scrollTop <= 8 && lastDirection < 0) {
         applyHidePx(0, true);
         return;
       }
@@ -542,8 +590,8 @@ export const App: React.FC = () => {
       if (Math.abs(e.deltaY) < 0.5) return;
       lastWheelAt = performance.now();
       lastDirection = e.deltaY > 0 ? 1 : -1;
-      const step = e.deltaY < 0 ? e.deltaY * 0.8 : e.deltaY;
-      applyHidePx(hidePx + step, false);
+      const step = e.deltaY < 0 ? e.deltaY * REVEAL_DAMPING : e.deltaY * HIDE_DAMPING;
+      applyHidePx(targetHidePx + step, false);
       scheduleSnapSettle(scroller);
     };
 
@@ -562,7 +610,7 @@ export const App: React.FC = () => {
       const prev = lastMetricsByEl.get(target);
       lastMetricsByEl.set(target, { top, clientH });
 
-      // While finger is touching or wheel just fired, direct input already updated hidePx 1:1
+      // While finger is touching or wheel just fired, direct input already drives targetHidePx
       if (!prev || activeTouch || performance.now() - lastWheelAt < 120) return;
       if (target !== activeMomentumScroller) return;
 
@@ -581,11 +629,11 @@ export const App: React.FC = () => {
       if (effectiveDelta < 0 && dClientH > 0) {
         effectiveDelta = Math.min(0, effectiveDelta + dClientH);
       }
-      if (Math.abs(effectiveDelta) < 0.5) return;
+      if (Math.abs(effectiveDelta) < 1.2) return;
 
       lastDirection = effectiveDelta > 0 ? 1 : -1;
-      const step = effectiveDelta < 0 ? effectiveDelta * 0.75 : effectiveDelta;
-      applyHidePx(hidePx + step, false);
+      const step = effectiveDelta < 0 ? effectiveDelta * 0.28 : effectiveDelta * 0.32;
+      applyHidePx(targetHidePx + step, false);
       scheduleSnapSettle(target);
     };
 
@@ -620,6 +668,7 @@ export const App: React.FC = () => {
     window.addEventListener('resize', onResize);
     return () => {
       clearSnapTimer();
+      stopLerp();
       if (rafId) window.cancelAnimationFrame(rafId);
       resetMobileTopBarRef.current = null;
       root.style.removeProperty('--mobile-topbar-hide');

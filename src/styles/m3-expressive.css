@@ -10031,23 +10031,30 @@ body.is-resizing-pane iframe {
 
 /* ==================== PROGRESSIVE MOBILE SEARCH BAR HIDE/REVEAL & FULL-SCREEN PWA ==================== */
 @media (max-width: 768px) {
+  .app-shell::before {
+    content: '';
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: env(safe-area-inset-top);
+    background: var(--surface);
+    z-index: 105;
+    pointer-events: none;
+  }
+
   html:not(.mobile-kbd-open) .top-bar {
-    height: calc(62px - var(--mobile-topbar-hide, 0px)) !important;
-    min-height: 0 !important;
-    padding-top: calc(6px * (1 - var(--mobile-topbar-progress, 0))) !important;
-    padding-bottom: calc(6px * (1 - var(--mobile-topbar-progress, 0))) !important;
-    opacity: calc(1 - var(--mobile-topbar-progress, 0));
-    transform: translateY(calc(-10px * var(--mobile-topbar-progress, 0)));
-    overflow: hidden;
+    height: 62px !important;
+    min-height: 62px !important;
+    margin-top: calc(-1 * var(--mobile-topbar-hide, 0px)) !important;
+    opacity: calc(1 - var(--mobile-topbar-progress, 0) * 0.95);
+    will-change: margin-top, opacity;
   }
 
   html.mobile-topbar-snapping:not(.mobile-kbd-open) .top-bar {
     transition:
-      height 0.24s cubic-bezier(0.22, 1, 0.36, 1),
-      padding-top 0.24s cubic-bezier(0.22, 1, 0.36, 1),
-      padding-bottom 0.24s cubic-bezier(0.22, 1, 0.36, 1),
-      opacity 0.2s ease,
-      transform 0.24s cubic-bezier(0.22, 1, 0.36, 1) !important;
+      margin-top 0.36s cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 0.3s ease !important;
   }
 
   html.mobile-topbar-hidden-full:not(.mobile-kbd-open) .top-bar {
