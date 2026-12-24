@@ -1501,8 +1501,15 @@ export const App: React.FC = () => {
     });
   }, [applyUiSettingsToState, withLocalDrafts]);
 
-  // Load the durable local archive when Drive is unavailable.
+  const bootRanRef = useRef(false);
+  const bootCompletedRef = useRef(false);
+  const runGoogleDriveSyncRef = useRef(runGoogleDriveSync);
+  runGoogleDriveSyncRef.current = runGoogleDriveSync;
+
+  // Load the durable local archive immediately for instant startup, then sync Google Drive in background.
   useEffect(() => {
+    if (bootRanRef.current) return;
+    bootRanRef.current = true;
     let cancelled = false;
     (async () => {
       try {
@@ -1517,11 +1524,38 @@ export const App: React.FC = () => {
         if (authSt.google.connected) {
           localStorage.removeItem(LS_OFFLINE_OK);
           setOfflineBypass(false);
-          if (!navigator.onLine) {
-            await reloadLocalData();
-            if (!cancelled) setCloudBootStage('ready');
+
+          // Load durable local IndexedDB cache immediately so returning users see the UI in ~50-100ms
+          const [localSections, localNotes] = await Promise.all([
+            backend.listAllSections(),
+            backend.listAllNotes(),
+          ]);
+          if (cancelled) return;
+
+          const hasLocalCache =
+            localNotes.length > 0 ||
+            localSections.some((s) => s.id !== 'giornata');
+
+          if (hasLocalCache || !navigator.onLine) {
+            setAllSections(localSections);
+            setAllNotes(sortNotesDeterministic(withLocalDrafts(localNotes)));
+            setActiveSectionId((prevId) => {
+              const activeSecs = localSections.filter((s) => !s.deleted);
+              if (activeSecs.length > 0 && !activeSecs.some((s) => s.id === prevId)) {
+                return activeSecs[0].id;
+              }
+              return prevId;
+            });
+            setCloudBootStage('ready');
+
+            if (!navigator.onLine) return;
+
+            // Run initial Drive sync silently in background under the single-flight lock
+            void runGoogleDriveSyncRef.current({ force: true }).catch(() => {});
             return;
           }
+
+          // Brand-new empty device: wait for initial Drive hydration before showing workspace
           setCloudBootStage('syncing');
           try {
             await backend.purgeExpiredTrash();
@@ -1570,10 +1604,17 @@ export const App: React.FC = () => {
           setCloudBootError(String(err));
           setCloudBootStage('ready');
         }
+      } finally {
+        if (!cancelled) {
+          bootCompletedRef.current = true;
+        }
       }
     })();
     return () => {
       cancelled = true;
+      if (!bootCompletedRef.current) {
+        bootRanRef.current = false;
+      }
     };
   }, [applyUiSettingsToState, clearDriveSyncIssue, reloadLocalData, reportDriveSyncIssue, withLocalDrafts]);
 

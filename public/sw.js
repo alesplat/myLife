@@ -1,5 +1,5 @@
 const CACHE_PREFIX = `mylife-pwa:${self.registration.scope}:`;
-const CACHE_NAME = `${CACHE_PREFIX}7`;
+const CACHE_NAME = `${CACHE_PREFIX}8`;
 const ASSETS_PREFIX = new URL('./assets/', self.registration.scope).href;
 const DEV_SCOPE_PREFIX = new URL('./dev/', self.registration.scope).href;
 const MAX_CACHED_ASSETS = 80;
@@ -105,33 +105,58 @@ self.addEventListener('fetch', (event) => {
     url.pathname.endsWith('/') ||
     url.pathname.endsWith('/index.html');
 
+  if (isHtmlNav) {
+    const shellKey = new URL('./index.html', self.registration.scope);
+    event.respondWith(
+      caches.open(CACHE_NAME).then(async (cache) => {
+        const cachedShell = await cache.match(shellKey);
+        const networkUpdate = fetch(event.request.url, {
+          cache: 'no-cache',
+          credentials: 'same-origin',
+        })
+          .then(async (res) => {
+            if (res && res.status === 200 && (res.type === 'basic' || res.type === 'cors')) {
+              const prevHtml = cachedShell ? await cachedShell.clone().text().catch(() => '') : '';
+              const nextHtml = await res.clone().text().catch(() => '');
+              await cache.put(shellKey, res.clone());
+              if (nextHtml && prevHtml !== nextHtml) {
+                const nextAssets = extractAssetUrls(nextHtml);
+                await Promise.allSettled(
+                  nextAssets.map(async (assetUrl) => {
+                    const existing = await cache.match(assetUrl);
+                    if (!existing) {
+                      const aRes = await fetch(assetUrl);
+                      if (aRes && aRes.ok) await cache.put(assetUrl, aRes);
+                    }
+                  })
+                );
+                await pruneSupersededAssets(cache, prevHtml, nextHtml);
+              }
+            }
+            return res;
+          })
+          .catch(() => null);
+
+        if (cachedShell) {
+          event.waitUntil(networkUpdate);
+          return cachedShell;
+        }
+        const netRes = await networkUpdate;
+        return netRes || Response.error();
+      })
+    );
+    return;
+  }
+
   event.respondWith(
-    (isHtmlNav
-      ? fetch(event.request.url, { cache: 'no-cache', credentials: 'same-origin' })
-      : fetch(event.request)
-    )
+    fetch(event.request)
       .then((res) => {
         if (res && res.status === 200 && (res.type === 'basic' || res.type === 'cors')) {
           const clone = res.clone();
-          const cacheKey = isHtmlNav
-            ? new URL('./index.html', self.registration.scope)
-            : event.request;
           event.waitUntil(
             caches
               .open(CACHE_NAME)
-              .then(async (cache) => {
-                if (isHtmlNav) {
-                  const prevShell = await cache.match(cacheKey);
-                  const prevHtml = prevShell ? await prevShell.text().catch(() => '') : '';
-                  const nextHtml = await clone.clone().text().catch(() => '');
-                  await cache.put(cacheKey, clone);
-                  if (nextHtml && prevHtml !== nextHtml) {
-                    await pruneSupersededAssets(cache, prevHtml, nextHtml);
-                  }
-                } else {
-                  await cache.put(cacheKey, clone);
-                }
-              })
+              .then((cache) => cache.put(event.request, clone))
               .catch(() => {})
           );
         }
@@ -143,10 +168,6 @@ self.addEventListener('fetch', (event) => {
         if (url.pathname.endsWith('/manifest.webmanifest')) {
           const manifestCached = await caches.match(event.request, { ignoreSearch: true });
           if (manifestCached) return manifestCached;
-        }
-        if (isHtmlNav) {
-          const shell = await caches.match(new URL('./index.html', self.registration.scope));
-          if (shell) return shell;
         }
         return Response.error();
       })
