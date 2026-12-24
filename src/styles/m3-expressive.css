@@ -10053,8 +10053,8 @@ body.is-resizing-pane iframe {
 
   html.mobile-topbar-snapping:not(.mobile-kbd-open) .top-bar {
     transition:
-      margin-top 0.36s cubic-bezier(0.22, 1, 0.36, 1),
-      opacity 0.3s ease !important;
+      margin-top 0.46s cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 0.38s ease !important;
   }
 
   html.mobile-topbar-hidden-full:not(.mobile-kbd-open) .top-bar {

@@ -396,6 +396,7 @@ export const App: React.FC = () => {
 
     let targetHidePx = 0;
     let lerpRafId = 0;
+    let lastLerpTs = 0;
 
     const clearSnapTimer = () => {
       if (snapTimer !== null) {
@@ -409,6 +410,7 @@ export const App: React.FC = () => {
         window.cancelAnimationFrame(lerpRafId);
         lerpRafId = 0;
       }
+      lastLerpTs = 0;
     };
 
     const writeCssVars = (val: number, animate: boolean) => {
@@ -431,15 +433,20 @@ export const App: React.FC = () => {
       }
       root.classList.remove('mobile-topbar-snapping');
       if (!lerpRafId) {
-        const tick = () => {
+        lastLerpTs = performance.now();
+        const tick = (now: number) => {
+          const dt = Math.min(0.05, Math.max(0.004, (now - lastLerpTs) / 1000));
+          lastLerpTs = now;
           const diff = targetHidePx - hidePx;
-          if (Math.abs(diff) < 0.25) {
+          if (Math.abs(diff) < 0.15) {
             lerpRafId = 0;
+            lastLerpTs = 0;
             writeCssVars(targetHidePx, false);
             return;
           }
-          // Exponential low-pass damping for silky, weighted iOS-native glide
-          writeCssVars(hidePx + diff * 0.32, false);
+          // Frame-rate independent exponential smoothing (silky on both 60Hz and 120Hz ProMotion iOS)
+          const alpha = 1 - Math.exp(-dt * 8.5);
+          writeCssVars(hidePx + diff * alpha, false);
           lerpRafId = window.requestAnimationFrame(tick);
         };
         lerpRafId = window.requestAnimationFrame(tick);
@@ -492,12 +499,14 @@ export const App: React.FC = () => {
         } else {
           applyHidePx(targetHidePx >= MOBILE_TOPBAR_HEIGHT * 0.5 ? MOBILE_TOPBAR_HEIGHT : 0, true);
         }
-      }, 240);
+      }, 280);
     };
 
-    const REVERSAL_DEADZONE_PX = 14;
-    const HIDE_DAMPING = 0.38;
-    const REVEAL_DAMPING = 0.34;
+    const REVERSAL_DEADZONE_PX = 18;
+    const HIDE_DAMPING = 0.28;
+    const REVEAL_DAMPING = 0.25;
+    const MAX_STEP_PER_EVENT = 8;
+    const clampStep = (v: number) => Math.max(-MAX_STEP_PER_EVENT, Math.min(MAX_STEP_PER_EVENT, v));
 
     const onTouchStart = (e: TouchEvent) => {
       if (window.innerWidth > 768) {
@@ -564,7 +573,7 @@ export const App: React.FC = () => {
       }
 
       lastDirection = dir;
-      const step = fingerDy < 0 ? fingerDy * REVEAL_DAMPING : fingerDy * HIDE_DAMPING;
+      const step = clampStep(fingerDy < 0 ? fingerDy * REVEAL_DAMPING : fingerDy * HIDE_DAMPING);
       applyHidePx(targetHidePx + step, false);
     };
 
@@ -590,7 +599,7 @@ export const App: React.FC = () => {
       if (Math.abs(e.deltaY) < 0.5) return;
       lastWheelAt = performance.now();
       lastDirection = e.deltaY > 0 ? 1 : -1;
-      const step = e.deltaY < 0 ? e.deltaY * REVEAL_DAMPING : e.deltaY * HIDE_DAMPING;
+      const step = clampStep(e.deltaY < 0 ? e.deltaY * REVEAL_DAMPING : e.deltaY * HIDE_DAMPING);
       applyHidePx(targetHidePx + step, false);
       scheduleSnapSettle(scroller);
     };
@@ -632,7 +641,7 @@ export const App: React.FC = () => {
       if (Math.abs(effectiveDelta) < 1.2) return;
 
       lastDirection = effectiveDelta > 0 ? 1 : -1;
-      const step = effectiveDelta < 0 ? effectiveDelta * 0.28 : effectiveDelta * 0.32;
+      const step = clampStep(effectiveDelta < 0 ? effectiveDelta * 0.2 : effectiveDelta * 0.22);
       applyHidePx(targetHidePx + step, false);
       scheduleSnapSettle(target);
     };
