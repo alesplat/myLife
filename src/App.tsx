@@ -2095,6 +2095,12 @@ export const App: React.FC = () => {
 
     const syncImmediatelyOnReturn = () => {
       if (document.visibilityState === 'visible') {
+        const currentIssue = driveSyncIssueRef.current;
+        if (currentIssue?.kind === 'temporary') {
+          backend.probeOAuthWorker(true).catch(() => {});
+          runGoogleDriveSync({ force: true }).catch(() => {});
+          return;
+        }
         if (Date.now() - lastSyncCompletedMsRef.current >= 1500) {
           runGoogleDriveSync().catch(() => {});
         }
