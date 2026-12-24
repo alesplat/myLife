@@ -1,5 +1,5 @@
 const CACHE_PREFIX = `mylife-pwa:${self.registration.scope}:`;
-const CACHE_NAME = `${CACHE_PREFIX}9`;
+const CACHE_NAME = `${CACHE_PREFIX}10`;
 const ASSETS_PREFIX = new URL('./assets/', self.registration.scope).href;
 const DEV_SCOPE_PREFIX = new URL('./dev/', self.registration.scope).href;
 const MAX_CACHED_ASSETS = 80;
@@ -120,42 +120,61 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       caches.open(CACHE_NAME).then(async (cache) => {
         const cachedShell = await cache.match(shellKey);
+        let servedStale = false;
         const networkUpdate = fetch(event.request.url, {
           cache: 'no-cache',
           credentials: 'same-origin',
         })
-          .then(async (res) => {
+          .then((res) => {
             if (res && res.status === 200 && (res.type === 'basic' || res.type === 'cors')) {
-              const prevHtml = cachedShell ? await cachedShell.clone().text().catch(() => '') : '';
-              const nextHtml = await res.clone().text().catch(() => '');
-              await cache.put(shellKey, res.clone());
-              if (nextHtml && prevHtml !== nextHtml) {
-                const nextAssets = extractAssetUrls(nextHtml);
-                await Promise.allSettled(
-                  nextAssets.map(async (assetUrl) => {
-                    const existing = await cache.match(assetUrl);
-                    if (!existing) {
-                      const aRes = await fetch(assetUrl);
-                      if (aRes && aRes.ok) await cache.put(assetUrl, aRes);
+              const resForCache = res.clone();
+              const resForInspect = res.clone();
+              event.waitUntil(
+                (async () => {
+                  const prevHtml = cachedShell
+                    ? await cachedShell.clone().text().catch(() => '')
+                    : '';
+                  const nextHtml = await resForInspect.text().catch(() => '');
+                  await cache.put(shellKey, resForCache);
+                  if (nextHtml && prevHtml !== nextHtml) {
+                    const nextAssets = extractAssetUrls(nextHtml);
+                    await Promise.allSettled(
+                      nextAssets.map(async (assetUrl) => {
+                        const existing = await cache.match(assetUrl);
+                        if (!existing) {
+                          const aRes = await fetch(assetUrl);
+                          if (aRes && aRes.ok) await cache.put(assetUrl, aRes);
+                        }
+                      })
+                    );
+                    await pruneSupersededAssets(cache, prevHtml, nextHtml);
+                    if (servedStale && prevHtml) {
+                      await notifyClientsUpdated();
                     }
-                  })
-                );
-                await pruneSupersededAssets(cache, prevHtml, nextHtml);
-                if (prevHtml) {
-                  await notifyClientsUpdated();
-                }
-              }
+                  }
+                })()
+              );
             }
             return res;
           })
           .catch(() => null);
 
-        if (cachedShell) {
-          event.waitUntil(networkUpdate);
-          return cachedShell;
+        if (!cachedShell) {
+          const netRes = await networkUpdate;
+          return netRes || Response.error();
         }
-        const netRes = await networkUpdate;
-        return netRes || Response.error();
+
+        // Fast Network-First (800ms cap) for the tiny 0.9KB HTML shell:
+        // guarantees every new deploy is live on the very first open while all 1.4MB hashed JS/CSS stay Cache-First,
+        // and falls back instantly to cachedShell when offline or on slow subway/airplane networks.
+        const racedRes = await Promise.race([
+          networkUpdate,
+          new Promise((resolve) => setTimeout(() => resolve(null), 800)),
+        ]);
+        if (racedRes) return racedRes;
+        servedStale = true;
+        event.waitUntil(networkUpdate);
+        return cachedShell;
       })
     );
     return;

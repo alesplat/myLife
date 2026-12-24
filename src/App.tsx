@@ -398,6 +398,7 @@ export const App: React.FC = () => {
     let lerpRafId = 0;
     let lastLerpTs = 0;
     let isSettling = false;
+    let settleStartedAt = 0;
 
     const clearSnapTimer = () => {
       if (snapTimer !== null) {
@@ -413,6 +414,7 @@ export const App: React.FC = () => {
       }
       lastLerpTs = 0;
       isSettling = false;
+      settleStartedAt = 0;
     };
 
     const writeCssVars = (val: number) => {
@@ -424,11 +426,17 @@ export const App: React.FC = () => {
       root.style.setProperty('--mobile-topbar-progress', progress.toFixed(4));
     };
 
-    // Always drive hidePx through the same frame-rate-independent rAF loop (never CSS transitions)
-    // so touching or reversing mid-settle is 100% continuous with zero visual teleport.
+    // Frame-rate-independent + slew-rate-capped rAF loop:
+    // physically caps top-bar movement speed (<= 98px/s while scrolling, <= 62px/s with ease-in when settling)
+    // so fast flicks or date transitions never yank the viewport or lose reading focus.
     const applyHidePx = (next: number, gentleSettle: boolean) => {
       const clamped = Math.max(0, Math.min(MOBILE_TOPBAR_HEIGHT, next));
       targetHidePx = clamped;
+      if (gentleSettle && !isSettling) {
+        settleStartedAt = performance.now();
+      } else if (!gentleSettle) {
+        settleStartedAt = 0;
+      }
       isSettling = gentleSettle;
       if (!lerpRafId) {
         lastLerpTs = performance.now();
@@ -436,17 +444,24 @@ export const App: React.FC = () => {
           const dt = Math.min(0.05, Math.max(0.004, (now - lastLerpTs) / 1000));
           lastLerpTs = now;
           const diff = targetHidePx - hidePx;
-          if (Math.abs(diff) < 0.15) {
+          const absDiff = Math.abs(diff);
+          if (absDiff < 0.15) {
             lerpRafId = 0;
             lastLerpTs = 0;
             isSettling = false;
+            settleStartedAt = 0;
             writeCssVars(targetHidePx);
             return;
           }
-          // Frame-rate independent exponential smoothing (silky on both 60Hz and 120Hz ProMotion iOS)
-          const speed = isSettling ? 4.8 : 7.5;
-          const alpha = 1 - Math.exp(-dt * speed);
-          writeCssVars(hidePx + diff * alpha);
+          const expRate = isSettling ? 4.2 : 6.8;
+          const expStep = absDiff * (1 - Math.exp(-dt * expRate));
+          // Smoothly ramp up settle velocity over 160ms so settling from rest never starts with a sudden lurch
+          const settleRamp = isSettling
+            ? Math.min(1, Math.max(0.18, (now - settleStartedAt) / 160))
+            : 1;
+          const maxSpeedPxPerSec = isSettling ? 62 * settleRamp : 98;
+          const stepMag = Math.min(expStep, maxSpeedPxPerSec * dt);
+          writeCssVars(hidePx + Math.sign(diff) * stepMag);
           lerpRafId = window.requestAnimationFrame(tick);
         };
         lerpRafId = window.requestAnimationFrame(tick);
@@ -496,21 +511,18 @@ export const App: React.FC = () => {
         const hasRealScrollRange = scroller.scrollHeight > scroller.clientHeight + 20;
         if (hasRealScrollRange && lastDirection < 0 && scroller.scrollTop <= 16) {
           applyHidePx(0, true);
-        } else if (lastDirection > 0) {
-          // Scrolling down: commit hide past 28%, otherwise gently settle open
-          applyHidePx(targetHidePx >= MOBILE_TOPBAR_HEIGHT * 0.28 ? MOBILE_TOPBAR_HEIGHT : 0, true);
         } else {
-          // Scrolling up: commit reveal once pulled past 28% (<= 72% hidden), never bounce back shut
-          applyHidePx(targetHidePx <= MOBILE_TOPBAR_HEIGHT * 0.72 ? 0 : MOBILE_TOPBAR_HEIGHT, true);
+          // Settle gently toward nearest resting state (<= 31px travel) based on current visual hidePx
+          applyHidePx(hidePx >= MOBILE_TOPBAR_HEIGHT * 0.5 ? MOBILE_TOPBAR_HEIGHT : 0, true);
         }
-      }, 340);
+      }, 380);
     };
 
-    const INITIAL_MOVE_DEADZONE_PX = 12;
-    const REVERSAL_DEADZONE_PX = 20;
-    const HIDE_DAMPING = 0.26;
-    const REVEAL_DAMPING = 0.24;
-    const MAX_STEP_PER_EVENT = 7;
+    const INITIAL_MOVE_DEADZONE_PX = 14;
+    const REVERSAL_DEADZONE_PX = 22;
+    const HIDE_DAMPING = 0.22;
+    const REVEAL_DAMPING = 0.2;
+    const MAX_STEP_PER_EVENT = 6;
     const clampStep = (v: number) => Math.max(-MAX_STEP_PER_EVENT, Math.min(MAX_STEP_PER_EVENT, v));
 
     const onTouchStart = (e: TouchEvent) => {
@@ -526,11 +538,10 @@ export const App: React.FC = () => {
       }
       if (!canScrollerCollapseTopBar(scroller)) return;
       clearSnapTimer();
-      // Anchor targetHidePx to current visual hidePx if user interrupts a gentle settle
-      if (isSettling) {
-        targetHidePx = hidePx;
-        isSettling = false;
-      }
+      // Anchor targetHidePx to current visual hidePx so touching the screen never keeps drifting from prior lag
+      targetHidePx = hidePx;
+      isSettling = false;
+      settleStartedAt = 0;
       lastMetricsByEl.set(scroller, {
         top: scroller.scrollTop,
         clientH: scroller.clientHeight,
@@ -1004,10 +1015,6 @@ export const App: React.FC = () => {
   }, []);
 
   const [mobileEditorOpen, setMobileEditorOpen] = useState(false);
-
-  useEffect(() => {
-    resetMobileTopBarRef.current?.();
-  }, [activeSectionId, activeNoteId, mobileNavOpen, mobileEditorOpen, isTrashView]);
 
   useEffect(() => {
     if (!searchJumpTarget) return;
@@ -2406,6 +2413,11 @@ export const App: React.FC = () => {
   }, [surfaceTintMode, staticSurfaceColor, activeThemeColor, theme, accentVars]);
 
   const isGiornataActive = isPinnedSection(activeSection);
+
+  const mobileTopBarViewKey = `${activeEnvironment.id}|${isTrashView ? 'trash' : isTodoView ? 'todo' : activeSection.id}|${mobileNavOpen ? 'nav' : ''}|${mobileEditorOpen ? 'ed' : ''}|${isGiornataActive || isTodoView || isTrashView ? '' : (activeNoteId ?? '')}`;
+  useEffect(() => {
+    resetMobileTopBarRef.current?.();
+  }, [mobileTopBarViewKey]);
 
   const notesInActiveSection = useMemo(() => {
     const hiddenSet =
