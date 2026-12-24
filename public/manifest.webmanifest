@@ -1,5 +1,5 @@
 {
-  "name": "myLife — Appunti & Giornata Lavorativa",
+  "name": "myLife",
   "short_name": "myLife",
   "description": "App leggera in stile Material 3 Expressive per gestire la giornata lavorativa, sezioni personalizzate e appunti sincronizzati su Google Drive.",
   "start_url": "./",
