@@ -10107,46 +10107,20 @@ body.is-resizing-pane iframe {
     --mobile-topbar-offset: 0px;
   }
 
-  /* Giornata: floating GPU sticky-header + constant-height .giornata-feed-scroll
-     Eliminates ALL layout reflow while keeping sticky day headers flush right below the toolbar */
-  html:not(.mobile-kbd-open) .giornata-sheet {
-    position: relative;
-  }
-
+  /* Giornata: keep .giornata-sticky-header & .giornata-feed-scroll in native flex flow with CONSTANT height
+     so .giornata-day-header stays position: sticky; top: 0 (100% native iOS WebKit pinning, zero mid-screen drift)
+     while the whole sheet glides strictly on GPU translate3d with zero layout reflow */
   html:not(.mobile-kbd-open) .giornata-sheet:not(:has(.giornata-fullscreen-overlay)) {
-    clip-path: inset(
-      max(0px, calc(var(--mobile-topbar-offset, 62px) - var(--mobile-topbar-hide, 0px))) 0 0 0
-        round 18px 18px 0 0
-    );
-  }
-
-  html:not(.mobile-kbd-open) .giornata-sticky-header {
-    position: absolute !important;
-    top: 0 !important;
-    left: 0 !important;
-    right: 0 !important;
-    z-index: 25 !important;
-    border-top: 1px solid var(--outline-subtle);
-    border-radius: 18px 18px 0 0;
     transform: translate3d(
       0,
       max(0px, calc(var(--mobile-topbar-offset, 62px) - var(--mobile-topbar-hide, 0px))),
       0
-    ) !important;
+    );
     will-change: transform;
-    box-shadow: 0 2px 10px color-mix(in srgb, var(--text-primary) 6%, transparent);
   }
 
   html:not(.mobile-kbd-open) .giornata-feed-scroll {
-    padding: calc(var(--giornata-header-h, 100px) + var(--mobile-topbar-offset, 62px)) 10px
-      calc(24px + env(safe-area-inset-bottom)) !important;
-  }
-
-  html:not(.mobile-kbd-open) .giornata-day-header {
-    top: calc(
-      var(--giornata-header-h, 100px) +
-        max(0px, calc(var(--mobile-topbar-offset, 62px) - var(--mobile-topbar-hide, 0px))) - 1px
-    ) !important;
+    padding: 0 10px calc(86px + env(safe-area-inset-bottom)) !important;
   }
 
   /* Non-Giornata views: keep headers cleanly below the fixed .top-bar */

@@ -674,7 +674,7 @@ export const App: React.FC = () => {
       if (Math.abs(effectiveDelta) < 1.2) return;
 
       lastDirection = effectiveDelta > 0 ? 1 : -1;
-      const step = clampStep(effectiveDelta < 0 ? effectiveDelta * 0.18 : effectiveDelta * 0.2);
+      const step = clampStep(effectiveDelta < 0 ? effectiveDelta * 0.14 : effectiveDelta * 0.15);
       applyHidePx(targetHidePx + step, false);
     };
 
