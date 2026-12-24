@@ -397,6 +397,7 @@ export const App: React.FC = () => {
     let targetHidePx = 0;
     let lerpRafId = 0;
     let lastLerpTs = 0;
+    let isSettling = false;
 
     const clearSnapTimer = () => {
       if (snapTimer !== null) {
@@ -411,27 +412,24 @@ export const App: React.FC = () => {
         lerpRafId = 0;
       }
       lastLerpTs = 0;
+      isSettling = false;
     };
 
-    const writeCssVars = (val: number, animate: boolean) => {
+    const writeCssVars = (val: number) => {
       const clamped = Math.max(0, Math.min(MOBILE_TOPBAR_HEIGHT, val));
       hidePx = clamped;
       const progress = clamped / MOBILE_TOPBAR_HEIGHT;
-      root.classList.toggle('mobile-topbar-snapping', animate);
       root.classList.toggle('mobile-topbar-hidden-full', clamped >= MOBILE_TOPBAR_HEIGHT - 0.5);
       root.style.setProperty('--mobile-topbar-hide', `${clamped.toFixed(2)}px`);
       root.style.setProperty('--mobile-topbar-progress', progress.toFixed(4));
     };
 
-    const applyHidePx = (next: number, animate: boolean) => {
+    // Always drive hidePx through the same frame-rate-independent rAF loop (never CSS transitions)
+    // so touching or reversing mid-settle is 100% continuous with zero visual teleport.
+    const applyHidePx = (next: number, gentleSettle: boolean) => {
       const clamped = Math.max(0, Math.min(MOBILE_TOPBAR_HEIGHT, next));
       targetHidePx = clamped;
-      if (animate) {
-        stopLerp();
-        writeCssVars(clamped, true);
-        return;
-      }
-      root.classList.remove('mobile-topbar-snapping');
+      isSettling = gentleSettle;
       if (!lerpRafId) {
         lastLerpTs = performance.now();
         const tick = (now: number) => {
@@ -441,12 +439,14 @@ export const App: React.FC = () => {
           if (Math.abs(diff) < 0.15) {
             lerpRafId = 0;
             lastLerpTs = 0;
-            writeCssVars(targetHidePx, false);
+            isSettling = false;
+            writeCssVars(targetHidePx);
             return;
           }
           // Frame-rate independent exponential smoothing (silky on both 60Hz and 120Hz ProMotion iOS)
-          const alpha = 1 - Math.exp(-dt * 8.5);
-          writeCssVars(hidePx + diff * alpha, false);
+          const speed = isSettling ? 5.5 : 8.5;
+          const alpha = 1 - Math.exp(-dt * speed);
+          writeCssVars(hidePx + diff * alpha);
           lerpRafId = window.requestAnimationFrame(tick);
         };
         lerpRafId = window.requestAnimationFrame(tick);
@@ -459,7 +459,7 @@ export const App: React.FC = () => {
       activeTouch = null;
       activeMomentumScroller = null;
       targetHidePx = 0;
-      writeCssVars(0, false);
+      writeCssVars(0);
     };
     resetMobileTopBarRef.current = resetTopBar;
 
@@ -488,7 +488,7 @@ export const App: React.FC = () => {
         snapTimer = null;
         if (activeTouch) return;
         if (targetHidePx <= 0.5 || targetHidePx >= MOBILE_TOPBAR_HEIGHT - 0.5) {
-          if (Math.abs(hidePx - targetHidePx) > 0.5) {
+          if (Math.abs(hidePx - targetHidePx) > 0.25) {
             applyHidePx(targetHidePx, true);
           }
           return;
@@ -499,7 +499,7 @@ export const App: React.FC = () => {
         } else {
           applyHidePx(targetHidePx >= MOBILE_TOPBAR_HEIGHT * 0.5 ? MOBILE_TOPBAR_HEIGHT : 0, true);
         }
-      }, 280);
+      }, 320);
     };
 
     const REVERSAL_DEADZONE_PX = 18;
@@ -521,6 +521,11 @@ export const App: React.FC = () => {
       }
       if (!canScrollerCollapseTopBar(scroller)) return;
       clearSnapTimer();
+      // Anchor targetHidePx to current visual hidePx if user interrupts a gentle settle
+      if (isSettling) {
+        targetHidePx = hidePx;
+        isSettling = false;
+      }
       lastMetricsByEl.set(scroller, {
         top: scroller.scrollTop,
         clientH: scroller.clientHeight,
@@ -560,6 +565,13 @@ export const App: React.FC = () => {
       activeTouch.lastY = y;
 
       if (Math.abs(fingerDy) < 0.3) return;
+
+      // Ignore iOS elastic rubber-band overscroll beyond top or bottom edge
+      const scroller = activeTouch.scroller;
+      const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      if (scroller.scrollTop <= 0 && fingerDy < 0) return;
+      if (maxScroll > 0 && scroller.scrollTop >= maxScroll && fingerDy > 0) return;
+
       const dir: -1 | 1 = fingerDy > 0 ? 1 : -1;
 
       // Require a small deadzone on direction reversal so finger tremors never jiggle the bar
@@ -581,6 +593,11 @@ export const App: React.FC = () => {
       if (!activeTouch) return;
       const { scroller, lockedAxis } = activeTouch;
       activeTouch = null;
+      // Snapshot exact scrollTop at finger lift so first momentum frame never double-counts touchmove delta
+      lastMetricsByEl.set(scroller, {
+        top: scroller.scrollTop,
+        clientH: scroller.clientHeight,
+      });
       if (lockedAxis !== 'v') return;
 
       // Never slam shut on touchend; let momentum glide naturally and gently settle after pause
@@ -623,13 +640,18 @@ export const App: React.FC = () => {
       if (!prev || activeTouch || performance.now() - lastWheelAt < 120) return;
       if (target !== activeMomentumScroller) return;
 
+      // Keep postponing settle while iOS momentum is still active (even tiny deceleration ticks)
+      scheduleSnapSettle(target);
+
+      const maxScroll = Math.max(0, scrollH - clientH);
+      // Ignore elastic rubber-band overscroll bounce beyond top/bottom boundaries
+      if (top < 0 || (maxScroll > 0 && top > maxScroll)) return;
+
       if (top <= 4 && lastDirection < 0) {
         applyHidePx(0, true);
         return;
       }
 
-      // Clamp both top & bottom iOS elastic overscroll and compensate flex clientHeight expansion
-      const maxScroll = Math.max(0, scrollH - clientH);
       const prevMaxScroll = Math.max(0, scrollH - prev.clientH);
       const dClientH = clientH - prev.clientH;
       const clampedTop = Math.max(0, Math.min(top, maxScroll));
@@ -643,7 +665,6 @@ export const App: React.FC = () => {
       lastDirection = effectiveDelta > 0 ? 1 : -1;
       const step = clampStep(effectiveDelta < 0 ? effectiveDelta * 0.2 : effectiveDelta * 0.22);
       applyHidePx(targetHidePx + step, false);
-      scheduleSnapSettle(target);
     };
 
     const onScroll = (e: Event) => {

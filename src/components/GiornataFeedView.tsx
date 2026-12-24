@@ -553,7 +553,12 @@ const FeedNoteBody: React.FC<FeedNoteBodyProps> = React.memo(({
     if (!card || !feed) return;
     const dayHeader = card.closest('.giornata-day-block')?.querySelector('.giornata-day-header');
     const headerHeight = dayHeader?.getBoundingClientRect().height ?? 0;
-    feed.scrollTop += card.getBoundingClientRect().top - feed.getBoundingClientRect().top - headerHeight - 8;
+    const stickyHeader = card.closest('.giornata-sheet')?.querySelector('.giornata-sticky-header');
+    const feedTop = feed.getBoundingClientRect().top;
+    const visualTop = stickyHeader
+      ? Math.max(feedTop, stickyHeader.getBoundingClientRect().bottom)
+      : feedTop;
+    feed.scrollTop += card.getBoundingClientRect().top - visualTop - headerHeight - 8;
   }, [collapsed]);
 
   return (
@@ -2215,8 +2220,11 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
       return;
     }
     const scrollerRect = scroller.getBoundingClientRect();
+    const stickyBottom = stickyHeaderRef.current
+      ? Math.max(scrollerRect.top, stickyHeaderRef.current.getBoundingClientRect().bottom)
+      : scrollerRect.top;
     const elRect = el.getBoundingClientRect();
-    const rawOffsetFromTop = scroller.scrollTop + (elRect.top - scrollerRect.top);
+    const rawOffsetFromTop = scroller.scrollTop + (elRect.top - stickyBottom);
     const targetTop = Math.max(0, Math.round(rawOffsetFromTop - 8));
     scroller.scrollTop = targetTop;
     lastScrollTopRef.current = scroller.scrollTop;
