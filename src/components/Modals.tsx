@@ -2613,16 +2613,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <Type size={15} />
                     </span>
                     <div className="settings-row-info">
-                      <div className="settings-row-title">Dimensione font interfaccia</div>
+                      <div className="settings-row-title">
+                        Dimensione font interfaccia
+                        <span className="settings-scope-badge">Solo PC</span>
+                      </div>
                       <div className="settings-row-desc">
-                        Adatta la grandezza dei testi di menu, barre e liste
+                        Adatta la grandezza dei testi di menu, barre e liste su PC (su mobile resta sempre Piccolo)
                       </div>
                     </div>
                   </div>
                   <div
                     className="settings-segmented settings-segmented-full"
                     role="radiogroup"
-                    aria-label="Dimensione font interfaccia"
+                    aria-label="Dimensione font interfaccia (Solo PC)"
                   >
                     <button
                       type="button"
@@ -2669,16 +2672,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <SlidersHorizontal size={15} />
                     </span>
                     <div className="settings-row-info">
-                      <div className="settings-row-title">Compattezza interfaccia</div>
+                      <div className="settings-row-title">
+                        Compattezza interfaccia
+                        <span className="settings-scope-badge">Solo PC</span>
+                      </div>
                       <div className="settings-row-desc">
-                        Regola spaziature, margini e densità di menu, card e liste
+                        Regola spaziature, margini e densità di menu, card e liste su PC (su mobile resta sempre Normale)
                       </div>
                     </div>
                   </div>
                   <div
                     className="settings-segmented settings-segmented-full"
                     role="radiogroup"
-                    aria-label="Compattezza interfaccia"
+                    aria-label="Compattezza interfaccia (Solo PC)"
                   >
                     <button
                       type="button"
