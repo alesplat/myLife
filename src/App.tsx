@@ -3,7 +3,7 @@ import { exportRecoveryNote } from './utils/exportNotes';
 import type { CalendarEventLookup } from './utils/calendarCancellation';
 import { giornataCalendarRange } from './utils/calendarMonthDays';
 import { AI_PREFERENCES_SAVED_EVENT } from './services/aiPreferences';
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   addDays,
   format,
@@ -62,11 +62,13 @@ import {
   getEffectiveTodoStatus,
   resolveAutoTodoStatusOnEdit,
 } from './utils/todoChecklist';
-import type {
-  EnvironmentTransferSource,
-  EnvironmentTransferTarget,
+import {
+  EnvironmentTransferModal,
+  type EnvironmentTransferSource,
+  type EnvironmentTransferTarget,
 } from './components/EnvironmentTransferModal';
-import type { SyncLinkItem } from './components/LinkSyncModal';
+import { LinkSyncModal, type SyncLinkItem } from './components/LinkSyncModal';
+import { NoteHistoryDialog } from './components/NoteHistoryDialog';
 import {
   CommandPaletteModal,
   ConfirmModal,
@@ -74,18 +76,6 @@ import {
   SettingsModal,
   type SettingsModalTab,
 } from './components/Modals';
-
-const NoteHistoryDialog = lazy(() =>
-  import('./components/NoteHistoryDialog').then((m) => ({ default: m.NoteHistoryDialog }))
-);
-const EnvironmentTransferModal = lazy(() =>
-  import('./components/EnvironmentTransferModal').then((m) => ({
-    default: m.EnvironmentTransferModal,
-  }))
-);
-const LinkSyncModal = lazy(() =>
-  import('./components/LinkSyncModal').then((m) => ({ default: m.LinkSyncModal }))
-);
 import {
   eventIdBelongsToCalendar,
   isCalendarEventEnabledInEnvironment,
@@ -2105,6 +2095,12 @@ export const App: React.FC = () => {
 
     const syncImmediatelyOnReturn = () => {
       if (document.visibilityState === 'visible') {
+        const currentIssue = driveSyncIssueRef.current;
+        if (currentIssue?.kind === 'temporary') {
+          backend.probeOAuthWorker(true).catch(() => {});
+          runGoogleDriveSync({ force: true }).catch(() => {});
+          return;
+        }
         if (Date.now() - lastSyncCompletedMsRef.current >= 1500) {
           runGoogleDriveSync().catch(() => {});
         }
@@ -5577,7 +5573,9 @@ export const App: React.FC = () => {
             if (ok) showToast('Dati aggiornati scaricati da Google Drive');
           }}
           availableGoogleCalendars={availableGoogleCalendars}
+          activeEnvironmentId={activeEnvironment.id}
           activeEnvironmentName={activeEnvironment.name}
+          onSelectEnvironment={handleSwitchEnvironment}
           selectedGoogleCalendars={activeEnvGoogleCalendars}
           environments={environments}
           defaultDesktopEnvironmentId={resolveDefaultEnvironmentId(

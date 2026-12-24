@@ -90,6 +90,9 @@ async function checkDriveResponse(response: Response, operation: string): Promis
       throw new DriveSyncError('permission', 'Autorizzazione Google Drive mancante. Consenti l’accesso a Drive per sincronizzare.');
     }
   }
+  if (response.status === 404) {
+    throw temporaryDriveError(response);
+  }
   throw new DriveSyncError('request', `${operation} fallito (HTTP ${response.status}).`);
 }
 
@@ -441,33 +444,31 @@ export async function probeOAuthWorker(workerUrl: string, force = false): Promis
   return isWorkerHealthy(workerUrl, 2000, force);
 }
 
-async function refreshGoogleTokenViaWorker(
-  workerUrl: string,
+/** @internal Exposed for automated unit tests only. */
+export function resetWorkerHealthCacheForTests(): void {
+  workerHealthCache.clear();
+  googleRefreshInFlight = null;
+}
+
+async function refreshGoogleTokenViaWorkerOnce(
+  base: string,
   session: WebToken,
-  timeoutMs = 8000
+  timeoutMs: number
 ): Promise<WebToken> {
-  const base = normalizeWorkerUrl(workerUrl);
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
-    let res: Response;
-    try {
-      res = await fetchForDrive(`${base}/oauth/refresh`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        cache: 'no-store',
-        signal: controller.signal,
-        body: JSON.stringify({
-          encrypted_session: session.encryptedSession || undefined,
-        }),
-      });
-    } catch (err) {
-      // Network error, CORS block, or timeout (e.g. corporate VPN blocking *.workers.dev)
-      markWorkerHealth(base, false);
-      throw err;
-    }
-    const data = await res.json().catch(() => null) as {
+    const res = await fetchForDrive(`${base}/oauth/refresh`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      signal: controller.signal,
+      body: JSON.stringify({
+        encrypted_session: session.encryptedSession || undefined,
+      }),
+    });
+    const data = (await res.json().catch(() => null)) as {
       access_token?: string;
       expires_in?: number;
       encrypted_session?: string | null;
@@ -484,16 +485,22 @@ async function refreshGoogleTokenViaWorker(
         res.status >= 500 ||
         /temporarily_unavailable|server_error|rate.limit/i.test(legacyError);
       if (isWorkerBlockedOrDown) {
-        markWorkerHealth(base, false);
         throw temporaryDriveError(res);
       }
-      if (['invalid_grant', 'missing_session', 'invalid_session'].includes(data?.code || '') ||
-          (res.status === 401 &&
-            /invalid_grant|expired or revoked|token has been (expired|revoked)|nessuna sessione salvata|sessione cifrata non valida|refresh token mancante/i.test(legacyError))) {
+      if (
+        ['invalid_grant', 'missing_session', 'invalid_session'].includes(data?.code || '') ||
+        (res.status === 401 &&
+          /invalid_grant|expired or revoked|token has been (expired|revoked)|nessuna sessione salvata|sessione cifrata non valida|refresh token mancante/i.test(
+            legacyError
+          ))
+      ) {
         throw createAuthExpiredError('Sessione Google non valida. Riconnetti Google Drive.');
       }
       if (data?.code === 'invalid_scope') {
-        throw new DriveSyncError('permission', 'Autorizzazione Google Drive mancante. Consenti l’accesso a Drive per sincronizzare.');
+        throw new DriveSyncError(
+          'permission',
+          'Autorizzazione Google Drive mancante. Consenti l’accesso a Drive per sincronizzare.'
+        );
       }
       if (res.ok || (res.status === 401 && !data?.code && !/invalid.client/i.test(legacyError))) {
         throw temporaryDriveError(res);
@@ -511,6 +518,34 @@ async function refreshGoogleTokenViaWorker(
     return nextToken;
   } finally {
     window.clearTimeout(timer);
+  }
+}
+
+async function refreshGoogleTokenViaWorker(
+  workerUrl: string,
+  session: WebToken,
+  timeoutMs = 10_000
+): Promise<WebToken> {
+  const base = normalizeWorkerUrl(workerUrl);
+  try {
+    return await refreshGoogleTokenViaWorkerOnce(base, session, timeoutMs);
+  } catch (firstErr) {
+    // Quick single retry on transient network/5xx/wake-from-sleep blips before marking worker unhealthy
+    if (firstErr instanceof DriveSyncError && firstErr.kind === 'temporary' && firstErr.retryAfterMs === 0) {
+      await new Promise((r) => window.setTimeout(r, 400));
+      try {
+        return await refreshGoogleTokenViaWorkerOnce(base, session, timeoutMs);
+      } catch (retryErr) {
+        if (retryErr instanceof DriveSyncError && retryErr.kind === 'temporary') {
+          markWorkerHealth(base, false);
+        }
+        throw retryErr;
+      }
+    }
+    if (firstErr instanceof DriveSyncError && firstErr.kind === 'temporary') {
+      markWorkerHealth(base, false);
+    }
+    throw firstErr;
   }
 }
 
@@ -623,6 +658,7 @@ async function getGoogleDriveToken(
   }
 
   const normalizedWorker = normalizeWorkerUrl(workerUrl);
+  const hasDurableWorkerSession = Boolean(normalizedWorker && session.encryptedSession);
   if (!clientId.trim() && !normalizedWorker) {
     if (!forceRefresh && sessionStillValid) return session;
     throw createAuthExpiredError('Sessione Google non rinnovabile. Riconnetti Google Drive.');
@@ -632,7 +668,7 @@ async function getGoogleDriveToken(
     googleRefreshInFlight = (async (): Promise<GoogleRefreshFlightResult> => {
       let workerError: unknown = null;
 
-      if (normalizedWorker && session.encryptedSession && shouldTryWorker(normalizedWorker)) {
+      if (hasDurableWorkerSession && shouldTryWorker(normalizedWorker)) {
         try {
           const token = await refreshGoogleTokenViaWorker(normalizedWorker, session);
           return { ok: true, token };
@@ -660,6 +696,14 @@ async function getGoogleDriveToken(
   if (!forceRefresh && sessionStillValid) return session;
   if (outcome.workerError instanceof DriveSyncError && outcome.workerError.kind === 'temporary') {
     throw outcome.workerError;
+  }
+  if (outcome.workerError && isAuthExpiredError(outcome.workerError)) {
+    throw outcome.workerError;
+  }
+  // If we have a durable encryptedSession on the Worker and the Worker did NOT explicitly
+  // revoke it (e.g. it was skipped due to temporary failure cooldown), never falsely log the user out!
+  if (hasDurableWorkerSession && !outcome.workerError) {
+    throw temporaryDriveError();
   }
   if (outcome.interactionRequired) {
     throw createAuthExpiredError('Sessione Google scaduta. Riconnetti Google Drive.');
@@ -780,7 +824,7 @@ export async function webLoginGoogle(
 
   try {
     try {
-      useAuthCode = workerBase ? await isWorkerHealthy(workerBase, 1500) : false;
+      useAuthCode = workerBase ? await isWorkerHealthy(workerBase, 3500) : false;
     } catch {
       useAuthCode = false;
     }
@@ -867,7 +911,7 @@ export async function webLoginGoogle(
 
   if (useAuthCode && callbackData.code) {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 5000);
+    const timer = window.setTimeout(() => controller.abort(), 12_000);
     let exchangeFailed = false;
     let exchangeErrorMsg = '';
     try {
