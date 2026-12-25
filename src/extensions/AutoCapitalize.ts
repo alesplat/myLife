@@ -17,16 +17,26 @@ function isInsideCodeBox(state: EditorState): boolean {
   return false;
 }
 
+function isMobileTouchDevice(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  return (
+    /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ||
+    Boolean(window.matchMedia?.('(pointer: coarse)').matches)
+  );
+}
+
 export const AutoCapitalize = Extension.create({
   name: 'autoCapitalize',
 
   addInputRules() {
     return [
       // Capitalize first letter after sentence-ending punctuation + space (e.g. "ciao. come" -> "ciao. Come")
+      // Disabled on mobile touch devices where native iOS/Android keyboard handles auto-capitalization
+      // cleanly; mutating text via InputRule mid-composition on iOS desyncs keyboard shift state.
       new InputRule({
         find: /([.!?]\s+)([a-zàèéìòù])$/,
         handler: ({ state, range, match }) => {
-          if (isInsideCodeBox(state)) return null;
+          if (isMobileTouchDevice() || isInsideCodeBox(state)) return null;
           const prefix = match[1];
           const letter = match[2];
           if (!letter) return null;
@@ -41,7 +51,7 @@ export const AutoCapitalize = Extension.create({
       new InputRule({
         find: /^([a-zàèéìòù])$/,
         handler: ({ state, range, match }) => {
-          if (isInsideCodeBox(state)) return null;
+          if (isMobileTouchDevice() || isInsideCodeBox(state)) return null;
           const { $from } = state.selection;
           if ($from.depth < 1) return null;
           const parentDepth = $from.depth - 1;

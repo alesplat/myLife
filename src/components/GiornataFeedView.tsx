@@ -204,9 +204,35 @@ const FeedNoteEditor: React.FC<FeedNoteEditorProps> = ({
   const lastIncomingHtmlRef = useRef<string>(note.contentHtml || '');
   const isApplyingRemoteRef = useRef<boolean>(false);
 
+  const pendingPatchTimerRef = useRef<number | null>(null);
+  const editorRef = useRef<Editor | null>(null);
+
+  const flushPendingHtml = useCallback((ed?: Editor | null) => {
+    if (pendingPatchTimerRef.current !== null) {
+      window.clearTimeout(pendingPatchTimerRef.current);
+      pendingPatchTimerRef.current = null;
+    }
+    const target = ed ?? editorRef.current;
+    if (!target || target.isDestroyed || isApplyingRemoteRef.current) return;
+    const html = target.getHTML();
+    if (html !== lastKnownHtmlRef.current) {
+      lastKnownHtmlRef.current = html;
+      onPatchNoteRef.current(lockedNoteId, { contentHtml: html });
+    }
+  }, [lockedNoteId]);
+
   const editor = useEditor({
     extensions: EDITOR_EXTENSIONS,
-    editorProps: { transformPasted: unwrapPastedDateBlocks },
+    shouldRerenderOnTransaction: false,
+    editorProps: {
+      transformPasted: unwrapPastedDateBlocks,
+      attributes: {
+        autocapitalize: 'sentences',
+        autocorrect: 'on',
+        spellcheck: 'true',
+        enterkeyhint: 'enter',
+      },
+    },
     content: initialContentRef.current,
     autofocus: autoFocus ? 'end' : false,
     onFocus: ({ editor: ed }) => {
@@ -216,17 +242,35 @@ const FeedNoteEditor: React.FC<FeedNoteEditorProps> = ({
       onEditorFocusRef.current(ed, noteRef.current);
     },
     onBlur: ({ editor: ed, event }) => {
+      flushPendingHtml(ed);
       onEditorBlurRef.current?.(ed, noteRef.current, event);
     },
     onUpdate: ({ editor: ed }) => {
       if (isApplyingRemoteRef.current) return;
-      const html = ed.getHTML();
-      if (html !== lastKnownHtmlRef.current) {
-        lastKnownHtmlRef.current = html;
-        onPatchNoteRef.current(lockedNoteId, { contentHtml: html });
+      if (pendingPatchTimerRef.current !== null) {
+        window.clearTimeout(pendingPatchTimerRef.current);
       }
+      pendingPatchTimerRef.current = window.setTimeout(() => {
+        pendingPatchTimerRef.current = null;
+        flushPendingHtml(ed);
+      }, typeof navigator !== "undefined" && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ? 900 : 180);
     },
   });
+  editorRef.current = editor;
+
+  useEffect(() => {
+    const onHide = () => flushPendingHtml();
+    const onVis = () => {
+      if (document.hidden) flushPendingHtml();
+    };
+    window.addEventListener('pagehide', onHide);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('pagehide', onHide);
+      document.removeEventListener('visibilitychange', onVis);
+      flushPendingHtml();
+    };
+  }, [flushPendingHtml]);
 
   // Apply click-to-caret / first-click checkbox handoff captured from static preview
   useEffect(() => {
@@ -268,15 +312,8 @@ const FeedNoteEditor: React.FC<FeedNoteEditorProps> = ({
 
     if (pending.type === 'caret') {
       const hit = editor.view.posAtCoords({ left: pending.x, top: pending.y });
-      editor.commands.focus(hit ? hit.pos : 'end', { scrollIntoView: false });
-      if (isMobile) {
-        requestAnimationFrame(() => {
-          if (!editor.isDestroyed) {
-            const retryHit = editor.view.posAtCoords({ left: pending.x, top: pending.y });
-            editor.commands.focus(retryHit ? retryHit.pos : 'end', { scrollIntoView: false });
-          }
-        });
-      }
+      const targetPos = hit ? hit.pos : 'end';
+      editor.commands.focus(targetPos, { scrollIntoView: false });
       return;
     }
 
@@ -473,12 +510,19 @@ const FeedNoteStaticPreview: React.FC<FeedNoteStaticPreviewProps> = React.memo((
     if (!pending || event.pointerId !== pending.pointerId) return;
     if (Math.hypot(event.clientX - pending.x, event.clientY - pending.y) > 8) return;
     if (Math.abs(getFeedScrollTop(event.currentTarget) - pending.scrollTop) > 2) return;
+    // If the user long-pressed or double-tapped to select a word, preserve native selection instead of jumping caret
+    const domSel = window.getSelection();
+    if (domSel && !domSel.isCollapsed && domSel.toString().trim().length > 0) return;
     activateFromTarget(pending.target, event.clientX, event.clientY, event);
   };
 
+  const isTouchDevice =
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(pointer: coarse)').matches);
+
   const handleFocus = () => {
-    // Ignore premature focus during an unresolved touch gesture
-    if (touchTapRef.current) return;
+    // Ignore premature focus on touch devices so taps/long-presses never jump the cursor to the end
+    if (isTouchDevice || touchTapRef.current) return;
     if (!pendingInteractionRef.current) {
       pendingInteractionRef.current = { type: 'focus' };
     }
@@ -488,7 +532,7 @@ const FeedNoteStaticPreview: React.FC<FeedNoteStaticPreviewProps> = React.memo((
   return (
     <div
       className="tiptap ProseMirror giornata-static-preview"
-      tabIndex={0}
+      tabIndex={isTouchDevice ? undefined : 0}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
@@ -2514,6 +2558,82 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   const activeBaseFontFamily = activeBaseTypography.fontFamily;
   const activeBaseLineHeight = activeBaseTypography.lineHeight;
 
+  const isCoarseMobileEnv = useMemo(
+    () =>
+      typeof window !== 'undefined' &&
+      (window.innerWidth <= 768 ||
+        Boolean(window.matchMedia?.('(pointer: coarse)').matches) ||
+        /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)),
+    []
+  );
+
+  const [visibleMobileDays, setVisibleMobileDays] = useState<Set<string>>(() => {
+    const initial = new Set<string>([selectedDateIso, todayIso]);
+    return initial;
+  });
+
+  useEffect(() => {
+    if (!isCoarseMobileEnv) return;
+    // Always keep selectedDateIso and its immediate neighbors pre-mounted on mobile
+    setVisibleMobileDays((prev) => {
+      const next = new Set(prev);
+      let changed = false;
+      const idx = visibleDays.indexOf(selectedDateIso);
+      const start = Math.max(0, (idx >= 0 ? idx : 0) - 2);
+      const end = Math.min(visibleDays.length - 1, (idx >= 0 ? idx : 0) + 2);
+      for (let i = start; i <= end; i++) {
+        const d = visibleDays[i];
+        if (d && !next.has(d)) {
+          next.add(d);
+          changed = true;
+        }
+      }
+      if (!next.has(selectedDateIso)) {
+        next.add(selectedDateIso);
+        changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [isCoarseMobileEnv, selectedDateIso, visibleDays]);
+
+  useEffect(() => {
+    if (!isCoarseMobileEnv || typeof IntersectionObserver === 'undefined') return;
+    const rootEl = feedScrollRef.current;
+    if (!rootEl) return;
+
+    const io = new IntersectionObserver(
+      (entries) => {
+        setVisibleMobileDays((prev) => {
+          let next: Set<string> | null = null;
+          for (const entry of entries) {
+            const iso = (entry.target as HTMLElement).dataset.giornataDate;
+            if (!iso) continue;
+            if (entry.isIntersecting) {
+              if (! (next ?? prev).has(iso)) {
+                if (!next) next = new Set(prev);
+                next.add(iso);
+              }
+            } else if ((next ?? prev).has(iso) && iso !== selectedDateIso && iso !== todayIso) {
+              if (!next) next = new Set(prev);
+              next.delete(iso);
+            }
+          }
+          return next ?? prev;
+        });
+      },
+      {
+        root: rootEl,
+        rootMargin: '420px 0px 420px 0px',
+        threshold: 0,
+      }
+    );
+
+    for (const el of dayRefs.current.values()) {
+      io.observe(el);
+    }
+    return () => io.disconnect();
+  }, [isCoarseMobileEnv, feedDays, selectedDateIso, todayIso]);
+
   const activateNoteEditor = useCallback((noteId: string) => {
     setRecentLiveNoteIds((prev) => {
       if (prev[0] === noteId) return prev;
@@ -2530,6 +2650,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
 
   const isNoteLive = (
     noteId: string,
+    dayIso: string,
     contentHtml: string,
     isFocused: boolean,
     hasSearchMatch: boolean,
@@ -2541,6 +2662,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
       isFocused ||
       wantsAutoFocus ||
       hasSearchMatch ||
+      (isCoarseMobileEnv && visibleMobileDays.has(dayIso)) ||
       recentLiveNoteIds.includes(noteId) ||
       needsLiveNodeViewPreview(contentHtml)
     );
@@ -2750,6 +2872,9 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
         ref={mobileKbdBridgeRef}
         aria-hidden="true"
         tabIndex={-1}
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
         className="mobile-kbd-bridge"
       />
       {/* Sticky Top Header + Shared Formatting Toolbar */}
@@ -3081,7 +3206,11 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                               else noteCardRefs.current.delete(linkedNote.id);
                             }}
                             tabIndex={-1}
-                            draggable={!isBulkSelecting && Boolean(linkedNote && hasContent)}
+                            draggable={
+                              !isBulkSelecting &&
+                              Boolean(linkedNote && hasContent) &&
+                              !(typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches)
+                            }
                             onDragStart={
                               linkedNote && hasContent
                                 ? (e) => {
@@ -3290,6 +3419,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                               note={linkedNote}
                               isLive={isNoteLive(
                                 linkedNote.id,
+                                dayIso,
                                 linkedNote.contentHtml,
                                 isFocused,
                                 Boolean(searchJumpTarget?.noteId === linkedNote.id && searchJumpTarget.query),
@@ -3385,7 +3515,10 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                             if (el) noteCardRefs.current.set(note.id, el);
                             else noteCardRefs.current.delete(note.id);
                           }}
-                          draggable={!isBulkSelecting}
+                          draggable={
+                            !isBulkSelecting &&
+                            !(typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches)
+                          }
                           onDragStart={(e) => {
                             if ((e.target as HTMLElement | null)?.closest('.note-image-node, .ProseMirror')) {
                               return;
@@ -3423,9 +3556,11 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                             else requestAnimationFrame(() => leaveCard(document.activeElement));
                           }}
                           onClick={() => {
-                            onSelectDate(dayIso);
-                            setFocusedNoteId(note.id);
-                            onSelectNote(note.id);
+                            if (!isFocused) {
+                              onSelectDate(dayIso);
+                              setFocusedNoteId(note.id);
+                              onSelectNote(note.id);
+                            }
                           }}
                         >
                           <div className="giornata-note-head" onClickCapture={(event) => handleBulkHeaderClick(event, note.id)}>
@@ -3518,6 +3653,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                             note={note}
                             isLive={isNoteLive(
                               note.id,
+                              dayIso,
                               note.contentHtml,
                               isFocused,
                               Boolean(searchJumpTarget?.noteId === note.id && searchJumpTarget.query),

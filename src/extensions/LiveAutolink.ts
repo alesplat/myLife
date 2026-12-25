@@ -46,12 +46,22 @@ function isInsideCodeBox(doc: PMNode, pos: number): boolean {
   return false;
 }
 
+function isTouchKeyboardEnv(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  return (
+    /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ||
+    Boolean(window.matchMedia?.('(pointer: coarse)').matches)
+  );
+}
+
 function processTextblock(
   tr: Transaction,
   block: PMNode,
   blockPos: number,
   linkType: MarkType,
-  isLiveEdit: boolean
+  isLiveEdit: boolean,
+  deferAtCursorPos: number | null = null
 ) {
   if (block.type.spec.code || isInsideCodeBox(tr.doc, blockPos)) return;
   let text = '';
@@ -101,9 +111,17 @@ function processTextblock(
       }
       let j = i + 1;
       while (j < text.length && linkMarkAt[j]?.eq(mark)) j++;
+      const segFrom = posAt[i];
+      const segTo = posAt[j - 1] + 1;
+      const touchesActiveMobileToken =
+        deferAtCursorPos !== null && deferAtCursorPos >= segFrom && deferAtCursorPos <= segTo;
       const segText = text.slice(i, j);
-      if (isAutoHref(mark.attrs.href || '', segText, true) && !(valid && valid.has(`${i}:${j}`))) {
-        tr.removeMark(posAt[i], posAt[j - 1] + 1, linkType);
+      if (
+        !touchesActiveMobileToken &&
+        isAutoHref(mark.attrs.href || '', segText, true) &&
+        !(valid && valid.has(`${i}:${j}`))
+      ) {
+        tr.removeMark(segFrom, segTo, linkType);
         for (let k = i; k < j; k++) linkMarkAt[k] = null;
       }
       i = j;
@@ -114,6 +132,12 @@ function processTextblock(
   for (const m of found) {
     const from = posAt[m.start];
     const to = posAt[m.end - 1] + 1;
+    // On mobile virtual keyboards (iOS/Android), splitting/wrapping the active text node under the
+    // live caret into an <a> resets UITextInput context and flips the keyboard to UPPERCASE mid-word.
+    // Defer linkifying that token until the user types a space/Enter or moves the caret past it.
+    if (deferAtCursorPos !== null && deferAtCursorPos >= from && deferAtCursorPos <= to) {
+      continue;
+    }
     let hasCodeMark = false;
     let existing: Mark | null = null;
     for (let k = m.start; k < m.end; k++) {
@@ -224,6 +248,11 @@ export const LiveAutolink = Extension.create({
           const allPreventUpdate = transactions
             .filter((t) => t.docChanged)
             .every((t) => Boolean(t.getMeta('preventUpdate')));
+          const isLiveEdit = !allPreventUpdate;
+          const deferAtCursorPos =
+            isLiveEdit && isTouchKeyboardEnv() && newState.selection.empty
+              ? newState.selection.from
+              : null;
 
           const tr = newState.tr;
           const size = newState.doc.content.size;
@@ -237,7 +266,7 @@ export const LiveAutolink = Extension.create({
               if (node.isTextblock) {
                 if (!seen.has(pos)) {
                   seen.add(pos);
-                  processTextblock(tr, node, pos, linkType, !allPreventUpdate);
+                  processTextblock(tr, node, pos, linkType, isLiveEdit, deferAtCursorPos);
                 }
                 return false;
               }

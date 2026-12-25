@@ -1,7 +1,7 @@
 import { calendarMonthDays } from '../utils/calendarMonthDays';
 import { sortDateBlocks } from '../utils/sortDateBlocks';
 import { CalendarMonthNavigation } from './CalendarMonthNavigation';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useEditor, useEditorState, EditorContent } from '@tiptap/react';
 import {
   format,
@@ -297,8 +297,52 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
     };
   }, [openMenu, headerMenu, mobileHeaderActionsOpen]);
 
+  const editorSheetRef = useRef<HTMLElement | null>(null);
+  const editorHeaderRef = useRef<HTMLDivElement | null>(null);
+  const pendingPatchTimerRef = useRef<number | null>(null);
+  const editorInstanceRef = useRef<ReturnType<typeof useEditor>>(null);
+
+  const flushPendingHtml = useCallback((ed?: ReturnType<typeof useEditor>) => {
+    if (pendingPatchTimerRef.current !== null) {
+      window.clearTimeout(pendingPatchTimerRef.current);
+      pendingPatchTimerRef.current = null;
+    }
+    const target = ed ?? editorInstanceRef.current;
+    if (!target || target.isDestroyed || isApplyingRemoteRef.current) return;
+    const html = target.getHTML();
+    if (html !== lastKnownHtmlRef.current) {
+      lastKnownHtmlRef.current = html;
+      onPatchNoteRef.current(lockedNoteId, { contentHtml: html });
+    }
+  }, [lockedNoteId]);
+
+  useLayoutEffect(() => {
+    const sheet = editorSheetRef.current;
+    const header = editorHeaderRef.current;
+    if (!sheet || !header) return;
+    const syncHeaderHeight = () => {
+      const h = Math.round(header.getBoundingClientRect().height);
+      if (h > 0) {
+        sheet.style.setProperty('--editor-header-h', `${h}px`);
+      }
+    };
+    syncHeaderHeight();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(syncHeaderHeight);
+    ro.observe(header);
+    return () => ro.disconnect();
+  }, []);
+
   const editor = useEditor({
     extensions: EDITOR_EXTENSIONS,
+    editorProps: {
+      attributes: {
+        autocapitalize: 'sentences',
+        autocorrect: 'on',
+        spellcheck: 'true',
+        enterkeyhint: 'enter',
+      },
+    },
     content: initialContentRef.current,
     onSelectionUpdate: ({ editor: ed }) => {
       setSelectionFontSize(getSelectionFontSize(ed, defaultFontSizeRef.current));
@@ -317,15 +361,35 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
         pAttrs?.lineHeight ? String(pAttrs.lineHeight) : defaultLineHeightRef.current
       );
     },
+    onBlur: ({ editor: ed }) => {
+      flushPendingHtml(ed);
+    },
     onUpdate: ({ editor: ed }) => {
       if (isApplyingRemoteRef.current) return;
-      const html = ed.getHTML();
-      if (html !== lastKnownHtmlRef.current) {
-        lastKnownHtmlRef.current = html;
-        onPatchNoteRef.current(lockedNoteId, { contentHtml: html });
+      if (pendingPatchTimerRef.current !== null) {
+        window.clearTimeout(pendingPatchTimerRef.current);
       }
+      pendingPatchTimerRef.current = window.setTimeout(() => {
+        pendingPatchTimerRef.current = null;
+        flushPendingHtml(ed);
+      }, typeof navigator !== "undefined" && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ? 900 : 180);
     },
   });
+  editorInstanceRef.current = editor;
+
+  useEffect(() => {
+    const onHide = () => flushPendingHtml();
+    const onVis = () => {
+      if (document.hidden) flushPendingHtml();
+    };
+    window.addEventListener('pagehide', onHide);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('pagehide', onHide);
+      document.removeEventListener('visibilitychange', onVis);
+      flushPendingHtml();
+    };
+  }, [flushPendingHtml]);
 
   useEffect(() => {
     if (!editor || editor.isDestroyed) {
@@ -554,7 +618,11 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
           aria-hidden="true"
         />
       )}
-      <main className={`editor-sheet ${isFullscreen ? 'editor-sheet-fullscreen' : ''}`}>
+      <main
+        ref={editorSheetRef}
+        className={`editor-sheet ${isFullscreen ? 'editor-sheet-fullscreen' : ''}`}
+      >
+      <div className="editor-top-shutter" ref={editorHeaderRef}>
       <div className="editor-header">
         <div className="editor-breadcrumb-row">
           <div className="editor-breadcrumb">
@@ -1314,6 +1382,7 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
             <span>{mobileToolsExpanded ? 'Meno' : 'Strumenti'}</span>
           </button>
         </div>
+      </div>
       </div>
 
       {/* Rich Text Body — uses this note's own base font, size & line-height */}

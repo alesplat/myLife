@@ -267,6 +267,14 @@ export const SelectionAiBubble: React.FC<SelectionAiBubbleProps> = ({
       }
     };
 
+    const onTouchStart = (ev: TouchEvent) => {
+      const target = ev.target as Node | null;
+      if (target && (bubbleRef.current?.contains(target) || popoverRef.current?.contains(target))) {
+        return;
+      }
+      isPointerSelectingRef.current = true;
+    };
+
     const onPointerUp = () => {
       if (isPointerSelectingRef.current) {
         isPointerSelectingRef.current = false;
@@ -311,6 +319,9 @@ export const SelectionAiBubble: React.FC<SelectionAiBubbleProps> = ({
     editor.on('blur', onBlur);
     document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('mouseup', onPointerUp);
+    document.addEventListener('touchstart', onTouchStart, { passive: true });
+    document.addEventListener('touchend', onPointerUp, { passive: true });
+    document.addEventListener('touchcancel', onPointerUp, { passive: true });
     window.addEventListener('scroll', onScroll, true);
 
     return () => {
@@ -318,6 +329,9 @@ export const SelectionAiBubble: React.FC<SelectionAiBubbleProps> = ({
       editor.off('blur', onBlur);
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('mouseup', onPointerUp);
+      document.removeEventListener('touchstart', onTouchStart);
+      document.removeEventListener('touchend', onPointerUp);
+      document.removeEventListener('touchcancel', onPointerUp);
       window.removeEventListener('scroll', onScroll, true);
       if (blurTimerRef.current !== null) {
         window.clearTimeout(blurTimerRef.current);
@@ -632,11 +646,23 @@ export const SelectionAiBubble: React.FC<SelectionAiBubbleProps> = ({
     const vpOffsetLeft = vv ? vv.offsetLeft : 0;
     const pillHeight = 24;
     const pillHalfWidth = 24;
-    const preferredTop = liveSelection.anchorRect.top - pillHeight - 6;
-    pillTop =
-      preferredTop < vpOffsetTop + 8
-        ? liveSelection.anchorRect.bottom + 6
-        : preferredTop;
+    const isMobileViewport = window.innerWidth <= 768;
+    const vpHeight = vv ? vv.height : window.innerHeight;
+    if (isMobileViewport) {
+      // On iOS/Android, place the AI pill BELOW the selected text so it never overlaps
+      // the OS native Cut / Copy / Paste callout bar that sits directly above the selection.
+      const preferredBelow = liveSelection.anchorRect.bottom + 14;
+      pillTop =
+        preferredBelow + pillHeight > vpOffsetTop + vpHeight - 8
+          ? Math.max(vpOffsetTop + 8, liveSelection.anchorRect.top - pillHeight - 52)
+          : preferredBelow;
+    } else {
+      const preferredTop = liveSelection.anchorRect.top - pillHeight - 6;
+      pillTop =
+        preferredTop < vpOffsetTop + 8
+          ? liveSelection.anchorRect.bottom + 6
+          : preferredTop;
+    }
     pillLeft = Math.max(
       vpOffsetLeft + pillHalfWidth + 8,
       Math.min(liveSelection.anchorRect.centerX, vpOffsetLeft + vpWidth - pillHalfWidth - 8)

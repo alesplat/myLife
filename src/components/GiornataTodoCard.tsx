@@ -160,7 +160,10 @@ export const GiornataTodoCard: React.FC<GiornataTodoCardProps> = ({
       <article
         ref={cardRef}
         data-note-id={note.id}
-        draggable={!isBulkSelecting}
+        draggable={
+          !isBulkSelecting &&
+          !(typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches)
+        }
         onDragStart={onDragStart}
         className={`todo-card giornata-todo-card status-${status} ${
           bulk.selected?.has(note.id) ? 'bulk-item-selected' : ''
