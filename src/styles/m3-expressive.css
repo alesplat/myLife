@@ -8223,39 +8223,61 @@ body.is-resizing-pane iframe {
 
 /* ==================== MOBILE FONT TUNING & iOS KEYBOARD TOOLBAR VISIBILITY ==================== */
 @media (max-width: 768px) {
-  /* When virtual keyboard is open on iPhone, fit .app-shell to visualViewport so headers & toolbar stay pinned below Dynamic Island */
+  /* When virtual keyboard is open on mobile: switch to native document scrolling
+     (no position:fixed + transform + nested overflow-y:auto WKChildScrollView).
+     Fixes iOS 26 WebKit cancelling hold-to-repeat Backspace inside nested scroll containers
+     and gives native Apple Notes / Google Keep typing, selection, and keyboard scrolling. */
+  html.mobile-kbd-open,
+  html.mobile-kbd-open body,
+  html.mobile-kbd-open #root {
+    height: auto !important;
+    min-height: 100%;
+    overflow: visible !important;
+  }
+
   html.mobile-kbd-open .app-shell {
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: auto;
-    height: var(--vvh, 100dvh);
-    padding-top: env(safe-area-inset-top);
-    transform: translateY(var(--vvt, 0px));
-    will-change: transform;
+    position: static !important;
+    inset: auto !important;
+    height: auto !important;
+    min-height: 100%;
+    padding-top: 0;
+    overflow: visible !important;
+    transform: none !important;
+    will-change: auto !important;
+  }
+
+  html.mobile-kbd-open .workspace,
+  html.mobile-kbd-open .giornata-sheet,
+  html.mobile-kbd-open .editor-sheet {
+    height: auto !important;
+    overflow: visible !important;
   }
 
   html.mobile-kbd-open .top-bar {
-    height: 0 !important;
-    min-height: 0 !important;
-    padding-top: 0 !important;
-    padding-bottom: 0 !important;
-    opacity: 0;
-    overflow: hidden;
-    border: none;
-    pointer-events: none;
-    transform: none !important;
-    transition: opacity 0.16s ease;
+    display: none !important;
   }
 
   html.mobile-kbd-open .giornata-sticky-header,
   html.mobile-kbd-open .editor-top-shutter {
+    position: sticky !important;
+    top: 0 !important;
+    z-index: 40 !important;
+    padding-top: max(8px, env(safe-area-inset-top));
+    background: var(--surface-sheet);
     transform: none !important;
+    will-change: auto !important;
   }
 
   /* Extra bottom scroll space while keyboard is open so even the very last note scrolls cleanly above keyboard */
   html.mobile-kbd-open .giornata-feed-scroll,
-  html.mobile-kbd-open .editor-body-scroll,
+  html.mobile-kbd-open .editor-body-scroll {
+    overflow: visible !important;
+    overflow-y: visible !important;
+    overflow-x: visible !important;
+    -webkit-overflow-scrolling: auto !important;
+    padding-bottom: 52vh !important;
+  }
+
   html.mobile-kbd-open .giornata-fullscreen-body {
     padding-bottom: 52vh !important;
   }

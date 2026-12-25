@@ -3034,14 +3034,6 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
         </div>
       </div>
 
-      {typeof window !== 'undefined' && window.location.search.includes('kbdebug=1') && (
-        <input
-          type="text"
-          defaultValue="giallo giornata-sheet uno due tre"
-          style={{ width: '94%', margin: '4px auto', fontSize: 16, border: '2px solid #ca0', borderRadius: 6, padding: '4px 8px', background: '#fff', flexShrink: 0 }}
-        />
-      )}
-
       {/* Continuous Scrollable Days Sheet */}
       <div
         className="giornata-feed-scroll"
@@ -3138,13 +3130,6 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                     isEditingDay ? 'is-active-day' : ''
                   }`}
                 >
-                  {isToday && typeof window !== 'undefined' && window.location.search.includes('kbdebug=1') && (
-                    <input
-                      type="text"
-                      defaultValue="viola feed-scroll uno due tre"
-                      style={{ width: '100%', fontSize: 16, border: '2px solid #90f', borderRadius: 6, padding: '4px 8px', background: '#fff', marginBottom: 6 }}
-                    />
-                  )}
                   {/* Clickable Date Header -> opens quick calendar popover */}
                   <div className="giornata-day-header">
                     <button
@@ -3627,13 +3612,6 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                               }}
                               onChange={(e) => onPatchNote(note.id, { title: e.target.value })}
                             />
-                            {isFocused && typeof window !== 'undefined' && window.location.search.includes('kbdebug=1') && (
-                              <input
-                                type="text"
-                                defaultValue="prova dentro card uno due tre"
-                                style={{ width: '100%', fontSize: 16, border: '2px solid #e60', borderRadius: 6, padding: '4px 8px', background: '#fff' }}
-                              />
-                            )}
                             {!isBulkSelecting && <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                               {isFocused ? (
                                 <NoteQuickActions

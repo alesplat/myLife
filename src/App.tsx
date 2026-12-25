@@ -814,7 +814,6 @@ export const App: React.FC = () => {
 
     const ensureActiveEditorVisible = (smooth: boolean, forceFrame: boolean) => {
       if (window.innerWidth > 768) return;
-      if ((window as unknown as { __kbNoAutoFrame?: boolean }).__kbNoAutoFrame) return;
       if (Date.now() - lastUserTouchMoveAt < 750) return;
       const domSel = window.getSelection();
       if (domSel && !domSel.isCollapsed) return;
@@ -841,9 +840,9 @@ export const App: React.FC = () => {
         return;
       }
 
-      const scroller = active.closest(
-        '.giornata-feed-scroll, .editor-body-scroll, .giornata-fullscreen-body'
-      ) as HTMLElement | null;
+      // Giornata & NoteEditor switch to native document scrolling when keyboard is open
+      // (so iOS 26 WebKit handles hold-Backspace, selection & caret framing natively).
+      const scroller = active.closest('.giornata-fullscreen-body') as HTMLElement | null;
       if (!scroller) return;
 
       const sRect = scroller.getBoundingClientRect();
@@ -955,6 +954,18 @@ export const App: React.FC = () => {
       );
     };
 
+    const findVisibleMobileScroller = (): HTMLElement | null => {
+      const candidates = document.querySelectorAll<HTMLElement>(
+        '.giornata-feed-scroll, .editor-body-scroll'
+      );
+      for (const el of candidates) {
+        if (el.offsetParent !== null && el.getBoundingClientRect().width > 0) {
+          return el;
+        }
+      }
+      return null;
+    };
+
     const syncVisualViewport = () => {
       const isInstalledPwa =
         window.matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches ||
@@ -970,17 +981,39 @@ export const App: React.FC = () => {
         clearFrameTimers();
         return;
       }
-      // Prevent iOS Safari from pushing the fixed layout viewport above the screen when keyboard opens
-      if (window.scrollY !== 0 || window.scrollX !== 0) {
-        window.scrollTo(0, 0);
-      }
+
       const nextHeight = Math.round(vv.height);
       const kbdOpen = window.innerHeight - vv.height > 110;
       const heightShrank = nextHeight < prevVvHeight - 20;
-      root.classList.toggle('mobile-kbd-open', kbdOpen);
+
       if (kbdOpen) {
         if (!prevKbdOpen) {
+          // Hand off nested scroller's scrollTop -> native window.scrollY with zero visual jump
+          const scroller = findVisibleMobileScroller();
+          const savedScrollTop = scroller ? scroller.scrollTop : 0;
           resetMobileTopBarRef.current?.();
+          root.classList.add('mobile-kbd-open');
+          if (savedScrollTop > 0) {
+            window.scrollTo(0, savedScrollTop);
+          }
+          // Once switched to native document scroll, ensure the tapped note/caret sits cleanly above the keyboard
+          window.requestAnimationFrame(() => {
+            const active = document.activeElement as HTMLElement | null;
+            if (!active || active.closest('.modal-overlay, .giornata-fullscreen-body')) return;
+            const rect = getCaretRect(active);
+            const curH = window.visualViewport?.height ?? window.innerHeight;
+            const headerEl = document.querySelector<HTMLElement>(
+              '.giornata-sticky-header, .editor-top-shutter'
+            );
+            const headerBottom = headerEl ? headerEl.getBoundingClientRect().bottom : 80;
+            if (rect && (rect.top < headerBottom + 8 || rect.bottom > curH - 16)) {
+              const targetY = Math.max(
+                0,
+                Math.round(window.scrollY + rect.top - (headerBottom + (curH - headerBottom) * 0.35))
+              );
+              window.scrollTo({ top: targetY, behavior: 'auto' });
+            }
+          });
         }
         root.style.setProperty('--vvh', `${nextHeight}px`);
         root.style.setProperty('--vvt', `${Math.round(vv.offsetTop)}px`);
@@ -988,6 +1021,21 @@ export const App: React.FC = () => {
           scheduleAutoFrame([30, 170, 340], true);
         }
       } else {
+        if (prevKbdOpen) {
+          // Hand off native window.scrollY -> nested scroller's scrollTop when keyboard closes
+          const savedWinY = window.scrollY;
+          root.classList.remove('mobile-kbd-open');
+          window.scrollTo(0, 0);
+          const scroller = findVisibleMobileScroller();
+          if (scroller && savedWinY > 0) {
+            scroller.scrollTop = savedWinY;
+          }
+        } else {
+          root.classList.remove('mobile-kbd-open');
+          if (window.scrollY !== 0 || window.scrollX !== 0) {
+            window.scrollTo(0, 0);
+          }
+        }
         // When keyboard is closed, clear --vvh/--vvt so installed iOS PWAs use true 100vh full-screen height
         root.style.removeProperty('--vvh');
         root.style.removeProperty('--vvt');
@@ -1008,7 +1056,6 @@ export const App: React.FC = () => {
         window.setTimeout(syncVisualViewport, 220),
         window.setTimeout(syncVisualViewport, 380),
       ];
-      // Only force-frame immediately if keyboard wasn't already open; otherwise wait past double-tap window
       if (!prevKbdOpen) {
         scheduleAutoFrame([40, 190, 360], true);
       } else {
@@ -1021,13 +1068,7 @@ export const App: React.FC = () => {
       if (Date.now() - lastUserTouchMoveAt < 350) return;
       const t = e.target as HTMLElement | null;
       if (!t || t.closest('.modal-overlay')) return;
-      if (
-        t.closest('.ProseMirror') ||
-        t.closest('.note-date-block') ||
-        t.closest('.giornata-note-card') ||
-        t.closest('.giornata-event-card')
-      ) {
-        // Wait 360ms (past iOS 300ms double-tap word-selection window!) so tapping/double-tapping a word never shifts text under the finger
+      if (t.closest('.giornata-fullscreen-body')) {
         scheduleAutoFrame([360], false);
       }
     };

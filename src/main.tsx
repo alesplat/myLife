@@ -132,43 +132,4 @@ if (!isPopupCallback) {
       </AppErrorBoundary>
     </React.StrictMode>
   );
-
-  if (typeof window !== 'undefined' && window.location.search.includes('kbdebug=1')) {
-    const bar = document.createElement('div');
-    bar.style.cssText =
-      'position:fixed;top:4px;right:6px;z-index:999999;display:flex;gap:4px;align-items:center;';
-    const mkToggle = (label: string, onToggle: (on: boolean) => void) => {
-      let on = false;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.textContent = label;
-      btn.style.cssText =
-        'font:bold 11px system-ui;padding:4px 7px;border-radius:6px;border:1px solid #333;background:#fff;color:#111;';
-      btn.onclick = () => {
-        on = !on;
-        btn.style.background = on ? '#0a0' : '#fff';
-        btn.style.color = on ? '#fff' : '#111';
-        onToggle(on);
-      };
-      bar.appendChild(btn);
-    };
-    const stOv = document.createElement('style');
-    const stTr = document.createElement('style');
-    document.head.appendChild(stOv);
-    document.head.appendChild(stTr);
-    mkToggle('v18 NoAuto', (on) => {
-      (window as unknown as { __kbNoAutoFrame?: boolean }).__kbNoAutoFrame = on;
-    });
-    mkToggle('NoOv', (on) => {
-      stOv.textContent = on
-        ? '.giornata-feed-scroll, .editor-body-scroll { overflow: visible !important; overflow-y: visible !important; }'
-        : '';
-    });
-    mkToggle('NoTr', (on) => {
-      stTr.textContent = on
-        ? 'html.mobile-kbd-open .app-shell { transform: none !important; will-change: auto !important; position: static !important; }'
-        : '';
-    });
-    document.body.appendChild(bar);
-  }
 }
