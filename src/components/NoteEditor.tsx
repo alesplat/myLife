@@ -622,7 +622,8 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
         ref={editorSheetRef}
         className={`editor-sheet ${isFullscreen ? 'editor-sheet-fullscreen' : ''}`}
       >
-      <div className="editor-header" ref={editorHeaderRef}>
+      <div className="editor-top-shutter" ref={editorHeaderRef}>
+      <div className="editor-header">
         <div className="editor-breadcrumb-row">
           <div className="editor-breadcrumb">
             {onMobileBack && (
@@ -1381,6 +1382,7 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
             <span>{mobileToolsExpanded ? 'Meno' : 'Strumenti'}</span>
           </button>
         </div>
+      </div>
       </div>
 
       {/* Rich Text Body — uses this note's own base font, size & line-height */}

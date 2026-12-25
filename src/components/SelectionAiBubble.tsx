@@ -267,6 +267,14 @@ export const SelectionAiBubble: React.FC<SelectionAiBubbleProps> = ({
       }
     };
 
+    const onTouchStart = (ev: TouchEvent) => {
+      const target = ev.target as Node | null;
+      if (target && (bubbleRef.current?.contains(target) || popoverRef.current?.contains(target))) {
+        return;
+      }
+      isPointerSelectingRef.current = true;
+    };
+
     const onPointerUp = () => {
       if (isPointerSelectingRef.current) {
         isPointerSelectingRef.current = false;
@@ -311,6 +319,9 @@ export const SelectionAiBubble: React.FC<SelectionAiBubbleProps> = ({
     editor.on('blur', onBlur);
     document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('mouseup', onPointerUp);
+    document.addEventListener('touchstart', onTouchStart, { passive: true });
+    document.addEventListener('touchend', onPointerUp, { passive: true });
+    document.addEventListener('touchcancel', onPointerUp, { passive: true });
     window.addEventListener('scroll', onScroll, true);
 
     return () => {
@@ -318,6 +329,9 @@ export const SelectionAiBubble: React.FC<SelectionAiBubbleProps> = ({
       editor.off('blur', onBlur);
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('mouseup', onPointerUp);
+      document.removeEventListener('touchstart', onTouchStart);
+      document.removeEventListener('touchend', onPointerUp);
+      document.removeEventListener('touchcancel', onPointerUp);
       window.removeEventListener('scroll', onScroll, true);
       if (blurTimerRef.current !== null) {
         window.clearTimeout(blurTimerRef.current);

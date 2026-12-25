@@ -2558,6 +2558,82 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   const activeBaseFontFamily = activeBaseTypography.fontFamily;
   const activeBaseLineHeight = activeBaseTypography.lineHeight;
 
+  const isCoarseMobileEnv = useMemo(
+    () =>
+      typeof window !== 'undefined' &&
+      (window.innerWidth <= 768 ||
+        Boolean(window.matchMedia?.('(pointer: coarse)').matches) ||
+        /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)),
+    []
+  );
+
+  const [visibleMobileDays, setVisibleMobileDays] = useState<Set<string>>(() => {
+    const initial = new Set<string>([selectedDateIso, todayIso]);
+    return initial;
+  });
+
+  useEffect(() => {
+    if (!isCoarseMobileEnv) return;
+    // Always keep selectedDateIso and its immediate neighbors pre-mounted on mobile
+    setVisibleMobileDays((prev) => {
+      const next = new Set(prev);
+      let changed = false;
+      const idx = visibleDays.indexOf(selectedDateIso);
+      const start = Math.max(0, (idx >= 0 ? idx : 0) - 2);
+      const end = Math.min(visibleDays.length - 1, (idx >= 0 ? idx : 0) + 2);
+      for (let i = start; i <= end; i++) {
+        const d = visibleDays[i];
+        if (d && !next.has(d)) {
+          next.add(d);
+          changed = true;
+        }
+      }
+      if (!next.has(selectedDateIso)) {
+        next.add(selectedDateIso);
+        changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [isCoarseMobileEnv, selectedDateIso, visibleDays]);
+
+  useEffect(() => {
+    if (!isCoarseMobileEnv || typeof IntersectionObserver === 'undefined') return;
+    const rootEl = feedScrollRef.current;
+    if (!rootEl) return;
+
+    const io = new IntersectionObserver(
+      (entries) => {
+        setVisibleMobileDays((prev) => {
+          let next: Set<string> | null = null;
+          for (const entry of entries) {
+            const iso = (entry.target as HTMLElement).dataset.giornataDate;
+            if (!iso) continue;
+            if (entry.isIntersecting) {
+              if (! (next ?? prev).has(iso)) {
+                if (!next) next = new Set(prev);
+                next.add(iso);
+              }
+            } else if ((next ?? prev).has(iso) && iso !== selectedDateIso && iso !== todayIso) {
+              if (!next) next = new Set(prev);
+              next.delete(iso);
+            }
+          }
+          return next ?? prev;
+        });
+      },
+      {
+        root: rootEl,
+        rootMargin: '420px 0px 420px 0px',
+        threshold: 0,
+      }
+    );
+
+    for (const el of dayRefs.current.values()) {
+      io.observe(el);
+    }
+    return () => io.disconnect();
+  }, [isCoarseMobileEnv, feedDays, selectedDateIso, todayIso]);
+
   const activateNoteEditor = useCallback((noteId: string) => {
     setRecentLiveNoteIds((prev) => {
       if (prev[0] === noteId) return prev;
@@ -2574,6 +2650,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
 
   const isNoteLive = (
     noteId: string,
+    dayIso: string,
     contentHtml: string,
     isFocused: boolean,
     hasSearchMatch: boolean,
@@ -2585,6 +2662,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
       isFocused ||
       wantsAutoFocus ||
       hasSearchMatch ||
+      (isCoarseMobileEnv && visibleMobileDays.has(dayIso)) ||
       recentLiveNoteIds.includes(noteId) ||
       needsLiveNodeViewPreview(contentHtml)
     );
@@ -2794,6 +2872,9 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
         ref={mobileKbdBridgeRef}
         aria-hidden="true"
         tabIndex={-1}
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
         className="mobile-kbd-bridge"
       />
       {/* Sticky Top Header + Shared Formatting Toolbar */}
@@ -3338,6 +3419,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                               note={linkedNote}
                               isLive={isNoteLive(
                                 linkedNote.id,
+                                dayIso,
                                 linkedNote.contentHtml,
                                 isFocused,
                                 Boolean(searchJumpTarget?.noteId === linkedNote.id && searchJumpTarget.query),
@@ -3474,9 +3556,11 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                             else requestAnimationFrame(() => leaveCard(document.activeElement));
                           }}
                           onClick={() => {
-                            onSelectDate(dayIso);
-                            setFocusedNoteId(note.id);
-                            onSelectNote(note.id);
+                            if (!isFocused) {
+                              onSelectDate(dayIso);
+                              setFocusedNoteId(note.id);
+                              onSelectNote(note.id);
+                            }
                           }}
                         >
                           <div className="giornata-note-head" onClickCapture={(event) => handleBulkHeaderClick(event, note.id)}>
@@ -3569,6 +3653,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                             note={note}
                             isLive={isNoteLive(
                               note.id,
+                              dayIso,
                               note.contentHtml,
                               isFocused,
                               Boolean(searchJumpTarget?.noteId === note.id && searchJumpTarget.query),

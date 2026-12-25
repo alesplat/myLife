@@ -370,19 +370,29 @@ export const App: React.FC = () => {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const resetMobileTopBarRef = useRef<(() => void) | null>(null);
 
-  // On mobile, progressively hide TopBar when scrolling down and gradually ("piano piano") reveal it when scrolling up
+  // On mobile, smoothly slide TopBar + active section shutter ("tapparella") on GPU over the static content
   useEffect(() => {
     const MOBILE_TOPBAR_HEIGHT = 62;
+    const SCROLL_COUPLING = 0.92;
+    const REVERSAL_HYSTERESIS_PX = 9;
     const root = document.documentElement;
-    const lastMetricsByEl = new WeakMap<HTMLElement, { top: number; clientH: number }>();
+    const lastTopByEl = new WeakMap<HTMLElement, number>();
 
     let hidePx = 0;
-    let snapTimer: number | null = null;
-    let rafId = 0;
-    let pendingTarget: HTMLElement | null = null;
-    let activeMomentumScroller: HTMLElement | null = null;
+    let currentMaxHide = MOBILE_TOPBAR_HEIGHT;
     let lastDirection: 1 | -1 = 1;
-    let lastWheelAt = 0;
+    let reversalAccum = 0;
+    let reversalDir: 1 | -1 | 0 = 0;
+    let wasHiddenFull = false;
+
+    let snapTimer: number | null = null;
+    let glideRafId = 0;
+    let activeScroller: HTMLElement | null = null;
+
+    let cachedTopBar: HTMLElement | null = null;
+    let cachedSubShutter: HTMLElement | null = null;
+    let cachedListCol: HTMLElement | null = null;
+    let cachedBanner: HTMLElement | null = null;
 
     let activeTouch: {
       scroller: HTMLElement;
@@ -390,35 +400,7 @@ export const App: React.FC = () => {
       startY: number;
       lastY: number;
       lockedAxis: 'v' | 'h' | null;
-      accumulatedDirDelta: number;
-      currentDir: -1 | 0 | 1;
     } | null = null;
-
-    let targetHidePx = 0;
-    let currentMaxHide = MOBILE_TOPBAR_HEIGHT;
-    let lerpRafId = 0;
-    let lastLerpTs = 0;
-    let isSettling = false;
-    let settleStartedAt = 0;
-
-    const resolveMaxShutterHide = (scroller: HTMLElement | null): number => {
-      if (!scroller) return MOBILE_TOPBAR_HEIGHT;
-      if (scroller.classList.contains('giornata-feed-scroll')) {
-        const header = scroller
-          .closest('.giornata-sheet')
-          ?.querySelector('.giornata-sticky-header') as HTMLElement | null;
-        const headerH = header ? Math.ceil(header.getBoundingClientRect().height) : 100;
-        return MOBILE_TOPBAR_HEIGHT + Math.max(48, headerH) + 4;
-      }
-      if (scroller.classList.contains('editor-body-scroll')) {
-        const header = scroller
-          .closest('.editor-sheet')
-          ?.querySelector('.editor-header') as HTMLElement | null;
-        const headerH = header ? Math.ceil(header.getBoundingClientRect().height) : 120;
-        return MOBILE_TOPBAR_HEIGHT + Math.max(48, headerH) + 4;
-      }
-      return MOBILE_TOPBAR_HEIGHT;
-    };
 
     const clearSnapTimer = () => {
       if (snapTimer !== null) {
@@ -427,74 +409,125 @@ export const App: React.FC = () => {
       }
     };
 
-    const stopLerp = () => {
-      if (lerpRafId) {
-        window.cancelAnimationFrame(lerpRafId);
-        lerpRafId = 0;
+    const stopGlide = () => {
+      if (glideRafId) {
+        window.cancelAnimationFrame(glideRafId);
+        glideRafId = 0;
       }
-      lastLerpTs = 0;
-      isSettling = false;
-      settleStartedAt = 0;
     };
 
-    const writeCssVars = (val: number) => {
+    const refreshShutterTargets = (scroller: HTMLElement | null) => {
+      cachedTopBar = document.querySelector('.top-bar') as HTMLElement | null;
+      cachedBanner = document.querySelector('.app-shell > .sync-reauth-banner') as HTMLElement | null;
+      cachedSubShutter = null;
+      cachedListCol = null;
+
+      if (!scroller) {
+        currentMaxHide = MOBILE_TOPBAR_HEIGHT;
+        return;
+      }
+      if (scroller.classList.contains('giornata-feed-scroll')) {
+        cachedSubShutter = (scroller
+          .closest('.giornata-sheet')
+          ?.querySelector('.giornata-sticky-header') as HTMLElement | null) ?? null;
+      } else if (scroller.classList.contains('editor-body-scroll')) {
+        cachedSubShutter = (scroller
+          .closest('.editor-sheet')
+          ?.querySelector('.editor-top-shutter, .editor-header') as HTMLElement | null) ?? null;
+      } else if (scroller.classList.contains('day-items-scroll')) {
+        cachedListCol = (scroller.closest('.calendar-col') as HTMLElement | null) ?? null;
+      }
+
+      if (cachedSubShutter) {
+        const headerH = Math.ceil(cachedSubShutter.offsetHeight || cachedSubShutter.getBoundingClientRect().height || 108);
+        currentMaxHide = MOBILE_TOPBAR_HEIGHT + Math.max(48, headerH) + 4;
+      } else {
+        currentMaxHide = MOBILE_TOPBAR_HEIGHT;
+      }
+    };
+
+    // Write GPU transform directly onto the 1-2 cached shutter layers — NEVER mutate CSS variables
+    // on <html>, avoiding 2,000-node full-document style recalculations on every scroll frame.
+    const writeShutterTransform = (val: number) => {
       const clamped = Math.max(0, Math.min(currentMaxHide, val));
       hidePx = clamped;
-      const progress = currentMaxHide > 0 ? clamped / currentMaxHide : 0;
-      root.classList.toggle('mobile-topbar-hidden-full', clamped >= currentMaxHide - 0.5);
-      root.style.setProperty('--mobile-topbar-hide', `${clamped.toFixed(2)}px`);
-      root.style.setProperty('--mobile-topbar-progress', progress.toFixed(4));
+      const tx =
+        clamped <= 0.05
+          ? 'translate3d(0, 0px, 0)'
+          : `translate3d(0, ${(-clamped).toFixed(2)}px, 0)`;
+
+      if (cachedTopBar) {
+        cachedTopBar.style.transform = tx;
+      }
+      if (cachedSubShutter) {
+        cachedSubShutter.style.transform = tx;
+      }
+      if (cachedListCol) {
+        cachedListCol.style.marginTop = `${Math.max(0, MOBILE_TOPBAR_HEIGHT - clamped).toFixed(1)}px`;
+      }
+      if (cachedBanner) {
+        cachedBanner.style.marginTop = `${Math.max(0, MOBILE_TOPBAR_HEIGHT - clamped).toFixed(1)}px`;
+      }
+
+      const isFull = clamped >= currentMaxHide - 0.5;
+      if (isFull !== wasHiddenFull) {
+        wasHiddenFull = isFull;
+        root.classList.toggle('mobile-topbar-hidden-full', isFull);
+      }
     };
 
-    // Frame-rate-independent rAF shutter ("tapparella") animation:
-    // the search bar + multi-function bar glide strictly on GPU over the fixed notes layer
-    // without ever shifting or resizing the notes underneath.
-    const applyHidePx = (next: number, gentleSettle: boolean) => {
-      const clamped = Math.max(0, Math.min(currentMaxHide, next));
-      targetHidePx = clamped;
-      if (gentleSettle && !isSettling) {
-        settleStartedAt = performance.now();
-      } else if (!gentleSettle) {
-        settleStartedAt = 0;
+    const glideTo = (targetVal: number, durationMs = 210) => {
+      stopGlide();
+      const clampedTarget = Math.max(0, Math.min(currentMaxHide, targetVal));
+      const startVal = hidePx;
+      const dist = clampedTarget - startVal;
+      if (Math.abs(dist) < 0.3) {
+        writeShutterTransform(clampedTarget);
+        return;
       }
-      isSettling = gentleSettle;
-      if (!lerpRafId) {
-        lastLerpTs = performance.now();
-        const tick = (now: number) => {
-          const dt = Math.min(0.05, Math.max(0.004, (now - lastLerpTs) / 1000));
-          lastLerpTs = now;
-          const diff = targetHidePx - hidePx;
-          const absDiff = Math.abs(diff);
-          if (absDiff < 0.2) {
-            lerpRafId = 0;
-            lastLerpTs = 0;
-            isSettling = false;
-            settleStartedAt = 0;
-            writeCssVars(targetHidePx);
-            return;
-          }
-          const expRate = isSettling ? 7.5 : 12.5;
-          const expStep = absDiff * (1 - Math.exp(-dt * expRate));
-          const settleRamp = isSettling
-            ? Math.min(1, Math.max(0.25, (now - settleStartedAt) / 120))
-            : 1;
-          const maxSpeedPxPerSec = isSettling ? 420 * settleRamp : 680;
-          const stepMag = Math.min(expStep, maxSpeedPxPerSec * dt);
-          writeCssVars(hidePx + Math.sign(diff) * stepMag);
-          lerpRafId = window.requestAnimationFrame(tick);
-        };
-        lerpRafId = window.requestAnimationFrame(tick);
-      }
+      const startTs = performance.now();
+      const step = (now: number) => {
+        const t = Math.min(1, Math.max(0, (now - startTs) / durationMs));
+        // Smooth cubic ease-out
+        const eased = 1 - Math.pow(1 - t, 3);
+        writeShutterTransform(startVal + dist * eased);
+        if (t < 1) {
+          glideRafId = window.requestAnimationFrame(step);
+        } else {
+          glideRafId = 0;
+          writeShutterTransform(clampedTarget);
+        }
+      };
+      glideRafId = window.requestAnimationFrame(step);
+    };
+
+    const clearAllInlineShutterTransforms = () => {
+      document
+        .querySelectorAll<HTMLElement>('.top-bar, .giornata-sticky-header, .editor-top-shutter, .editor-header')
+        .forEach((el) => {
+          el.style.transform = '';
+        });
+      document
+        .querySelectorAll<HTMLElement>('.calendar-col, .app-shell > .sync-reauth-banner')
+        .forEach((el) => {
+          el.style.marginTop = '';
+        });
     };
 
     const resetTopBar = () => {
       clearSnapTimer();
-      stopLerp();
+      stopGlide();
       activeTouch = null;
-      activeMomentumScroller = null;
+      activeScroller = null;
+      reversalAccum = 0;
+      reversalDir = 0;
       currentMaxHide = MOBILE_TOPBAR_HEIGHT;
-      targetHidePx = 0;
-      writeCssVars(0);
+      hidePx = 0;
+      clearAllInlineShutterTransforms();
+      if (wasHiddenFull) {
+        wasHiddenFull = false;
+      }
+      root.classList.remove('mobile-topbar-hidden-full');
     };
     resetMobileTopBarRef.current = resetTopBar;
 
@@ -502,7 +535,7 @@ export const App: React.FC = () => {
       if (!(el instanceof Element)) return null;
       if (
         el.closest(
-          '.modal-overlay, .m3-dropdown-menu, .sidebar, .giornata-sticky-header, .editor-header, .editor-toolbar-wrap'
+          '.modal-overlay, .m3-dropdown-menu, .sidebar, .giornata-sticky-header, .editor-top-shutter, .editor-header, .toolbar-wrap, .editor-toolbar-wrap'
         )
       ) {
         return null;
@@ -513,76 +546,59 @@ export const App: React.FC = () => {
     };
 
     const canScrollerCollapseTopBar = (scroller: HTMLElement): boolean =>
-      scroller.classList.contains('giornata-feed-scroll') ||
-      scroller.classList.contains('editor-body-scroll') ||
-      scroller.scrollHeight > scroller.clientHeight + 8;
+      scroller.scrollHeight > scroller.clientHeight + 20;
 
     const scheduleSnapSettle = (scroller: HTMLElement) => {
       clearSnapTimer();
       snapTimer = window.setTimeout(() => {
         snapTimer = null;
         if (activeTouch) return;
-        if (targetHidePx <= 0.5 || targetHidePx >= currentMaxHide - 0.5) {
-          if (Math.abs(hidePx - targetHidePx) > 0.25) {
-            applyHidePx(targetHidePx, true);
-          }
+        if (hidePx <= 0.5) {
+          if (hidePx > 0) writeShutterTransform(0);
           return;
         }
-        const hasRealScrollRange = scroller.scrollHeight > scroller.clientHeight + 20;
-        if (hasRealScrollRange && lastDirection < 0 && scroller.scrollTop <= 16) {
-          applyHidePx(0, true);
-        } else if (lastDirection > 0) {
-          applyHidePx(hidePx >= currentMaxHide * 0.28 ? currentMaxHide : 0, true);
-        } else {
-          applyHidePx(hidePx <= currentMaxHide * 0.72 ? 0 : currentMaxHide, true);
+        if (hidePx >= currentMaxHide - 0.5) {
+          if (hidePx < currentMaxHide) writeShutterTransform(currentMaxHide);
+          return;
         }
-      }, 260);
+        if (lastDirection < 0 && scroller.scrollTop <= 16) {
+          glideTo(0, 200);
+        } else if (lastDirection > 0) {
+          glideTo(hidePx >= currentMaxHide * 0.28 ? currentMaxHide : 0, 200);
+        } else {
+          glideTo(hidePx <= currentMaxHide * 0.72 ? 0 : currentMaxHide, 200);
+        }
+      }, 190);
     };
 
-    const INITIAL_MOVE_DEADZONE_PX = 10;
-    const REVERSAL_DEADZONE_PX = 18;
-    const HIDE_DAMPING = 0.78;
-    const REVEAL_DAMPING = 0.78;
-    const MAX_STEP_PER_EVENT = 22;
-    const clampStep = (v: number) => Math.max(-MAX_STEP_PER_EVENT, Math.min(MAX_STEP_PER_EVENT, v));
-
     const onTouchStart = (e: TouchEvent) => {
-      if (window.innerWidth > 768) {
+      if (window.innerWidth > 768 || root.classList.contains('mobile-kbd-open')) {
         if (hidePx > 0) resetTopBar();
         return;
       }
       if (e.touches.length !== 1) return;
       const scroller = findMobileScrollContainer(e.target);
-      if (!scroller) {
-        activeMomentumScroller = null;
-        return;
-      }
-      if (!canScrollerCollapseTopBar(scroller)) return;
+      if (!scroller) return;
+
       clearSnapTimer();
-      currentMaxHide = resolveMaxShutterHide(scroller);
-      // Anchor targetHidePx to current visual hidePx so touching mid-glide is 100% continuous
-      targetHidePx = hidePx;
-      isSettling = false;
-      settleStartedAt = 0;
-      lastMetricsByEl.set(scroller, {
-        top: scroller.scrollTop,
-        clientH: scroller.clientHeight,
-      });
+      stopGlide();
+      if (activeScroller !== scroller || !cachedTopBar) {
+        activeScroller = scroller;
+        refreshShutterTargets(scroller);
+      }
+      lastTopByEl.set(scroller, scroller.scrollTop);
       activeTouch = {
         scroller,
         startX: e.touches[0].clientX,
         startY: e.touches[0].clientY,
         lastY: e.touches[0].clientY,
         lockedAxis: null,
-        accumulatedDirDelta: 0,
-        currentDir: 0,
       };
-      activeMomentumScroller = scroller;
     };
 
     const onTouchMove = (e: TouchEvent) => {
       if (!activeTouch || e.touches.length !== 1) return;
-      if (window.innerWidth > 768) {
+      if (window.innerWidth > 768 || root.classList.contains('mobile-kbd-open')) {
         resetTopBar();
         return;
       }
@@ -591,122 +607,40 @@ export const App: React.FC = () => {
       if (!activeTouch.lockedAxis) {
         const dx = Math.abs(x - activeTouch.startX);
         const dy = Math.abs(y - activeTouch.startY);
-        if (dx < 8 && dy < 8) return;
+        if (dx < 7 && dy < 7) return;
         activeTouch.lockedAxis = dx > dy * 1.15 ? 'h' : 'v';
         activeTouch.lastY = y;
         return;
       }
       if (activeTouch.lockedAxis !== 'v') return;
 
-      // fingerDy > 0 when finger moves up (scrolling down); < 0 when finger moves down (scrolling up)
       const fingerDy = activeTouch.lastY - y;
       activeTouch.lastY = y;
 
-      if (Math.abs(fingerDy) < 0.3) return;
-
-      // Ignore iOS elastic rubber-band overscroll beyond top or bottom edge
-      const scroller = activeTouch.scroller;
-      const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-      if (scroller.scrollTop <= 0 && fingerDy < 0) return;
-      if (maxScroll > 0 && scroller.scrollTop >= maxScroll && fingerDy > 0) return;
-
-      const dir: -1 | 1 = fingerDy > 0 ? 1 : -1;
-      const requiredDeadzone =
-        activeTouch.currentDir === 0 ? INITIAL_MOVE_DEADZONE_PX : REVERSAL_DEADZONE_PX;
-
-      if (activeTouch.currentDir !== dir) {
-        activeTouch.currentDir = dir;
-        activeTouch.accumulatedDirDelta = Math.abs(fingerDy);
-        if (activeTouch.accumulatedDirDelta < requiredDeadzone) return;
-      } else if (activeTouch.accumulatedDirDelta < requiredDeadzone) {
-        activeTouch.accumulatedDirDelta += Math.abs(fingerDy);
-        if (activeTouch.accumulatedDirDelta < requiredDeadzone) return;
+      // Rescue reveal when already pinned at scrollTop === 0 with shutter hidden and user pulls down
+      if (activeTouch.scroller.scrollTop <= 1 && fingerDy < -0.5 && hidePx > 0) {
+        lastDirection = -1;
+        reversalAccum = 0;
+        reversalDir = 0;
+        writeShutterTransform(hidePx + fingerDy * SCROLL_COUPLING);
       }
-
-      lastDirection = dir;
-      const step = clampStep(fingerDy < 0 ? fingerDy * REVEAL_DAMPING : fingerDy * HIDE_DAMPING);
-      applyHidePx(targetHidePx + step, false);
     };
 
     const onTouchEnd = () => {
       if (!activeTouch) return;
       const { scroller, lockedAxis } = activeTouch;
       activeTouch = null;
-      lastMetricsByEl.set(scroller, {
-        top: scroller.scrollTop,
-        clientH: scroller.clientHeight,
-      });
+      lastTopByEl.set(scroller, scroller.scrollTop);
       if (lockedAxis !== 'v') return;
-
-      if (scroller.scrollTop <= 8 && lastDirection < 0) {
-        applyHidePx(0, true);
+      if (scroller.scrollTop <= 6 && lastDirection < 0 && hidePx > 0) {
+        glideTo(0, 190);
         return;
       }
       scheduleSnapSettle(scroller);
     };
 
-    const onWheel = (e: WheelEvent) => {
-      if (window.innerWidth > 768) return;
-      const scroller = findMobileScrollContainer(e.target);
-      if (!scroller || !canScrollerCollapseTopBar(scroller)) return;
-      currentMaxHide = resolveMaxShutterHide(scroller);
-      activeMomentumScroller = scroller;
-      if (Math.abs(e.deltaY) < 0.5) return;
-      lastWheelAt = performance.now();
-      lastDirection = e.deltaY > 0 ? 1 : -1;
-      const step = clampStep(e.deltaY < 0 ? e.deltaY * REVEAL_DAMPING : e.deltaY * HIDE_DAMPING);
-      applyHidePx(targetHidePx + step, false);
-      scheduleSnapSettle(scroller);
-    };
-
-    const processScroll = () => {
-      rafId = 0;
-      const target = pendingTarget;
-      pendingTarget = null;
-      if (!target) return;
-      if (window.innerWidth > 768) {
-        if (hidePx > 0) resetTopBar();
-        return;
-      }
-      const top = target.scrollTop;
-      const clientH = target.clientHeight;
-      const scrollH = target.scrollHeight;
-      const prev = lastMetricsByEl.get(target);
-      lastMetricsByEl.set(target, { top, clientH });
-
-      // Ignore programmatic scroll jumps (e.g. changing date via calendar/Oggi, search jump, card collapse)
-      const ignoreUntil = Number(target.dataset.ignoreTopbarScrollUntil || 0);
-      if (ignoreUntil > performance.now()) return;
-
-      // While finger is touching or wheel just fired, direct input already drives targetHidePx
-      if (!prev || activeTouch || performance.now() - lastWheelAt < 120) return;
-      if (target !== activeMomentumScroller) return;
-
-      scheduleSnapSettle(target);
-
-      const maxScroll = Math.max(0, scrollH - clientH);
-      if (top < 0 || (maxScroll > 0 && top > maxScroll)) return;
-
-      if (top <= 4 && lastDirection < 0) {
-        applyHidePx(0, true);
-        return;
-      }
-
-      const prevMaxScroll = Math.max(0, scrollH - prev.clientH);
-      const dClientH = clientH - prev.clientH;
-      const clampedTop = Math.max(0, Math.min(top, maxScroll));
-      const clampedPrevTop = Math.max(0, Math.min(prev.top, prevMaxScroll));
-      let effectiveDelta = clampedTop - clampedPrevTop;
-      if (effectiveDelta < 0 && dClientH > 0) {
-        effectiveDelta = Math.min(0, effectiveDelta + dClientH);
-      }
-      if (Math.abs(effectiveDelta) < 1.2) return;
-
-      lastDirection = effectiveDelta > 0 ? 1 : -1;
-      const step = clampStep(effectiveDelta < 0 ? effectiveDelta * 0.52 : effectiveDelta * 0.56);
-      applyHidePx(targetHidePx + step, false);
-    };
-
+    // Synchronous scroll-step update: runs inside WebKit's scroll rendering step right before composite,
+    // keeping the GPU shutter 100% phase-locked with native 60Hz/120Hz scrolling across both finger & momentum.
     const onScroll = (e: Event) => {
       const target = e.target;
       if (!(target instanceof HTMLElement)) return;
@@ -717,15 +651,92 @@ export const App: React.FC = () => {
       ) {
         return;
       }
-      pendingTarget = target;
-      if (!rafId) {
-        rafId = window.requestAnimationFrame(processScroll);
+      if (window.innerWidth > 768 || root.classList.contains('mobile-kbd-open')) {
+        if (hidePx > 0) resetTopBar();
+        return;
+      }
+
+      const top = target.scrollTop;
+      const prevTop = lastTopByEl.get(target);
+      lastTopByEl.set(target, top);
+
+      // Ignore programmatic scroll jumps (calendar date switch, Oggi, search jump)
+      const ignoreUntil = Number(target.dataset.ignoreTopbarScrollUntil || 0);
+      if (ignoreUntil > performance.now()) return;
+
+      if (activeScroller !== target || !cachedTopBar) {
+        activeScroller = target;
+        refreshShutterTargets(target);
+      }
+
+      if (!canScrollerCollapseTopBar(target)) {
+        if (hidePx > 0) glideTo(0, 180);
+        return;
+      }
+
+      if (prevTop === undefined) return;
+      const maxScroll = Math.max(0, target.scrollHeight - target.clientHeight);
+
+      // Top overscroll / reaching very top while scrolling up -> cleanly reveal full shutter
+      if (top <= 2 && prevTop > top) {
+        lastDirection = -1;
+        reversalAccum = 0;
+        reversalDir = 0;
+        if (!activeTouch) {
+          clearSnapTimer();
+          glideTo(0, 180);
+        } else {
+          writeShutterTransform(hidePx + (top - prevTop) * SCROLL_COUPLING);
+        }
+        return;
+      }
+
+      // Ignore iOS elastic rubber-band bounce outside [0, maxScroll]
+      if (top < 0 || prevTop < 0) return;
+      if (maxScroll > 0 && (top > maxScroll || prevTop > maxScroll)) return;
+
+      const delta = top - prevTop;
+      if (Math.abs(delta) < 0.05) return;
+
+      stopGlide();
+      const dir: 1 | -1 = delta > 0 ? 1 : -1;
+      let appliedDelta = delta;
+
+      if (dir !== lastDirection) {
+        if (reversalDir !== dir) {
+          reversalDir = dir;
+          reversalAccum = Math.abs(delta);
+        } else {
+          reversalAccum += Math.abs(delta);
+        }
+        if (reversalAccum < REVERSAL_HYSTERESIS_PX) {
+          if (!activeTouch) scheduleSnapSettle(target);
+          return;
+        }
+        const excess = reversalAccum - REVERSAL_HYSTERESIS_PX;
+        lastDirection = dir;
+        reversalDir = 0;
+        reversalAccum = 0;
+        appliedDelta = dir * excess;
+      } else {
+        reversalDir = 0;
+        reversalAccum = 0;
+      }
+
+      if (Math.abs(appliedDelta) > 0.01) {
+        writeShutterTransform(hidePx + appliedDelta * SCROLL_COUPLING);
+      }
+
+      if (!activeTouch) {
+        scheduleSnapSettle(target);
       }
     };
 
     const onResize = () => {
-      if (window.innerWidth > 768 && hidePx > 0) {
-        resetTopBar();
+      if (window.innerWidth > 768) {
+        if (hidePx > 0) resetTopBar();
+      } else if (activeScroller) {
+        refreshShutterTargets(activeScroller);
       }
     };
 
@@ -733,22 +744,18 @@ export const App: React.FC = () => {
     window.addEventListener('touchmove', onTouchMove, { passive: true });
     window.addEventListener('touchend', onTouchEnd, { passive: true });
     window.addEventListener('touchcancel', onTouchEnd, { passive: true });
-    window.addEventListener('wheel', onWheel, { passive: true });
     window.addEventListener('scroll', onScroll, { capture: true, passive: true });
     window.addEventListener('resize', onResize);
     return () => {
       clearSnapTimer();
-      stopLerp();
-      if (rafId) window.cancelAnimationFrame(rafId);
+      stopGlide();
       resetMobileTopBarRef.current = null;
-      root.style.removeProperty('--mobile-topbar-hide');
-      root.style.removeProperty('--mobile-topbar-progress');
+      clearAllInlineShutterTransforms();
       root.classList.remove('mobile-topbar-snapping', 'mobile-topbar-hidden-full');
       window.removeEventListener('touchstart', onTouchStart);
       window.removeEventListener('touchmove', onTouchMove);
       window.removeEventListener('touchend', onTouchEnd);
       window.removeEventListener('touchcancel', onTouchEnd);
-      window.removeEventListener('wheel', onWheel);
       window.removeEventListener('scroll', onScroll, { capture: true });
       window.removeEventListener('resize', onResize);
     };
@@ -867,7 +874,17 @@ export const App: React.FC = () => {
 
       if (box) {
         const boxRect = box.getBoundingClientRect();
-        if (boxRect.height <= visibleHeight - 6) {
+        // When forceFrame is false (user simply tapped inside an already-open editor to move caret
+        // or double-tap-select a word), NEVER scroll unless the caret itself is obscured!
+        if (!forceFrame) {
+          if (caretRect) {
+            if (caretRect.bottom > visibleBottom - 8) {
+              diff = caretRect.bottom - (visibleBottom - 20);
+            } else if (caretRect.top < visibleTop + 2) {
+              diff = caretRect.top - (visibleTop + 12);
+            }
+          }
+        } else if (boxRect.height <= visibleHeight - 6) {
           const desiredTop =
             visibleTop + Math.min(12, Math.max(4, (visibleHeight - boxRect.height) * 0.25));
           const outsideBounds =
@@ -900,14 +917,22 @@ export const App: React.FC = () => {
           }
         }
       } else if (caretRect) {
-        const desiredCaretTop = visibleTop + visibleHeight * 0.42;
-        if (
-          caretRect.top < visibleTop + 16 ||
-          caretRect.bottom > visibleBottom - 20 ||
-          (forceFrame &&
-            (caretRect.top < visibleTop + 20 || caretRect.bottom > visibleBottom - 26))
-        ) {
-          diff = caretRect.top - desiredCaretTop;
+        if (!forceFrame) {
+          if (caretRect.bottom > visibleBottom - 8) {
+            diff = caretRect.bottom - (visibleBottom - 22);
+          } else if (caretRect.top < visibleTop + 2) {
+            diff = caretRect.top - (visibleTop + 14);
+          }
+        } else {
+          const desiredCaretTop = visibleTop + visibleHeight * 0.42;
+          if (
+            caretRect.top < visibleTop + 16 ||
+            caretRect.bottom > visibleBottom - 20 ||
+            (forceFrame &&
+              (caretRect.top < visibleTop + 20 || caretRect.bottom > visibleBottom - 26))
+          ) {
+            diff = caretRect.top - desiredCaretTop;
+          }
         }
       }
 
@@ -953,6 +978,9 @@ export const App: React.FC = () => {
       const heightShrank = nextHeight < prevVvHeight - 20;
       root.classList.toggle('mobile-kbd-open', kbdOpen);
       if (kbdOpen) {
+        if (!prevKbdOpen) {
+          resetMobileTopBarRef.current?.();
+        }
         root.style.setProperty('--vvh', `${nextHeight}px`);
         root.style.setProperty('--vvt', `${Math.round(vv.offsetTop)}px`);
         if (!prevKbdOpen || heightShrank) {
@@ -979,7 +1007,12 @@ export const App: React.FC = () => {
         window.setTimeout(syncVisualViewport, 220),
         window.setTimeout(syncVisualViewport, 380),
       ];
-      scheduleAutoFrame([40, 190, 360], true);
+      // Only force-frame immediately if keyboard wasn't already open; otherwise wait past double-tap window
+      if (!prevKbdOpen) {
+        scheduleAutoFrame([40, 190, 360], true);
+      } else {
+        scheduleAutoFrame([360], false);
+      }
     };
 
     const onEditorTap = (e: Event) => {
@@ -993,7 +1026,8 @@ export const App: React.FC = () => {
         t.closest('.giornata-note-card') ||
         t.closest('.giornata-event-card')
       ) {
-        scheduleAutoFrame([70, 220], false);
+        // Wait 360ms (past iOS 300ms double-tap word-selection window!) so tapping/double-tapping a word never shifts text under the finger
+        scheduleAutoFrame([360], false);
       }
     };
 

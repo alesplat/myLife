@@ -1,99 +1,385 @@
-import { Extension } from '@tiptap/core';
-import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { Extension, type Editor } from '@tiptap/core';
+import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
+import type { EditorView } from '@tiptap/pm/view';
+
+function isIOSDevice(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  return (
+    /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
+}
 
 function isMobileTouchDevice(): boolean {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
   return (
-    /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ||
+    isIOSDevice() ||
+    /Android/i.test(navigator.userAgent) ||
     Boolean(window.matchMedia?.('(pointer: coarse)').matches)
   );
 }
 
 /**
- * Finds the start offset (within the textblock) of the previous word to delete,
- * matching iOS Apple Notes accelerated hold-Backspace behavior.
+ * Finds the start offset (within `textBeforeCursor`) of N words back,
+ * matching Apple Notes / Google Keep progressive hold-Backspace deletion.
  */
-function findPreviousWordStart(textBeforeCursor: string): number {
+function findWordsStartOffset(textBeforeCursor: string, wordCount: number): number {
   let i = textBeforeCursor.length;
-  // Skip trailing whitespace before cursor
-  while (i > 0 && /\s/.test(textBeforeCursor[i - 1])) {
-    i -= 1;
-  }
-  if (i === 0) return 0;
   const isWordChar = (ch: string) => /[\p{L}\p{N}_]/u.test(ch);
-  if (isWordChar(textBeforeCursor[i - 1])) {
-    while (i > 0 && isWordChar(textBeforeCursor[i - 1])) {
+
+  for (let w = 0; w < wordCount && i > 0; w++) {
+    while (i > 0 && /\s/.test(textBeforeCursor[i - 1])) {
       i -= 1;
     }
-  } else {
-    // Punctuation / symbols run
-    while (i > 0 && !isWordChar(textBeforeCursor[i - 1]) && !/\s/.test(textBeforeCursor[i - 1])) {
-      i -= 1;
+    if (i === 0) break;
+    if (isWordChar(textBeforeCursor[i - 1])) {
+      while (i > 0 && isWordChar(textBeforeCursor[i - 1])) {
+        i -= 1;
+      }
+    } else {
+      while (i > 0 && !isWordChar(textBeforeCursor[i - 1]) && !/\s/.test(textBeforeCursor[i - 1])) {
+        i -= 1;
+      }
     }
   }
   return i;
 }
 
+function hasInlineAtomBetween(view: EditorView, from: number, to: number): boolean {
+  let found = false;
+  view.state.doc.nodesBetween(from, to, (node) => {
+    if (node.isInline && !node.isText) {
+      found = true;
+      return false;
+    }
+    return true;
+  });
+  return found;
+}
+
+/**
+ * Runs standard TipTap / ProseMirror structural Backspace commands
+ * (SmartTaskItem, BulletListStyle, deleteSelection, joinBackward, selectNodeBackward),
+ * falling back to deleting the character or inline atom before the cursor.
+ */
+function runStructuralBackspace(editor: Editor, view: EditorView): boolean {
+  if (editor.commands.keyboardShortcut('Backspace')) {
+    return true;
+  }
+  const { state } = view;
+  const { selection } = state;
+  if (!selection.empty) {
+    view.dispatch(state.tr.deleteSelection().scrollIntoView());
+    return true;
+  }
+  const { $from } = selection;
+  if ($from.nodeBefore && !$from.nodeBefore.isText) {
+    view.dispatch(
+      state.tr.delete($from.pos - $from.nodeBefore.nodeSize, $from.pos).scrollIntoView()
+    );
+    return true;
+  }
+  if ($from.parent.isTextblock && $from.parentOffset > 0) {
+    const textBefore = $from.parent.textBetween(0, $from.parentOffset, '\uFFFC', '\uFFFC');
+    const chars = Array.from(textBefore);
+    const lastCharLen = chars.length > 0 ? chars[chars.length - 1].length : 1;
+    const delFrom = Math.max($from.start(), $from.pos - lastCharLen);
+    if (delFrom < $from.pos) {
+      view.dispatch(state.tr.delete(delFrom, $from.pos).scrollIntoView());
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Deletes `charCount` code-points or `wordCount` words before the cursor inside the current
+ * textblock, or delegates to structural Backspace when at the start of a block / selection.
+ */
+function deleteAcceleratedBackward(
+  editor: Editor,
+  view: EditorView,
+  mode: { words?: number; chars?: number }
+): boolean {
+  const { state } = view;
+  const { selection } = state;
+
+  if (!(selection instanceof TextSelection) || !selection.empty) {
+    return runStructuralBackspace(editor, view);
+  }
+
+  const { $from } = selection;
+  if (!$from.parent.isTextblock || $from.parentOffset <= 0) {
+    return runStructuralBackspace(editor, view);
+  }
+
+  if ($from.nodeBefore && !$from.nodeBefore.isText) {
+    return runStructuralBackspace(editor, view);
+  }
+
+  const textBefore = $from.parent.textBetween(0, $from.parentOffset, '\uFFFC', '\uFFFC');
+  if (!textBefore) {
+    return runStructuralBackspace(editor, view);
+  }
+
+  let targetOffset = $from.parentOffset;
+  if (mode.words && mode.words > 0) {
+    targetOffset = findWordsStartOffset(textBefore, mode.words);
+  } else if (mode.chars && mode.chars > 0) {
+    const codePoints = Array.from(textBefore);
+    const removeCount = Math.min(codePoints.length, mode.chars);
+    const removedSlice = codePoints.slice(codePoints.length - removeCount).join('');
+    targetOffset = Math.max(0, textBefore.length - removedSlice.length);
+  }
+
+  const blockStart = $from.start();
+  let deleteFrom = blockStart + targetOffset;
+  const deleteTo = $from.pos;
+
+  if (deleteFrom >= deleteTo) {
+    return runStructuralBackspace(editor, view);
+  }
+
+  // Stop cleanly right after any inline atom chip (e.g. NoteCitation) instead of sweeping across it
+  if (hasInlineAtomBetween(view, deleteFrom, deleteTo)) {
+    let safeFrom = deleteTo;
+    while (safeFrom > deleteFrom) {
+      if (hasInlineAtomBetween(view, safeFrom - 1, deleteTo)) break;
+      safeFrom -= 1;
+    }
+    if (safeFrom >= deleteTo) {
+      return runStructuralBackspace(editor, view);
+    }
+    deleteFrom = safeFrom;
+  }
+
+  view.dispatch(
+    state.tr
+      .delete(deleteFrom, deleteTo)
+      .setMeta(mobileBackspaceAccelKey, true)
+      .scrollIntoView()
+  );
+  return true;
+}
+
 const mobileBackspaceAccelKey = new PluginKey('mobileBackspaceAccel');
 
 /**
- * Native-feeling accelerated hold-Backspace for mobile WebKit/iOS contenteditable:
- * - Single taps and the first ~8 ticks stay 100% native 1-char deletion.
- * - Never calls preventDefault() on keydown (which can kill iOS Safari key-repeat).
- * - If iOS already deletes multiple characters natively (deleteWordBackward), defers completely.
- * - When holding Backspace produces slow 1-char ticks in contenteditable, smoothly accelerates
- *   to word-by-word deletion just like Apple Notes.
+ * Apple Notes / Google Keep-grade Backspace & hold-to-delete for iOS & mobile WebKit:
+ *
+ * 1. On iOS WebKit, ProseMirror's default bubble-phase `keydown` handler calls `event.preventDefault()`
+ *    whenever Backspace hits a selection, block/list start, or `endOfTextblock("backward")` wrap edge.
+ *    Calling `preventDefault()` on `keydown(Backspace)` in `WKContentView` cancels UIKit's virtual
+ *    Backspace hold-to-repeat timer ("tenendo premuto backspace non fa nulla") and desynchronizes
+ *    UIKit's Shift/autocapitalize state.
+ * 2. Just like ProseMirror's own iOS Enter workaround, we intercept unmodified iOS `keydown(Backspace)`
+ *    in capture phase WITHOUT calling `preventDefault()`, letting WebKit fire `beforeinput`
+ *    (`deleteContentBackward` / `deleteWordBackward`) continuously while the finger holds Backspace
+ *    (with a 60ms fallback timer if `beforeinput` is not emitted, e.g. at document position 0).
+ * 3. Note: iOS virtual keyboard emits a synthetic `keyup` after EVERY repeat tick — so `streak` is
+ *    tracked purely by inter-delete timing (`<= 340ms`), never reset on `keyup`.
+ * 4. Smooth acceleration curve while holding Backspace:
+ *    - Ticks 1..4: native 1-char delete (preserves exact iOS Shift/autocorrect context)
+ *    - Ticks 5..9: 3 chars per tick
+ *    - Ticks 10..16 (or `deleteWordBackward`): 1 full word per tick
+ *    - Ticks 17+ (or `deleteSoftLineBackward`): 2 full words per tick, continuing smoothly across lines.
  */
 export const MobileBackspaceAccel = Extension.create({
   name: 'mobileBackspaceAccel',
 
   addProseMirrorPlugins() {
+    const editor = this.editor;
     let lastDeleteAt = 0;
     let streak = 0;
+    let pendingIOSBackspaceAt = 0;
+    let pendingIOSFallbackTimer: ReturnType<typeof setTimeout> | null = null;
     let lastInputWasSingleBackward = false;
+
+    const clearPendingIOSFallback = () => {
+      pendingIOSBackspaceAt = 0;
+      if (pendingIOSFallbackTimer !== null) {
+        clearTimeout(pendingIOSFallbackTimer);
+        pendingIOSFallbackTimer = null;
+      }
+    };
+
+    const bumpStreak = (): number => {
+      const now = Date.now();
+      if (now - lastDeleteAt <= 340) {
+        streak += 1;
+      } else {
+        streak = 1;
+      }
+      lastDeleteAt = now;
+      return streak;
+    };
 
     return [
       new Plugin({
         key: mobileBackspaceAccelKey,
+        view(editorView) {
+          const onCaptureKeyDown = (event: KeyboardEvent) => {
+            if (!isIOSDevice()) return;
+            if (editorView.isDestroyed || !editorView.editable) return;
+            if (event.defaultPrevented) return;
+            const isBackspace = event.key === 'Backspace' || event.keyCode === 8;
+            if (!isBackspace) {
+              clearPendingIOSFallback();
+              streak = 0;
+              lastInputWasSingleBackward = false;
+              return;
+            }
+            if (event.metaKey || event.ctrlKey || event.altKey) return;
+
+            // If MultiSelection has multiple ranges active, let MultiSelection handle it
+            const hasMulti = editorView.state.plugins.some((p) => {
+              if ((p as unknown as { key?: string }).key?.startsWith('multiSelection')) {
+                const st = p.getState(editorView.state) as { ranges?: unknown[] } | undefined;
+                return Boolean(st?.ranges && st.ranges.length > 0);
+              }
+              return false;
+            });
+            if (hasMulti) return;
+
+            // Stop ProseMirror's bubble-phase keydown from calling event.preventDefault() on iOS,
+            // keeping UIKit's virtual keyboard hold-to-repeat timer and autocapitalize state alive!
+            event.stopPropagation();
+
+            clearPendingIOSFallback();
+            const token = Date.now();
+            pendingIOSBackspaceAt = token;
+            pendingIOSFallbackTimer = setTimeout(() => {
+              pendingIOSFallbackTimer = null;
+              if (pendingIOSBackspaceAt !== token) return;
+              pendingIOSBackspaceAt = 0;
+              if (editorView.isDestroyed || !editorView.editable) return;
+              const currentStreak = bumpStreak();
+              if (currentStreak >= 17) {
+                deleteAcceleratedBackward(editor, editorView, { words: 2 });
+              } else if (currentStreak >= 10) {
+                deleteAcceleratedBackward(editor, editorView, { words: 1 });
+              } else if (currentStreak >= 5) {
+                deleteAcceleratedBackward(editor, editorView, { chars: 3 });
+              } else {
+                runStructuralBackspace(editor, editorView);
+              }
+            }, 55);
+          };
+
+          const onPointerOrTouchStart = () => {
+            streak = 0;
+            lastInputWasSingleBackward = false;
+          };
+
+          editorView.dom.addEventListener('keydown', onCaptureKeyDown, true);
+          editorView.dom.addEventListener('touchstart', onPointerOrTouchStart, { passive: true });
+          editorView.dom.addEventListener('mousedown', onPointerOrTouchStart, { passive: true });
+
+          return {
+            destroy() {
+              clearPendingIOSFallback();
+              editorView.dom.removeEventListener('keydown', onCaptureKeyDown, true);
+              editorView.dom.removeEventListener('touchstart', onPointerOrTouchStart);
+              editorView.dom.removeEventListener('mousedown', onPointerOrTouchStart);
+            },
+          };
+        },
         props: {
           handleDOMEvents: {
-            beforeinput(_view, event) {
+            beforeinput(view, rawEvent) {
               if (!isMobileTouchDevice()) return false;
-              const inputType = (event as InputEvent).inputType || '';
-              if (inputType === 'deleteContentBackward') {
-                lastInputWasSingleBackward = true;
-              } else {
-                lastInputWasSingleBackward = false;
-                if (inputType === 'deleteWordBackward' || inputType === 'deleteSoftLineBackward') {
-                  // Native iOS word deletion is already accelerating — stay out of the way
-                  streak = 0;
-                } else if (inputType.startsWith('insert')) {
-                  streak = 0;
+              const event = rawEvent as InputEvent;
+              const inputType = event.inputType || '';
+
+              if (
+                inputType === 'deleteContentBackward' ||
+                inputType === 'deleteWordBackward' ||
+                inputType === 'deleteSoftLineBackward' ||
+                inputType === 'deleteHardLineBackward'
+              ) {
+                clearPendingIOSFallback();
+                (view as unknown as { domObserver?: { forceFlush?: () => void } }).domObserver?.forceFlush?.();
+
+                const currentStreak = bumpStreak();
+
+                // Native iOS/Android word or line backward delete (triggered automatically on hold)
+                if (inputType === 'deleteSoftLineBackward' || inputType === 'deleteHardLineBackward') {
+                  lastInputWasSingleBackward = false;
+                  event.preventDefault();
+                  deleteAcceleratedBackward(editor, view, { words: 3 });
+                  return true;
                 }
+
+                if (inputType === 'deleteWordBackward') {
+                  lastInputWasSingleBackward = false;
+                  event.preventDefault();
+                  const words = currentStreak >= 14 ? 2 : 1;
+                  deleteAcceleratedBackward(editor, view, { words });
+                  return true;
+                }
+
+                // inputType === 'deleteContentBackward'
+                const { selection } = view.state;
+                const { $from } = selection;
+                const isSimpleInlineChar =
+                  selection instanceof TextSelection &&
+                  selection.empty &&
+                  $from.parent.isTextblock &&
+                  $from.parentOffset > 0 &&
+                  Boolean($from.nodeBefore?.isText);
+
+                // Structural delete (selection, start of paragraph/bullet/checkbox, or inline atom chip)
+                if (!isSimpleInlineChar) {
+                  lastInputWasSingleBackward = false;
+                  event.preventDefault();
+                  runStructuralBackspace(editor, view);
+                  return true;
+                }
+
+                // Progressive hold acceleration after the first 4 precise single-char ticks
+                if (currentStreak >= 17) {
+                  lastInputWasSingleBackward = false;
+                  event.preventDefault();
+                  deleteAcceleratedBackward(editor, view, { words: 2 });
+                  return true;
+                }
+                if (currentStreak >= 10) {
+                  lastInputWasSingleBackward = false;
+                  event.preventDefault();
+                  deleteAcceleratedBackward(editor, view, { words: 1 });
+                  return true;
+                }
+                if (currentStreak >= 5) {
+                  lastInputWasSingleBackward = false;
+                  event.preventDefault();
+                  deleteAcceleratedBackward(editor, view, { chars: 3 });
+                  return true;
+                }
+
+                // Ticks 1..4 inside normal text: let WebKit delete 1 character natively so iOS UIKit
+                // updates Shift/autocapitalize & autocorrect context identically to Apple Notes!
+                lastInputWasSingleBackward = true;
+                return false;
               }
+
+              // Any non-backward input (typing letters, Enter, paste) resets the Backspace streak
+              lastInputWasSingleBackward = false;
+              streak = 0;
               return false;
             },
             keydown(_view, event) {
               if (!isMobileTouchDevice()) return false;
-              if (event.key === 'Backspace') {
-                lastInputWasSingleBackward = true;
-              } else {
+              if (event.key !== 'Backspace' && event.keyCode !== 8) {
                 lastInputWasSingleBackward = false;
                 streak = 0;
-              }
-              return false;
-            },
-            keyup(_view, event) {
-              if (event.key === 'Backspace') {
-                streak = 0;
-                lastInputWasSingleBackward = false;
               }
               return false;
             },
           },
         },
+        // Fallback acceleration for Android virtual keyboards that mutate DOM directly without cancelable beforeinput
         appendTransaction(transactions, oldState, newState) {
-          if (!isMobileTouchDevice()) return null;
+          if (!isMobileTouchDevice() || isIOSDevice()) return null;
           if (!lastInputWasSingleBackward) return null;
           if (
             transactions.some(
@@ -105,51 +391,24 @@ export const MobileBackspaceAccel = Extension.create({
           ) {
             return null;
           }
+          if (!transactions.some((t) => t.docChanged)) return null;
 
-          const docChanged = transactions.some((t) => t.docChanged);
-          if (!docChanged) return null;
-
-          const now = Date.now();
-          // Only accelerate pure single-character backward deletions (keep streak alive across line joins)
           const sizeDelta = oldState.doc.content.size - newState.doc.content.size;
-          if (sizeDelta === 2 && oldState.selection.empty && newState.selection.empty && now - lastDeleteAt <= 240) {
-            lastDeleteAt = now;
-            return null;
-          }
           if (sizeDelta !== 1 || !oldState.selection.empty || !newState.selection.empty) {
-            if (sizeDelta > 2 || sizeDelta < 0) {
-              streak = 0;
-            }
             return null;
           }
-          if (newState.selection.from !== oldState.selection.from - 1) {
-            streak = 0;
-            return null;
-          }
-
-          if (now - lastDeleteAt <= 240) {
-            streak += 1;
-          } else {
-            streak = 1;
-          }
-          lastDeleteAt = now;
-
-          // First 7 consecutive ticks remain 1-char for exact precision; from tick 8+ accelerate by word
-          if (streak < 8) return null;
+          if (streak < 6) return null;
 
           const { $from } = newState.selection;
           if (!$from.parent.isTextblock || $from.parentOffset <= 0) return null;
-
           const textBefore = $from.parent.textBetween(0, $from.parentOffset, '\uFFFC', '\uFFFC');
-          const wordStartOffset = findPreviousWordStart(textBefore);
+          const wordStartOffset = findWordsStartOffset(textBefore, streak >= 14 ? 2 : 1);
           if (wordStartOffset >= $from.parentOffset) return null;
 
-          const blockContentStart = $from.start();
-          const deleteFrom = blockContentStart + wordStartOffset;
+          const deleteFrom = $from.start() + wordStartOffset;
           const deleteTo = $from.pos;
           if (deleteFrom >= deleteTo) return null;
 
-          // Guard against accidentally sweeping across inline non-text atoms (e.g. NoteCitation)
           let hasAtom = false;
           newState.doc.nodesBetween(deleteFrom, deleteTo, (node) => {
             if (node.isInline && !node.isText) {

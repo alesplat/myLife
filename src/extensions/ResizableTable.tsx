@@ -213,10 +213,15 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
     return () => cancelAnimationFrame(raf);
   }, [measureRowDividers, rowCount, colCount, liveWidth, liveHeight, liveColWidths]);
 
-  // Track whether editor selection is currently inside this table
+  // Track whether editor selection is currently actively focused inside this table (click/tap only, never hover)
   useEffect(() => {
     const updateFocus = () => {
       if (editor.isDestroyed || typeof getPos !== 'function') {
+        setIsFocusedInside(false);
+        return;
+      }
+      const hasEditorFocus = Boolean(editor.isFocused || editor.view?.hasFocus?.());
+      if (!hasEditorFocus) {
         setIsFocusedInside(false);
         return;
       }
@@ -229,7 +234,22 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
       const end = pos + node.nodeSize;
       setIsFocusedInside(from >= pos && to <= end);
     };
-    const handleBlur = () => setIsFocusedInside(false);
+    const handleBlur = (payload?: { event?: FocusEvent }) => {
+      const nextTarget = (payload?.event?.relatedTarget as Element | null) || null;
+      if (nextTarget && frameRef.current?.contains(nextTarget)) {
+        return;
+      }
+      requestAnimationFrame(() => {
+        if (!mountedRef.current || editor.isDestroyed) return;
+        const active = document.activeElement;
+        if (active && frameRef.current?.contains(active)) return;
+        if (editor.isFocused || editor.view?.hasFocus?.()) {
+          updateFocus();
+          return;
+        }
+        setIsFocusedInside(false);
+      });
+    };
     updateFocus();
     editor.on('selectionUpdate', updateFocus);
     editor.on('focus', updateFocus);
@@ -737,7 +757,7 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
   const activeAlignBtn = (target: TableAlign) =>
     `note-img-tb-btn ${align === target ? 'active' : ''}`;
 
-  const { placement: toolbarPlacement, recalc: recalcToolbar } = useFloatingToolbarPlacement(
+  const { placement: toolbarPlacement } = useFloatingToolbarPlacement(
     frameRef,
     showControls,
     460,
@@ -776,7 +796,16 @@ const ResizableTableNodeView: React.FC<NodeViewProps> = ({
         ref={frameRef}
         className="note-table-frame"
         style={frameStyle}
-        onMouseEnter={recalcToolbar}
+        onClick={(e) => {
+          if (showControls || editor.isDestroyed || typeof getPos !== 'function') return;
+          const target = e.target as HTMLElement | null;
+          if (target?.closest('.note-table-toolbar')) return;
+          const pos = getPos();
+          if (typeof pos === 'number') {
+            const firstCellContentPos = Math.min(pos + 4, editor.state.doc.content.size);
+            editor.commands.focus(firstCellContentPos, { scrollIntoView: false });
+          }
+        }}
       >
         {/* Floating toolbar at table height (reorder + alignment + row/col/equalize/delete controls) */}
         <div
