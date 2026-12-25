@@ -134,8 +134,25 @@ if (!isPopupCallback) {
   );
 
   if (typeof window !== 'undefined' && window.location.search.includes('kbdebug=1')) {
+    const hasFix = window.location.search.includes('fix=1');
+    if (hasFix) {
+      const st = document.createElement('style');
+      st.textContent = `
+        .workspace, .giornata-sheet, .editor-sheet, .giornata-feed-scroll, .editor-body-scroll {
+          overflow-anchor: auto !important;
+          overscroll-behavior: auto !important;
+          overscroll-behavior-x: auto !important;
+          overscroll-behavior-y: auto !important;
+          -webkit-overflow-scrolling: auto !important;
+        }
+        .giornata-feed-scroll, .editor-body-scroll {
+          overflow-x: auto !important;
+        }
+      `;
+      document.head.appendChild(st);
+    }
     const badge = document.createElement('div');
-    badge.textContent = 'kbdebug v16';
+    badge.textContent = hasFix ? 'kbdebug v17+fix' : 'kbdebug v17';
     badge.style.cssText =
       'position:fixed;bottom:4px;right:8px;z-index:999999;background:rgba(0,0,0,0.8);color:#8f8;font:10px monospace;padding:2px 6px;border-radius:4px;pointer-events:none;';
     document.body.appendChild(badge);

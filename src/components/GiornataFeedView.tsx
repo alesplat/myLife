@@ -3034,6 +3034,14 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
         </div>
       </div>
 
+      {typeof window !== 'undefined' && window.location.search.includes('kbdebug=1') && (
+        <input
+          type="text"
+          defaultValue="giallo giornata-sheet uno due tre"
+          style={{ width: '94%', margin: '4px auto', fontSize: 16, border: '2px solid #ca0', borderRadius: 6, padding: '4px 8px', background: '#fff', flexShrink: 0 }}
+        />
+      )}
+
       {/* Continuous Scrollable Days Sheet */}
       <div
         className="giornata-feed-scroll"
