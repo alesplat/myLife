@@ -222,6 +222,9 @@ export const MobileBackspaceAccel = Extension.create({
             if (!isIOSDevice()) return;
             if (editorView.isDestroyed || !editorView.editable) return;
             if (event.defaultPrevented) return;
+            const target = event.target as Node | null;
+            if (!target || (target !== editorView.dom && !editorView.dom.contains(target))) return;
+            if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
             const isBackspace = event.key === 'Backspace' || event.keyCode === 8;
             if (!isBackspace) {
               clearPendingIOSFallback();
@@ -241,8 +244,9 @@ export const MobileBackspaceAccel = Extension.create({
             });
             if (hasMulti) return;
 
-            // Stop ProseMirror's bubble-phase keydown from calling event.preventDefault() on iOS,
-            // keeping UIKit's virtual keyboard hold-to-repeat timer and autocapitalize state alive!
+            // Stop propagation during document capture phase BEFORE reaching editorView.dom
+            // (where ProseMirror's AT_TARGET keydown listener would call event.preventDefault(),
+            // which immediately cancels iOS UIKit's hold-to-repeat Backspace and turns the key white).
             event.stopPropagation();
 
             clearPendingIOSFallback();
@@ -253,14 +257,7 @@ export const MobileBackspaceAccel = Extension.create({
               if (pendingIOSBackspaceAt !== token) return;
               pendingIOSBackspaceAt = 0;
               if (editorView.isDestroyed || !editorView.editable) return;
-              const currentStreak = bumpStreak();
-              if (currentStreak >= 20) {
-                deleteAcceleratedBackward(editor, editorView, { words: 2 });
-              } else if (currentStreak >= 9) {
-                deleteAcceleratedBackward(editor, editorView, { words: 1 });
-              } else {
-                runStructuralBackspace(editor, editorView);
-              }
+              runStructuralBackspace(editor, editorView);
             }, 55);
           };
 
@@ -269,14 +266,14 @@ export const MobileBackspaceAccel = Extension.create({
             lastInputWasSingleBackward = false;
           };
 
-          editorView.dom.addEventListener('keydown', onCaptureKeyDown, true);
+          document.addEventListener('keydown', onCaptureKeyDown, true);
           editorView.dom.addEventListener('touchstart', onPointerOrTouchStart, { passive: true });
           editorView.dom.addEventListener('mousedown', onPointerOrTouchStart, { passive: true });
 
           return {
             destroy() {
               clearPendingIOSFallback();
-              editorView.dom.removeEventListener('keydown', onCaptureKeyDown, true);
+              document.removeEventListener('keydown', onCaptureKeyDown, true);
               editorView.dom.removeEventListener('touchstart', onPointerOrTouchStart);
               editorView.dom.removeEventListener('mousedown', onPointerOrTouchStart);
             },
