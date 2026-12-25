@@ -144,8 +144,8 @@ if (!isPopupCallback) {
       const now = performance.now();
       const dt = Math.round(now - lastT);
       lastT = now;
-      lines.push(`+${dt}ms ${m}`);
-      if (lines.length > 18) lines.shift();
+      lines.unshift(`+${dt}ms ${m}`);
+      if (lines.length > 12) lines.pop();
       pre.textContent = lines.join('\n');
     };
     const tag = (t: EventTarget | null) =>
