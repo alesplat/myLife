@@ -6,14 +6,43 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
-    <title>Test Backspace iOS</title>
+    <title>Test Backspace iOS v2</title>
     <style>
+      html,
       body {
-        font-family: -apple-system, system-ui, sans-serif;
+        width: 100%;
+        height: 100%;
         margin: 0;
-        padding: 16px;
-        background: #f5f5f5;
+        padding: 0;
+        overflow: hidden;
+        overscroll-behavior-x: none;
+        font-family: -apple-system, system-ui, sans-serif;
         font-size: 16px;
+        background: #f5f5f5;
+      }
+      .app-shell {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100dvh;
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+      }
+      html.mobile-kbd-open .app-shell {
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: auto;
+        height: var(--vvh, 100dvh);
+        transform: translateY(var(--vvt, 0px));
+        will-change: transform;
+      }
+      .scroller {
+        flex: 1;
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        padding: 16px;
       }
       label {
         display: block;
@@ -34,41 +63,35 @@
         -webkit-user-select: text;
         user-select: text;
       }
-      .fixed-wrap {
-        position: relative;
-        transform: translateY(0px);
-        will-change: transform;
-        overflow: hidden;
-      }
       pre {
-        margin-top: 12px;
+        margin-top: 10px;
         padding: 8px;
         background: #111;
         color: #8f8;
         border-radius: 8px;
         font-size: 11px;
-        max-height: 150px;
+        max-height: 140px;
         overflow: auto;
         white-space: pre-wrap;
       }
     </style>
   </head>
   <body>
-    <label>1. Input puro</label>
-    <input id="b1" type="text" value="uno due tre quattro cinque sei sette" />
+    <div class="app-shell">
+      <div class="scroller">
+        <label>1. Input dentro app-shell fixed + visualViewport</label>
+        <input id="b1" type="text" value="uno due tre quattro cinque sei sette" />
 
-    <label>2. Contenteditable puro</label>
-    <div id="b2" class="ce" contenteditable="true" autocapitalize="sentences" autocorrect="on">
-      uno due tre quattro cinque sei sette
+        <label>2. Contenteditable dentro app-shell fixed</label>
+        <div id="b2" class="ce" contenteditable="true" autocapitalize="sentences" autocorrect="on">
+          uno due tre quattro cinque sei sette
+        </div>
+
+        <pre id="log">v2: Tieni premuto backspace in 1 e 2...</pre>
+      </div>
     </div>
-
-    <label>3. Input con transform + will-change</label>
-    <div class="fixed-wrap">
-      <input id="b3" type="text" value="uno due tre quattro cinque sei sette" />
-    </div>
-
-    <pre id="log">Tieni premuto backspace in 1, 2 e 3...</pre>
     <script>
+      const root = document.documentElement;
       const logEl = document.getElementById('log');
       const lines = [];
       let lastT = performance.now();
@@ -77,12 +100,29 @@
         const dt = Math.round(now - lastT);
         lastT = now;
         lines.push('+' + dt + 'ms ' + msg);
-        if (lines.length > 30) lines.shift();
+        if (lines.length > 25) lines.shift();
         logEl.textContent = lines.join('\n');
       }
-      for (const id of ['b1', 'b2', 'b3']) {
+      const vv = window.visualViewport;
+      function syncVV(src) {
+        if (!vv) return;
+        const kbd = window.innerHeight - vv.height > 110;
+        root.classList.toggle('mobile-kbd-open', kbd);
+        if (window.scrollY !== 0 || window.scrollX !== 0) {
+          add('scrollTo0 from y=' + window.scrollY);
+          window.scrollTo(0, 0);
+        }
+        if (kbd) {
+          root.style.setProperty('--vvh', Math.round(vv.height) + 'px');
+          root.style.setProperty('--vvt', Math.round(vv.offsetTop) + 'px');
+        }
+        add('vv:' + src + ' h=' + Math.round(vv.height) + ' top=' + Math.round(vv.offsetTop));
+      }
+      vv && vv.addEventListener('resize', () => syncVV('res'));
+      vv && vv.addEventListener('scroll', () => syncVV('scr'));
+      for (const id of ['b1', 'b2']) {
         const el = document.getElementById(id);
-        el.addEventListener('keydown', (e) => add(id + ' kd ' + e.key + ' rep=' + e.repeat + ' def=' + e.defaultPrevented));
+        el.addEventListener('keydown', (e) => add(id + ' kd ' + e.key + ' rep=' + e.repeat));
         el.addEventListener('beforeinput', (e) => add(id + ' bi ' + e.inputType));
         el.addEventListener('input', (e) => add(id + ' in ' + e.inputType));
         el.addEventListener('keyup', (e) => add(id + ' ku ' + e.key));
