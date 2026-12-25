@@ -134,11 +134,21 @@ if (!isPopupCallback) {
   );
 
   if (typeof window !== 'undefined' && window.location.search.includes('kbdebug=1')) {
+    const wrap = document.createElement('div');
+    wrap.style.cssText =
+      'position:fixed;top:54px;left:8px;right:8px;z-index:999999;display:flex;flex-direction:column;gap:4px;';
+    const testInput = document.createElement('input');
+    testInput.type = 'text';
+    testInput.value = 'test uno due tre quattro cinque';
+    testInput.style.cssText =
+      'width:100%;box-sizing:border-box;font-size:16px;padding:6px 10px;border:2px solid #0a0;border-radius:8px;background:#fff;color:#000;-webkit-user-select:text;user-select:text;';
     const pre = document.createElement('pre');
     pre.style.cssText =
-      'position:fixed;top:54px;left:8px;right:8px;max-height:140px;overflow:auto;z-index:999999;background:rgba(0,0,0,0.88);color:#8f8;font:10px/1.25 monospace;padding:6px;border-radius:8px;pointer-events:none;white-space:pre-wrap;margin:0;';
-    document.body.appendChild(pre);
-    const lines: string[] = ['kbdebug v13 ready'];
+      'max-height:130px;overflow:auto;background:rgba(0,0,0,0.88);color:#8f8;font:10px/1.25 monospace;padding:6px;border-radius:8px;pointer-events:none;white-space:pre-wrap;margin:0;';
+    wrap.appendChild(testInput);
+    wrap.appendChild(pre);
+    document.body.appendChild(wrap);
+    const lines: string[] = ['kbdebug v14 ready'];
     let lastT = performance.now();
     const push = (m: string) => {
       const now = performance.now();

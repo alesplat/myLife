@@ -244,6 +244,17 @@ export const MobileBackspaceAccel = Extension.create({
             });
             if (hasMulti) return;
 
+            // Inside plain inline text, let keydown pass naturally without stopPropagation or preventDefault
+            const { selection } = editorView.state;
+            const { $from } = selection;
+            const isSimpleInlineText =
+              selection instanceof TextSelection &&
+              selection.empty &&
+              $from.parent.isTextblock &&
+              $from.parentOffset > 0 &&
+              Boolean($from.nodeBefore?.isText);
+            if (isSimpleInlineText) return;
+
             // Stop propagation during document capture phase BEFORE reaching editorView.dom
             // (where ProseMirror's AT_TARGET keydown listener would call event.preventDefault(),
             // which immediately cancels iOS UIKit's hold-to-repeat Backspace and turns the key white).
