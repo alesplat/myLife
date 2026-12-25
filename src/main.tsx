@@ -132,4 +132,34 @@ if (!isPopupCallback) {
       </AppErrorBoundary>
     </React.StrictMode>
   );
+
+  if (typeof window !== 'undefined' && window.location.search.includes('kbdebug=1')) {
+    const pre = document.createElement('pre');
+    pre.style.cssText =
+      'position:fixed;top:54px;left:8px;right:8px;max-height:140px;overflow:auto;z-index:999999;background:rgba(0,0,0,0.88);color:#8f8;font:10px/1.25 monospace;padding:6px;border-radius:8px;pointer-events:none;white-space:pre-wrap;margin:0;';
+    document.body.appendChild(pre);
+    const lines: string[] = ['kbdebug v13 ready'];
+    let lastT = performance.now();
+    const push = (m: string) => {
+      const now = performance.now();
+      const dt = Math.round(now - lastT);
+      lastT = now;
+      lines.push(`+${dt}ms ${m}`);
+      if (lines.length > 18) lines.shift();
+      pre.textContent = lines.join('\n');
+    };
+    const tag = (t: EventTarget | null) =>
+      t instanceof HTMLElement ? `${t.tagName.toLowerCase()}.${(t.className || '').toString().slice(0, 14)}` : '?';
+    window.addEventListener('keydown', (e) => push(`CAP kd ${e.key} rep=${e.repeat} tgt=${tag(e.target)}`), true);
+    window.addEventListener('keydown', (e) => push(`BUB kd ${e.key} def=${e.defaultPrevented}`), false);
+    window.addEventListener('beforeinput', (e) => push(`CAP bi ${(e as InputEvent).inputType} def=${e.defaultPrevented}`), true);
+    window.addEventListener('beforeinput', (e) => push(`BUB bi ${(e as InputEvent).inputType} def=${e.defaultPrevented}`), false);
+    window.addEventListener('input', (e) => push(`in ${(e as InputEvent).inputType}`), true);
+    window.addEventListener('keyup', (e) => push(`ku ${e.key}`), true);
+    window.addEventListener('blur', (e) => push(`blur ${tag(e.target)}`), true);
+    window.addEventListener('focus', (e) => push(`focus ${tag(e.target)}`), true);
+    document.addEventListener('selectionchange', () => push(`selchg`));
+    window.visualViewport?.addEventListener('resize', () => push(`vv:res h=${Math.round(window.visualViewport!.height)}`));
+    window.visualViewport?.addEventListener('scroll', () => push(`vv:scr top=${Math.round(window.visualViewport!.offsetTop)}`));
+  }
 }
