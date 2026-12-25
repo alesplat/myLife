@@ -395,10 +395,30 @@ export const App: React.FC = () => {
     } | null = null;
 
     let targetHidePx = 0;
+    let currentMaxHide = MOBILE_TOPBAR_HEIGHT;
     let lerpRafId = 0;
     let lastLerpTs = 0;
     let isSettling = false;
     let settleStartedAt = 0;
+
+    const resolveMaxShutterHide = (scroller: HTMLElement | null): number => {
+      if (!scroller) return MOBILE_TOPBAR_HEIGHT;
+      if (scroller.classList.contains('giornata-feed-scroll')) {
+        const header = scroller
+          .closest('.giornata-sheet')
+          ?.querySelector('.giornata-sticky-header') as HTMLElement | null;
+        const headerH = header ? Math.ceil(header.getBoundingClientRect().height) : 100;
+        return MOBILE_TOPBAR_HEIGHT + Math.max(48, headerH) + 4;
+      }
+      if (scroller.classList.contains('editor-body-scroll')) {
+        const header = scroller
+          .closest('.editor-sheet')
+          ?.querySelector('.editor-header') as HTMLElement | null;
+        const headerH = header ? Math.ceil(header.getBoundingClientRect().height) : 120;
+        return MOBILE_TOPBAR_HEIGHT + Math.max(48, headerH) + 4;
+      }
+      return MOBILE_TOPBAR_HEIGHT;
+    };
 
     const clearSnapTimer = () => {
       if (snapTimer !== null) {
@@ -418,19 +438,19 @@ export const App: React.FC = () => {
     };
 
     const writeCssVars = (val: number) => {
-      const clamped = Math.max(0, Math.min(MOBILE_TOPBAR_HEIGHT, val));
+      const clamped = Math.max(0, Math.min(currentMaxHide, val));
       hidePx = clamped;
-      const progress = clamped / MOBILE_TOPBAR_HEIGHT;
-      root.classList.toggle('mobile-topbar-hidden-full', clamped >= MOBILE_TOPBAR_HEIGHT - 0.5);
+      const progress = currentMaxHide > 0 ? clamped / currentMaxHide : 0;
+      root.classList.toggle('mobile-topbar-hidden-full', clamped >= currentMaxHide - 0.5);
       root.style.setProperty('--mobile-topbar-hide', `${clamped.toFixed(2)}px`);
       root.style.setProperty('--mobile-topbar-progress', progress.toFixed(4));
     };
 
-    // Frame-rate-independent + slew-rate-capped rAF loop:
-    // physically caps top-bar movement speed (<= 98px/s while scrolling, <= 62px/s with ease-in when settling)
-    // so fast flicks or date transitions never yank the viewport or lose reading focus.
+    // Frame-rate-independent rAF shutter ("tapparella") animation:
+    // the search bar + multi-function bar glide strictly on GPU over the fixed notes layer
+    // without ever shifting or resizing the notes underneath.
     const applyHidePx = (next: number, gentleSettle: boolean) => {
-      const clamped = Math.max(0, Math.min(MOBILE_TOPBAR_HEIGHT, next));
+      const clamped = Math.max(0, Math.min(currentMaxHide, next));
       targetHidePx = clamped;
       if (gentleSettle && !isSettling) {
         settleStartedAt = performance.now();
@@ -445,7 +465,7 @@ export const App: React.FC = () => {
           lastLerpTs = now;
           const diff = targetHidePx - hidePx;
           const absDiff = Math.abs(diff);
-          if (absDiff < 0.15) {
+          if (absDiff < 0.2) {
             lerpRafId = 0;
             lastLerpTs = 0;
             isSettling = false;
@@ -453,13 +473,12 @@ export const App: React.FC = () => {
             writeCssVars(targetHidePx);
             return;
           }
-          const expRate = isSettling ? 4.2 : 6.8;
+          const expRate = isSettling ? 7.5 : 12.5;
           const expStep = absDiff * (1 - Math.exp(-dt * expRate));
-          // Smoothly ramp up settle velocity over 160ms so settling from rest never starts with a sudden lurch
           const settleRamp = isSettling
-            ? Math.min(1, Math.max(0.18, (now - settleStartedAt) / 160))
+            ? Math.min(1, Math.max(0.25, (now - settleStartedAt) / 120))
             : 1;
-          const maxSpeedPxPerSec = isSettling ? 62 * settleRamp : 98;
+          const maxSpeedPxPerSec = isSettling ? 420 * settleRamp : 680;
           const stepMag = Math.min(expStep, maxSpeedPxPerSec * dt);
           writeCssVars(hidePx + Math.sign(diff) * stepMag);
           lerpRafId = window.requestAnimationFrame(tick);
@@ -473,6 +492,7 @@ export const App: React.FC = () => {
       stopLerp();
       activeTouch = null;
       activeMomentumScroller = null;
+      currentMaxHide = MOBILE_TOPBAR_HEIGHT;
       targetHidePx = 0;
       writeCssVars(0);
     };
@@ -482,7 +502,7 @@ export const App: React.FC = () => {
       if (!(el instanceof Element)) return null;
       if (
         el.closest(
-          '.modal-overlay, .m3-dropdown-menu, .sidebar, .giornata-sticky-header, .editor-toolbar-wrap'
+          '.modal-overlay, .m3-dropdown-menu, .sidebar, .giornata-sticky-header, .editor-header, .editor-toolbar-wrap'
         )
       ) {
         return null;
@@ -502,7 +522,7 @@ export const App: React.FC = () => {
       snapTimer = window.setTimeout(() => {
         snapTimer = null;
         if (activeTouch) return;
-        if (targetHidePx <= 0.5 || targetHidePx >= MOBILE_TOPBAR_HEIGHT - 0.5) {
+        if (targetHidePx <= 0.5 || targetHidePx >= currentMaxHide - 0.5) {
           if (Math.abs(hidePx - targetHidePx) > 0.25) {
             applyHidePx(targetHidePx, true);
           }
@@ -511,18 +531,19 @@ export const App: React.FC = () => {
         const hasRealScrollRange = scroller.scrollHeight > scroller.clientHeight + 20;
         if (hasRealScrollRange && lastDirection < 0 && scroller.scrollTop <= 16) {
           applyHidePx(0, true);
+        } else if (lastDirection > 0) {
+          applyHidePx(hidePx >= currentMaxHide * 0.28 ? currentMaxHide : 0, true);
         } else {
-          // Settle gently toward nearest resting state (<= 31px travel) based on current visual hidePx
-          applyHidePx(hidePx >= MOBILE_TOPBAR_HEIGHT * 0.5 ? MOBILE_TOPBAR_HEIGHT : 0, true);
+          applyHidePx(hidePx <= currentMaxHide * 0.72 ? 0 : currentMaxHide, true);
         }
-      }, 380);
+      }, 260);
     };
 
-    const INITIAL_MOVE_DEADZONE_PX = 14;
-    const REVERSAL_DEADZONE_PX = 22;
-    const HIDE_DAMPING = 0.22;
-    const REVEAL_DAMPING = 0.2;
-    const MAX_STEP_PER_EVENT = 6;
+    const INITIAL_MOVE_DEADZONE_PX = 10;
+    const REVERSAL_DEADZONE_PX = 18;
+    const HIDE_DAMPING = 0.78;
+    const REVEAL_DAMPING = 0.78;
+    const MAX_STEP_PER_EVENT = 22;
     const clampStep = (v: number) => Math.max(-MAX_STEP_PER_EVENT, Math.min(MAX_STEP_PER_EVENT, v));
 
     const onTouchStart = (e: TouchEvent) => {
@@ -538,7 +559,8 @@ export const App: React.FC = () => {
       }
       if (!canScrollerCollapseTopBar(scroller)) return;
       clearSnapTimer();
-      // Anchor targetHidePx to current visual hidePx so touching the screen never keeps drifting from prior lag
+      currentMaxHide = resolveMaxShutterHide(scroller);
+      // Anchor targetHidePx to current visual hidePx so touching mid-glide is 100% continuous
       targetHidePx = hidePx;
       isSettling = false;
       settleStartedAt = 0;
@@ -592,7 +614,6 @@ export const App: React.FC = () => {
       const requiredDeadzone =
         activeTouch.currentDir === 0 ? INITIAL_MOVE_DEADZONE_PX : REVERSAL_DEADZONE_PX;
 
-      // Require a small deadzone on fresh gesture or direction reversal so micro-nudges never wiggle the bar
       if (activeTouch.currentDir !== dir) {
         activeTouch.currentDir = dir;
         activeTouch.accumulatedDirDelta = Math.abs(fingerDy);
@@ -611,14 +632,12 @@ export const App: React.FC = () => {
       if (!activeTouch) return;
       const { scroller, lockedAxis } = activeTouch;
       activeTouch = null;
-      // Snapshot exact scrollTop at finger lift so first momentum frame never double-counts touchmove delta
       lastMetricsByEl.set(scroller, {
         top: scroller.scrollTop,
         clientH: scroller.clientHeight,
       });
       if (lockedAxis !== 'v') return;
 
-      // Never slam shut on touchend; let momentum glide naturally and gently settle after pause
       if (scroller.scrollTop <= 8 && lastDirection < 0) {
         applyHidePx(0, true);
         return;
@@ -630,6 +649,7 @@ export const App: React.FC = () => {
       if (window.innerWidth > 768) return;
       const scroller = findMobileScrollContainer(e.target);
       if (!scroller || !canScrollerCollapseTopBar(scroller)) return;
+      currentMaxHide = resolveMaxShutterHide(scroller);
       activeMomentumScroller = scroller;
       if (Math.abs(e.deltaY) < 0.5) return;
       lastWheelAt = performance.now();
@@ -662,11 +682,9 @@ export const App: React.FC = () => {
       if (!prev || activeTouch || performance.now() - lastWheelAt < 120) return;
       if (target !== activeMomentumScroller) return;
 
-      // Keep postponing settle while iOS momentum is still active (even tiny deceleration ticks)
       scheduleSnapSettle(target);
 
       const maxScroll = Math.max(0, scrollH - clientH);
-      // Ignore elastic rubber-band overscroll bounce beyond top/bottom boundaries
       if (top < 0 || (maxScroll > 0 && top > maxScroll)) return;
 
       if (top <= 4 && lastDirection < 0) {
@@ -685,7 +703,7 @@ export const App: React.FC = () => {
       if (Math.abs(effectiveDelta) < 1.2) return;
 
       lastDirection = effectiveDelta > 0 ? 1 : -1;
-      const step = clampStep(effectiveDelta < 0 ? effectiveDelta * 0.14 : effectiveDelta * 0.15);
+      const step = clampStep(effectiveDelta < 0 ? effectiveDelta * 0.52 : effectiveDelta * 0.56);
       applyHidePx(targetHidePx + step, false);
     };
 

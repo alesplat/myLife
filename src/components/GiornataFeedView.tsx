@@ -204,9 +204,34 @@ const FeedNoteEditor: React.FC<FeedNoteEditorProps> = ({
   const lastIncomingHtmlRef = useRef<string>(note.contentHtml || '');
   const isApplyingRemoteRef = useRef<boolean>(false);
 
+  const pendingPatchTimerRef = useRef<number | null>(null);
+  const editorRef = useRef<Editor | null>(null);
+
+  const flushPendingHtml = useCallback((ed?: Editor | null) => {
+    if (pendingPatchTimerRef.current !== null) {
+      window.clearTimeout(pendingPatchTimerRef.current);
+      pendingPatchTimerRef.current = null;
+    }
+    const target = ed ?? editorRef.current;
+    if (!target || target.isDestroyed || isApplyingRemoteRef.current) return;
+    const html = target.getHTML();
+    if (html !== lastKnownHtmlRef.current) {
+      lastKnownHtmlRef.current = html;
+      onPatchNoteRef.current(lockedNoteId, { contentHtml: html });
+    }
+  }, [lockedNoteId]);
+
   const editor = useEditor({
     extensions: EDITOR_EXTENSIONS,
-    editorProps: { transformPasted: unwrapPastedDateBlocks },
+    editorProps: {
+      transformPasted: unwrapPastedDateBlocks,
+      attributes: {
+        autocapitalize: 'sentences',
+        autocorrect: 'on',
+        spellcheck: 'true',
+        enterkeyhint: 'enter',
+      },
+    },
     content: initialContentRef.current,
     autofocus: autoFocus ? 'end' : false,
     onFocus: ({ editor: ed }) => {
@@ -216,17 +241,35 @@ const FeedNoteEditor: React.FC<FeedNoteEditorProps> = ({
       onEditorFocusRef.current(ed, noteRef.current);
     },
     onBlur: ({ editor: ed, event }) => {
+      flushPendingHtml(ed);
       onEditorBlurRef.current?.(ed, noteRef.current, event);
     },
     onUpdate: ({ editor: ed }) => {
       if (isApplyingRemoteRef.current) return;
-      const html = ed.getHTML();
-      if (html !== lastKnownHtmlRef.current) {
-        lastKnownHtmlRef.current = html;
-        onPatchNoteRef.current(lockedNoteId, { contentHtml: html });
+      if (pendingPatchTimerRef.current !== null) {
+        window.clearTimeout(pendingPatchTimerRef.current);
       }
+      pendingPatchTimerRef.current = window.setTimeout(() => {
+        pendingPatchTimerRef.current = null;
+        flushPendingHtml(ed);
+      }, 180);
     },
   });
+  editorRef.current = editor;
+
+  useEffect(() => {
+    const onHide = () => flushPendingHtml();
+    const onVis = () => {
+      if (document.hidden) flushPendingHtml();
+    };
+    window.addEventListener('pagehide', onHide);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('pagehide', onHide);
+      document.removeEventListener('visibilitychange', onVis);
+      flushPendingHtml();
+    };
+  }, [flushPendingHtml]);
 
   // Apply click-to-caret / first-click checkbox handoff captured from static preview
   useEffect(() => {

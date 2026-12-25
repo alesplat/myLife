@@ -10051,7 +10051,7 @@ body.is-resizing-pane iframe {
   gap: 8px;
 }
 
-/* ==================== PROGRESSIVE MOBILE SEARCH BAR HIDE/REVEAL & FULL-SCREEN PWA ==================== */
+/* ==================== PROGRESSIVE MOBILE SHUTTER ("TAPPARELLA") & FULL-SCREEN PWA ==================== */
 @media (max-width: 768px) {
   .app-shell::before {
     content: '';
@@ -10065,27 +10065,111 @@ body.is-resizing-pane iframe {
     pointer-events: none;
   }
 
-  /* Native flex-flow top-bar: zero seam/gap above toolbar, 100% untouched top:0 sticky date headers in Giornata */
+  /* Search bar + multi-function bar act as a unified GPU overlay shutter ("tapparella"):
+     they smoothly cover/uncover the notes underneath WITHOUT ever moving or resizing the notes. */
   html:not(.mobile-kbd-open) .top-bar {
-    position: relative !important;
+    position: fixed !important;
+    top: env(safe-area-inset-top) !important;
+    left: 0 !important;
+    right: 0 !important;
     height: 62px !important;
     min-height: 62px !important;
-    margin-top: calc(-1 * var(--mobile-topbar-hide, 0px)) !important;
+    margin-top: 0 !important;
     margin-bottom: 0 !important;
-    z-index: 30;
+    z-index: 40 !important;
     background: var(--surface);
+    transform: translate3d(0, calc(-1 * var(--mobile-topbar-hide, 0px)), 0) !important;
     opacity: 1 !important;
-    transform: none !important;
+    will-change: transform;
     transition: none !important;
   }
 
-  html:not(.mobile-kbd-open) .top-bar > * {
-    opacity: calc(1 - var(--mobile-topbar-progress, 0) * 0.94);
+  /* Offline / sync banners sit below .top-bar and remove double offset from .workspace */
+  html:not(.mobile-kbd-open) .app-shell > .sync-reauth-banner {
+    margin-top: max(0px, calc(62px - var(--mobile-topbar-hide, 0px)));
+    position: relative;
+    z-index: 36;
   }
 
-  html.mobile-topbar-hidden-full:not(.mobile-kbd-open) .top-bar {
+  html:not(.mobile-kbd-open) .app-shell > .sync-reauth-banner ~ .sync-reauth-banner {
+    margin-top: 0;
+  }
+
+  html:not(.mobile-kbd-open) .app-shell:has(> .sync-reauth-banner) .workspace {
+    --mobile-topbar-offset: 0px;
+  }
+
+  /* Giornata: .giornata-feed-scroll stays 100% FIXED (never resizes, never moves) and
+     .giornata-day-header stays strictly position: sticky; top: 0 (100% native iOS WebKit pinning).
+     .giornata-sticky-header floats right under .top-bar as the lower half of the tapparella. */
+  html:not(.mobile-kbd-open) .giornata-sheet {
+    position: relative;
+    border-radius: 0 !important;
+  }
+
+  html:not(.mobile-kbd-open) .giornata-sticky-header {
+    position: absolute !important;
+    top: max(0px, calc(var(--mobile-topbar-offset, 62px) - 1px)) !important;
+    left: 0 !important;
+    right: 0 !important;
+    z-index: 35 !important;
+    background: var(--surface-sheet);
+    border-bottom: 1px solid var(--outline-subtle);
+    border-radius: 0 0 18px 18px !important;
+    box-shadow: 0 6px 18px color-mix(in srgb, var(--text-primary) 10%, transparent);
+    transform: translate3d(0, calc(-1 * var(--mobile-topbar-hide, 0px)), 0) !important;
+    will-change: transform;
+  }
+
+  html:not(.mobile-kbd-open) .giornata-feed-scroll {
+    padding: 0 10px calc(28px + env(safe-area-inset-bottom)) !important;
+  }
+
+  html:not(.mobile-kbd-open) .giornata-feed-inner {
+    padding-top: calc(var(--mobile-topbar-offset, 62px) + var(--giornata-header-h, 100px) + 8px);
+  }
+
+  /* NoteEditor (standard notes): same tapparella shutter for .top-bar + .editor-header */
+  html:not(.mobile-kbd-open) .workspace.mobile-editor-open .editor-sheet:not(.giornata-sheet):not(.todo-board-view):not(.editor-sheet-fullscreen) {
+    position: relative;
+    border-radius: 0 !important;
+  }
+
+  html:not(.mobile-kbd-open) .workspace.mobile-editor-open .editor-sheet:not(.giornata-sheet):not(.todo-board-view):not(.editor-sheet-fullscreen) > .editor-header {
+    position: absolute !important;
+    top: max(0px, calc(var(--mobile-topbar-offset, 62px) - 1px)) !important;
+    left: 0 !important;
+    right: 0 !important;
+    z-index: 35 !important;
+    background: var(--surface-sheet);
+    border-bottom: 1px solid var(--outline-subtle);
+    border-radius: 0 0 18px 18px !important;
+    box-shadow: 0 6px 18px color-mix(in srgb, var(--text-primary) 10%, transparent);
+    transform: translate3d(0, calc(-1 * var(--mobile-topbar-hide, 0px)), 0) !important;
+    will-change: transform;
+  }
+
+  html:not(.mobile-kbd-open) .workspace.mobile-editor-open .editor-sheet:not(.giornata-sheet):not(.todo-board-view):not(.editor-sheet-fullscreen) > .editor-body-scroll {
+    padding-top: calc(var(--mobile-topbar-offset, 62px) + var(--editor-header-h, 128px) + 10px) !important;
+  }
+
+  /* When tapparella is completely rolled up, let taps pass straight through to content */
+  html.mobile-topbar-hidden-full:not(.mobile-kbd-open) .top-bar,
+  html.mobile-topbar-hidden-full:not(.mobile-kbd-open) .giornata-sticky-header,
+  html.mobile-topbar-hidden-full:not(.mobile-kbd-open) .workspace.mobile-editor-open .editor-sheet:not(.giornata-sheet):not(.todo-board-view):not(.editor-sheet-fullscreen) > .editor-header {
     pointer-events: none;
-    border: none;
+    box-shadow: none;
+    border-color: transparent;
+  }
+
+  /* Notes list, To-Do, and Trash views stay cleanly below .top-bar */
+  html:not(.mobile-kbd-open) .workspace.mobile-list-open .calendar-col {
+    margin-top: max(0px, calc(var(--mobile-topbar-offset, 62px) - var(--mobile-topbar-hide, 0px)));
+  }
+
+  html:not(.mobile-kbd-open) .todo-board-view,
+  html:not(.mobile-kbd-open) .trash-view {
+    margin-top: var(--mobile-topbar-offset, 62px);
   }
 
   /* Disable WebKit Scroll Anchoring inside mobile scroll containers so sticky day-header swaps never jump scrollTop */
