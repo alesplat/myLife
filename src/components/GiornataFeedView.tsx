@@ -253,7 +253,7 @@ const FeedNoteEditor: React.FC<FeedNoteEditorProps> = ({
       pendingPatchTimerRef.current = window.setTimeout(() => {
         pendingPatchTimerRef.current = null;
         flushPendingHtml(ed);
-      }, 180);
+      }, typeof navigator !== "undefined" && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ? 900 : 180);
     },
   });
   editorRef.current = editor;
