@@ -134,43 +134,10 @@ if (!isPopupCallback) {
   );
 
   if (typeof window !== 'undefined' && window.location.search.includes('kbdebug=1')) {
-    const wrap = document.createElement('div');
-    wrap.style.cssText =
-      'position:fixed;top:54px;left:8px;right:8px;z-index:999999;display:flex;flex-direction:column;gap:4px;';
-    const testInput = document.createElement('input');
-    testInput.type = 'text';
-    testInput.value = 'test uno due tre quattro cinque';
-    testInput.style.cssText =
-      'width:100%;box-sizing:border-box;font-size:16px;padding:6px 10px;border:2px solid #0a0;border-radius:8px;background:#fff;color:#000;-webkit-user-select:text;user-select:text;';
-    const pre = document.createElement('pre');
-    pre.style.cssText =
-      'max-height:130px;overflow:auto;background:rgba(0,0,0,0.88);color:#8f8;font:10px/1.25 monospace;padding:6px;border-radius:8px;pointer-events:none;white-space:pre-wrap;margin:0;';
-    wrap.appendChild(testInput);
-    wrap.appendChild(pre);
-    document.body.appendChild(wrap);
-    const lines: string[] = ['kbdebug v15 ready'];
-    let lastT = performance.now();
-    const push = (m: string) => {
-      const now = performance.now();
-      const dt = Math.round(now - lastT);
-      lastT = now;
-      lines.unshift(`+${dt}ms ${m}`);
-      if (lines.length > 12) lines.pop();
-      pre.textContent = lines.join('\n');
-    };
-    const tag = (t: EventTarget | null) =>
-      t instanceof HTMLElement ? `${t.tagName.toLowerCase()}.${(t.className || '').toString().slice(0, 14)}` : '?';
-    window.addEventListener('keydown', (e) => push(`CAP kd ${e.key} rep=${e.repeat} tgt=${tag(e.target)}`), true);
-    window.addEventListener('keydown', (e) => push(`BUB kd ${e.key} def=${e.defaultPrevented}`), false);
-    window.addEventListener('beforeinput', (e) => push(`CAP bi ${(e as InputEvent).inputType} def=${e.defaultPrevented}`), true);
-    window.addEventListener('beforeinput', (e) => push(`BUB bi ${(e as InputEvent).inputType} def=${e.defaultPrevented}`), false);
-    window.addEventListener('input', (e) => push(`in ${(e as InputEvent).inputType}`), true);
-    window.addEventListener('keyup', (e) => push(`ku ${e.key}`), true);
-    window.addEventListener('blur', (e) => push(`blur ${tag(e.target)}`), true);
-    window.addEventListener('focus', (e) => push(`focus ${tag(e.target)}`), true);
-    document.addEventListener('selectionchange', () => push(`selchg`));
-    window.addEventListener('scroll', (e) => push(`scr ${tag(e.target)}`), { capture: true, passive: true });
-    window.visualViewport?.addEventListener('resize', () => push(`vv:res h=${Math.round(window.visualViewport!.height)}`));
-    window.visualViewport?.addEventListener('scroll', () => push(`vv:scr top=${Math.round(window.visualViewport!.offsetTop)}`));
+    const badge = document.createElement('div');
+    badge.textContent = 'kbdebug v16';
+    badge.style.cssText =
+      'position:fixed;bottom:4px;right:8px;z-index:999999;background:rgba(0,0,0,0.8);color:#8f8;font:10px monospace;padding:2px 6px;border-radius:4px;pointer-events:none;';
+    document.body.appendChild(badge);
   }
 }

@@ -5258,6 +5258,13 @@ export const App: React.FC = () => {
       className="app-shell"
       style={accentVars}
     >
+      {typeof window !== 'undefined' && window.location.search.includes('kbdebug=1') && (
+        <input
+          type="text"
+          defaultValue="blu app-shell uno due tre quattro"
+          style={{ width: '94%', margin: '4px auto', fontSize: 16, border: '2px solid #06f', borderRadius: 6, padding: '4px 8px', background: '#fff', zIndex: 99999 }}
+        />
+      )}
       <TopBar
         auth={auth}
         online={online}
