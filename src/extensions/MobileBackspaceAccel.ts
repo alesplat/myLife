@@ -205,7 +205,7 @@ export const MobileBackspaceAccel = Extension.create({
 
     const bumpStreak = (): number => {
       const now = Date.now();
-      if (now - lastDeleteAt <= 340) {
+      if (now - lastDeleteAt <= 140) {
         streak += 1;
       } else {
         streak = 1;
@@ -254,12 +254,10 @@ export const MobileBackspaceAccel = Extension.create({
               pendingIOSBackspaceAt = 0;
               if (editorView.isDestroyed || !editorView.editable) return;
               const currentStreak = bumpStreak();
-              if (currentStreak >= 17) {
+              if (currentStreak >= 20) {
                 deleteAcceleratedBackward(editor, editorView, { words: 2 });
-              } else if (currentStreak >= 10) {
+              } else if (currentStreak >= 9) {
                 deleteAcceleratedBackward(editor, editorView, { words: 1 });
-              } else if (currentStreak >= 5) {
-                deleteAcceleratedBackward(editor, editorView, { chars: 3 });
               } else {
                 runStructuralBackspace(editor, editorView);
               }
@@ -313,7 +311,7 @@ export const MobileBackspaceAccel = Extension.create({
                 if (inputType === 'deleteWordBackward') {
                   lastInputWasSingleBackward = false;
                   event.preventDefault();
-                  const words = currentStreak >= 14 ? 2 : 1;
+                  const words = currentStreak >= 20 ? 2 : 1;
                   deleteAcceleratedBackward(editor, view, { words });
                   return true;
                 }
@@ -337,22 +335,16 @@ export const MobileBackspaceAccel = Extension.create({
                 }
 
                 // Progressive hold acceleration after the first 4 precise single-char ticks
-                if (currentStreak >= 17) {
+                if (currentStreak >= 20) {
                   lastInputWasSingleBackward = false;
                   event.preventDefault();
                   deleteAcceleratedBackward(editor, view, { words: 2 });
                   return true;
                 }
-                if (currentStreak >= 10) {
+                if (currentStreak >= 9) {
                   lastInputWasSingleBackward = false;
                   event.preventDefault();
                   deleteAcceleratedBackward(editor, view, { words: 1 });
-                  return true;
-                }
-                if (currentStreak >= 5) {
-                  lastInputWasSingleBackward = false;
-                  event.preventDefault();
-                  deleteAcceleratedBackward(editor, view, { chars: 3 });
                   return true;
                 }
 
@@ -397,12 +389,12 @@ export const MobileBackspaceAccel = Extension.create({
           if (sizeDelta !== 1 || !oldState.selection.empty || !newState.selection.empty) {
             return null;
           }
-          if (streak < 6) return null;
+          if (streak < 9) return null;
 
           const { $from } = newState.selection;
           if (!$from.parent.isTextblock || $from.parentOffset <= 0) return null;
           const textBefore = $from.parent.textBetween(0, $from.parentOffset, '\uFFFC', '\uFFFC');
-          const wordStartOffset = findWordsStartOffset(textBefore, streak >= 14 ? 2 : 1);
+          const wordStartOffset = findWordsStartOffset(textBefore, streak >= 20 ? 2 : 1);
           if (wordStartOffset >= $from.parentOffset) return null;
 
           const deleteFrom = $from.start() + wordStartOffset;
