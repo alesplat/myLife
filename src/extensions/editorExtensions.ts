@@ -43,6 +43,7 @@ import { SearchHighlight, setSearchHighlight } from './SearchHighlight';
 import { AiSelectionHighlight, setAiSelectionHighlight } from './AiSelectionHighlight';
 import { SmartArrows } from './SmartArrows';
 import { AutoCapitalize } from './AutoCapitalize';
+import { MobileBackspaceAccel } from './MobileBackspaceAccel';
 import { BulletListStyle } from './BulletListStyle';
 
 export type { CodeLanguage };
@@ -291,6 +292,7 @@ export const EDITOR_EXTENSIONS = [
   AiSelectionHighlight,
   SmartArrows,
   AutoCapitalize,
+  MobileBackspaceAccel,
   BulletListStyle,
   DateSectionBlock,
 ];

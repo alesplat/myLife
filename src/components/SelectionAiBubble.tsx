@@ -632,11 +632,23 @@ export const SelectionAiBubble: React.FC<SelectionAiBubbleProps> = ({
     const vpOffsetLeft = vv ? vv.offsetLeft : 0;
     const pillHeight = 24;
     const pillHalfWidth = 24;
-    const preferredTop = liveSelection.anchorRect.top - pillHeight - 6;
-    pillTop =
-      preferredTop < vpOffsetTop + 8
-        ? liveSelection.anchorRect.bottom + 6
-        : preferredTop;
+    const isMobileViewport = window.innerWidth <= 768;
+    const vpHeight = vv ? vv.height : window.innerHeight;
+    if (isMobileViewport) {
+      // On iOS/Android, place the AI pill BELOW the selected text so it never overlaps
+      // the OS native Cut / Copy / Paste callout bar that sits directly above the selection.
+      const preferredBelow = liveSelection.anchorRect.bottom + 14;
+      pillTop =
+        preferredBelow + pillHeight > vpOffsetTop + vpHeight - 8
+          ? Math.max(vpOffsetTop + 8, liveSelection.anchorRect.top - pillHeight - 52)
+          : preferredBelow;
+    } else {
+      const preferredTop = liveSelection.anchorRect.top - pillHeight - 6;
+      pillTop =
+        preferredTop < vpOffsetTop + 8
+          ? liveSelection.anchorRect.bottom + 6
+          : preferredTop;
+    }
     pillLeft = Math.max(
       vpOffsetLeft + pillHalfWidth + 8,
       Math.min(liveSelection.anchorRect.centerX, vpOffsetLeft + vpWidth - pillHalfWidth - 8)

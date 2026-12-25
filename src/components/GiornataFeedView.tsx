@@ -223,6 +223,7 @@ const FeedNoteEditor: React.FC<FeedNoteEditorProps> = ({
 
   const editor = useEditor({
     extensions: EDITOR_EXTENSIONS,
+    shouldRerenderOnTransaction: false,
     editorProps: {
       transformPasted: unwrapPastedDateBlocks,
       attributes: {
@@ -311,15 +312,8 @@ const FeedNoteEditor: React.FC<FeedNoteEditorProps> = ({
 
     if (pending.type === 'caret') {
       const hit = editor.view.posAtCoords({ left: pending.x, top: pending.y });
-      editor.commands.focus(hit ? hit.pos : 'end', { scrollIntoView: false });
-      if (isMobile) {
-        requestAnimationFrame(() => {
-          if (!editor.isDestroyed) {
-            const retryHit = editor.view.posAtCoords({ left: pending.x, top: pending.y });
-            editor.commands.focus(retryHit ? retryHit.pos : 'end', { scrollIntoView: false });
-          }
-        });
-      }
+      const targetPos = hit ? hit.pos : 'end';
+      editor.commands.focus(targetPos, { scrollIntoView: false });
       return;
     }
 
@@ -516,12 +510,19 @@ const FeedNoteStaticPreview: React.FC<FeedNoteStaticPreviewProps> = React.memo((
     if (!pending || event.pointerId !== pending.pointerId) return;
     if (Math.hypot(event.clientX - pending.x, event.clientY - pending.y) > 8) return;
     if (Math.abs(getFeedScrollTop(event.currentTarget) - pending.scrollTop) > 2) return;
+    // If the user long-pressed or double-tapped to select a word, preserve native selection instead of jumping caret
+    const domSel = window.getSelection();
+    if (domSel && !domSel.isCollapsed && domSel.toString().trim().length > 0) return;
     activateFromTarget(pending.target, event.clientX, event.clientY, event);
   };
 
+  const isTouchDevice =
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(pointer: coarse)').matches);
+
   const handleFocus = () => {
-    // Ignore premature focus during an unresolved touch gesture
-    if (touchTapRef.current) return;
+    // Ignore premature focus on touch devices so taps/long-presses never jump the cursor to the end
+    if (isTouchDevice || touchTapRef.current) return;
     if (!pendingInteractionRef.current) {
       pendingInteractionRef.current = { type: 'focus' };
     }
@@ -531,7 +532,7 @@ const FeedNoteStaticPreview: React.FC<FeedNoteStaticPreviewProps> = React.memo((
   return (
     <div
       className="tiptap ProseMirror giornata-static-preview"
-      tabIndex={0}
+      tabIndex={isTouchDevice ? undefined : 0}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
@@ -3124,7 +3125,11 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                               else noteCardRefs.current.delete(linkedNote.id);
                             }}
                             tabIndex={-1}
-                            draggable={!isBulkSelecting && Boolean(linkedNote && hasContent)}
+                            draggable={
+                              !isBulkSelecting &&
+                              Boolean(linkedNote && hasContent) &&
+                              !(typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches)
+                            }
                             onDragStart={
                               linkedNote && hasContent
                                 ? (e) => {
@@ -3428,7 +3433,10 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                             if (el) noteCardRefs.current.set(note.id, el);
                             else noteCardRefs.current.delete(note.id);
                           }}
-                          draggable={!isBulkSelecting}
+                          draggable={
+                            !isBulkSelecting &&
+                            !(typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches)
+                          }
                           onDragStart={(e) => {
                             if ((e.target as HTMLElement | null)?.closest('.note-image-node, .ProseMirror')) {
                               return;

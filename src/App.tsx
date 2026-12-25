@@ -808,6 +808,8 @@ export const App: React.FC = () => {
     const ensureActiveEditorVisible = (smooth: boolean, forceFrame: boolean) => {
       if (window.innerWidth > 768) return;
       if (Date.now() - lastUserTouchMoveAt < 750) return;
+      const domSel = window.getSelection();
+      if (domSel && !domSel.isCollapsed) return;
 
       const curVv = window.visualViewport;
       const curVvHeight = curVv ? curVv.height : window.innerHeight;

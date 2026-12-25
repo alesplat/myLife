@@ -7481,15 +7481,19 @@ body.is-resizing-pane iframe {
   }
 
   /* ==================== MOBILE ANTI-ZOOM & LARGER TOUCH TARGETS ==================== */
-  html,
-  body,
   button,
   a,
-  input,
-  textarea,
   select,
   [role='button'] {
     touch-action: manipulation;
+  }
+
+  .ProseMirror,
+  .tiptap,
+  .giornata-static-preview,
+  input,
+  textarea {
+    touch-action: auto;
   }
 
   /* Ensure >= 16px font-size on all editable controls so iOS Safari never auto-zooms on tap */
@@ -10101,24 +10105,51 @@ body.is-resizing-pane iframe {
 
   /* Giornata: .giornata-feed-scroll stays 100% FIXED (never resizes, never moves) and
      .giornata-day-header stays strictly position: sticky; top: 0 (100% native iOS WebKit pinning).
-     .giornata-sticky-header floats right under .top-bar as the lower half of the tapparella. */
+     .giornata-sticky-header floats right under .top-bar with its exact original top-rounded card styling. */
   html:not(.mobile-kbd-open) .giornata-sheet {
     position: relative;
     border-radius: 0 !important;
+    border-top: none !important;
   }
 
   html:not(.mobile-kbd-open) .giornata-sticky-header {
     position: absolute !important;
     top: max(0px, calc(var(--mobile-topbar-offset, 62px) - 1px)) !important;
-    left: 0 !important;
-    right: 0 !important;
+    left: -1px !important;
+    right: -1px !important;
     z-index: 35 !important;
     background: var(--surface-sheet);
-    border-bottom: 1px solid var(--outline-subtle);
-    border-radius: 0 0 18px 18px !important;
-    box-shadow: 0 6px 18px color-mix(in srgb, var(--text-primary) 10%, transparent);
+    border: 1px solid var(--outline-subtle) !important;
+    border-radius: 18px 18px 0 0 !important;
+    box-shadow: none !important;
     transform: translate3d(0, calc(-1 * var(--mobile-topbar-hide, 0px)), 0) !important;
     will-change: transform;
+  }
+
+  /* Paint var(--surface) strictly in the two 18px outer corner spandrels so the top corners
+     match the exact original rounded card look over the scrollable sheet underneath */
+  html:not(.mobile-kbd-open) .giornata-sticky-header::before,
+  html:not(.mobile-kbd-open) .workspace.mobile-editor-open .editor-sheet:not(.giornata-sheet):not(.todo-board-view):not(.editor-sheet-fullscreen) > .editor-header::before {
+    content: '';
+    position: absolute;
+    top: -1px;
+    left: -1px;
+    width: 18px;
+    height: 18px;
+    pointer-events: none;
+    background: radial-gradient(circle at 100% 100%, transparent 17.5px, var(--surface) 18px);
+  }
+
+  html:not(.mobile-kbd-open) .giornata-sticky-header::after,
+  html:not(.mobile-kbd-open) .workspace.mobile-editor-open .editor-sheet:not(.giornata-sheet):not(.todo-board-view):not(.editor-sheet-fullscreen) > .editor-header::after {
+    content: '';
+    position: absolute;
+    top: -1px;
+    right: -1px;
+    width: 18px;
+    height: 18px;
+    pointer-events: none;
+    background: radial-gradient(circle at 0% 100%, transparent 17.5px, var(--surface) 18px);
   }
 
   html:not(.mobile-kbd-open) .giornata-feed-scroll {
@@ -10129,22 +10160,23 @@ body.is-resizing-pane iframe {
     padding-top: calc(var(--mobile-topbar-offset, 62px) + var(--giornata-header-h, 100px) + 8px);
   }
 
-  /* NoteEditor (standard notes): same tapparella shutter for .top-bar + .editor-header */
+  /* NoteEditor (standard notes): same tapparella shutter with original rounded-top card styling */
   html:not(.mobile-kbd-open) .workspace.mobile-editor-open .editor-sheet:not(.giornata-sheet):not(.todo-board-view):not(.editor-sheet-fullscreen) {
     position: relative;
     border-radius: 0 !important;
+    border-top: none !important;
   }
 
   html:not(.mobile-kbd-open) .workspace.mobile-editor-open .editor-sheet:not(.giornata-sheet):not(.todo-board-view):not(.editor-sheet-fullscreen) > .editor-header {
     position: absolute !important;
     top: max(0px, calc(var(--mobile-topbar-offset, 62px) - 1px)) !important;
-    left: 0 !important;
-    right: 0 !important;
+    left: -1px !important;
+    right: -1px !important;
     z-index: 35 !important;
     background: var(--surface-sheet);
-    border-bottom: 1px solid var(--outline-subtle);
-    border-radius: 0 0 18px 18px !important;
-    box-shadow: 0 6px 18px color-mix(in srgb, var(--text-primary) 10%, transparent);
+    border: 1px solid var(--outline-subtle) !important;
+    border-radius: 18px 18px 0 0 !important;
+    box-shadow: none !important;
     transform: translate3d(0, calc(-1 * var(--mobile-topbar-hide, 0px)), 0) !important;
     will-change: transform;
   }
@@ -10158,8 +10190,8 @@ body.is-resizing-pane iframe {
   html.mobile-topbar-hidden-full:not(.mobile-kbd-open) .giornata-sticky-header,
   html.mobile-topbar-hidden-full:not(.mobile-kbd-open) .workspace.mobile-editor-open .editor-sheet:not(.giornata-sheet):not(.todo-board-view):not(.editor-sheet-fullscreen) > .editor-header {
     pointer-events: none;
-    box-shadow: none;
-    border-color: transparent;
+    box-shadow: none !important;
+    border-color: transparent !important;
   }
 
   /* Notes list, To-Do, and Trash views stay cleanly below .top-bar */
@@ -10170,6 +10202,45 @@ body.is-resizing-pane iframe {
   html:not(.mobile-kbd-open) .todo-board-view,
   html:not(.mobile-kbd-open) .trash-view {
     margin-top: var(--mobile-topbar-offset, 62px);
+  }
+
+  /* Native iOS text selection, word highlight, loupe & caret placement:
+     never keep user-select: none on body/#root on mobile WebKit */
+  body,
+  #root {
+    user-select: auto;
+    -webkit-user-select: auto;
+  }
+
+  .top-bar,
+  .sidebar,
+  .giornata-sticky-header,
+  .giornata-day-header,
+  .m3-toolbar,
+  button,
+  .pill-btn {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  .editor-sheet,
+  .giornata-sheet,
+  .giornata-note-card,
+  .giornata-event-card,
+  .giornata-note-body,
+  .giornata-static-preview,
+  .tiptap,
+  .ProseMirror,
+  .ProseMirror p,
+  .ProseMirror li,
+  .ProseMirror span,
+  .ProseMirror td,
+  .ProseMirror th,
+  input,
+  textarea {
+    user-select: text !important;
+    -webkit-user-select: text !important;
+    -webkit-touch-callout: default !important;
   }
 
   /* Disable WebKit Scroll Anchoring inside mobile scroll containers so sticky day-header swaps never jump scrollTop */
