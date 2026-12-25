@@ -296,6 +296,22 @@ export const MobileBackspaceAccel = Extension.create({
                 inputType === 'deleteHardLineBackward'
               ) {
                 clearPendingIOSFallback();
+
+                // iOS: let UIKit own hold-to-repeat (chars first, then words, like Keep/Notes).
+                // preventDefault + custom transactions make iOS drop the pressed key mid-hold.
+                if (isIOSDevice()) {
+                  const sel = view.state.selection;
+                  const simple =
+                    sel instanceof TextSelection &&
+                    sel.empty &&
+                    sel.$from.parent.isTextblock &&
+                    sel.$from.parentOffset > 0 &&
+                    Boolean(sel.$from.nodeBefore?.isText);
+                  if (simple) {
+                    lastInputWasSingleBackward = true;
+                    return false;
+                  }
+                }
                 (view as unknown as { domObserver?: { forceFlush?: () => void } }).domObserver?.forceFlush?.();
 
                 const currentStreak = bumpStreak();
