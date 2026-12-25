@@ -87,7 +87,31 @@ const isPopupCallback = handleOAuthPopupCallbackIfPresent();
 if (!isPopupCallback) {
   // Register PWA Service Worker when running in browser/Edge/Chrome and keep it fresh
   if (!isTauriRuntime() && 'serviceWorker' in navigator) {
-    // Apply new app code on the next navigation without reloading an open editor.
+    const bootedAt = Date.now();
+    const SW_UPDATE_RELOAD_KEY = 'mylife_sw_update_reload_at';
+    navigator.serviceWorker.addEventListener('message', (event) => {
+      if (event.data?.type !== 'MYLIFE_APP_UPDATED') return;
+      // Only auto-refresh right after opening the app when user is not editing or in a dialog
+      if (Date.now() - bootedAt > 15_000) return;
+      const active = document.activeElement as HTMLElement | null;
+      if (
+        active &&
+        (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector('.modal-overlay, dialog[open]')) return;
+      try {
+        const now = Date.now();
+        const last = Number(sessionStorage.getItem(SW_UPDATE_RELOAD_KEY) || '0');
+        if (now - last < 20_000) return;
+        sessionStorage.setItem(SW_UPDATE_RELOAD_KEY, String(now));
+        window.location.reload();
+      } catch {
+        // ignore storage errors
+      }
+    });
+
     window.addEventListener('load', () => {
       navigator.serviceWorker
         .register('./sw.js', { updateViaCache: 'none' })

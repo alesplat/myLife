@@ -553,7 +553,15 @@ const FeedNoteBody: React.FC<FeedNoteBodyProps> = React.memo(({
     if (!card || !feed) return;
     const dayHeader = card.closest('.giornata-day-block')?.querySelector('.giornata-day-header');
     const headerHeight = dayHeader?.getBoundingClientRect().height ?? 0;
-    feed.scrollTop += card.getBoundingClientRect().top - feed.getBoundingClientRect().top - headerHeight - 8;
+    const stickyHeader = card.closest('.giornata-sheet')?.querySelector('.giornata-sticky-header');
+    const feedTop = feed.getBoundingClientRect().top;
+    const visualTop = stickyHeader
+      ? Math.max(feedTop, stickyHeader.getBoundingClientRect().bottom)
+      : feedTop;
+    if (feed instanceof HTMLElement) {
+      feed.dataset.ignoreTopbarScrollUntil = String(performance.now() + 450);
+    }
+    feed.scrollTop += card.getBoundingClientRect().top - visualTop - headerHeight - 8;
   }, [collapsed]);
 
   return (
@@ -2192,6 +2200,9 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     const month = pendingMonthRef.current;
     if (!month) return;
     pendingMonthRef.current = null;
+    if (feedScrollRef.current) {
+      feedScrollRef.current.dataset.ignoreTopbarScrollUntil = String(performance.now() + 500);
+    }
     feedScrollRef.current?.querySelector(`[data-giornata-month="${month}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [feedDays]);
 
@@ -2214,9 +2225,13 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
       el.scrollIntoView({ behavior: 'auto', block: 'start' });
       return;
     }
+    scroller.dataset.ignoreTopbarScrollUntil = String(performance.now() + 500);
     const scrollerRect = scroller.getBoundingClientRect();
+    const stickyBottom = stickyHeaderRef.current
+      ? Math.max(scrollerRect.top, stickyHeaderRef.current.getBoundingClientRect().bottom)
+      : scrollerRect.top;
     const elRect = el.getBoundingClientRect();
-    const rawOffsetFromTop = scroller.scrollTop + (elRect.top - scrollerRect.top);
+    const rawOffsetFromTop = scroller.scrollTop + (elRect.top - stickyBottom);
     const targetTop = Math.max(0, Math.round(rawOffsetFromTop - 8));
     scroller.scrollTop = targetTop;
     lastScrollTopRef.current = scroller.scrollTop;
@@ -2234,10 +2249,12 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
       const scroller = feedScrollRef.current;
       if (scroller) {
         pendingRestoreScrollTopRef.current = null;
+        scroller.dataset.ignoreTopbarScrollUntil = String(performance.now() + 500);
         scroller.scrollTop = savedTop;
         lastScrollTopRef.current = savedTop;
         requestAnimationFrame(() => {
           if (feedScrollRef.current) {
+            feedScrollRef.current.dataset.ignoreTopbarScrollUntil = String(performance.now() + 500);
             feedScrollRef.current.scrollTop = savedTop;
             lastScrollTopRef.current = savedTop;
           }
@@ -2366,6 +2383,9 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     let raf2 = 0;
     const raf1 = requestAnimationFrame(() => {
       raf2 = requestAnimationFrame(() => {
+        if (feedScrollRef.current) {
+          feedScrollRef.current.dataset.ignoreTopbarScrollUntil = String(performance.now() + 900);
+        }
         const matchEl = cardEl.querySelector('.giorno-search-match') as HTMLElement | null;
         const scrollTarget = matchEl || cardEl;
         scrollTarget.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -2707,7 +2727,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   const sheetRef = useRef<HTMLElement | null>(null);
   const stickyHeaderRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const sheet = sheetRef.current;
     const header = stickyHeaderRef.current;
     if (!sheet || !header) return;
