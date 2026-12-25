@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="it">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <title>Test Backspace iOS</title>
+    <style>
+      body {
+        font-family: -apple-system, system-ui, sans-serif;
+        margin: 0;
+        padding: 16px;
+        background: #f5f5f5;
+        font-size: 16px;
+      }
+      label {
+        display: block;
+        font-weight: 600;
+        font-size: 13px;
+        margin: 10px 0 4px;
+        color: #333;
+      }
+      input,
+      .ce {
+        width: 100%;
+        box-sizing: border-box;
+        font-size: 16px;
+        padding: 10px 12px;
+        border: 1px solid #bbb;
+        border-radius: 10px;
+        background: #fff;
+        -webkit-user-select: text;
+        user-select: text;
+      }
+      .fixed-wrap {
+        position: relative;
+        transform: translateY(0px);
+        will-change: transform;
+        overflow: hidden;
+      }
+      pre {
+        margin-top: 12px;
+        padding: 8px;
+        background: #111;
+        color: #8f8;
+        border-radius: 8px;
+        font-size: 11px;
+        max-height: 150px;
+        overflow: auto;
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <label>1. Input puro</label>
+    <input id="b1" type="text" value="uno due tre quattro cinque sei sette" />
+
+    <label>2. Contenteditable puro</label>
+    <div id="b2" class="ce" contenteditable="true" autocapitalize="sentences" autocorrect="on">
+      uno due tre quattro cinque sei sette
+    </div>
+
+    <label>3. Input con transform + will-change</label>
+    <div class="fixed-wrap">
+      <input id="b3" type="text" value="uno due tre quattro cinque sei sette" />
+    </div>
+
+    <pre id="log">Tieni premuto backspace in 1, 2 e 3...</pre>
+    <script>
+      const logEl = document.getElementById('log');
+      const lines = [];
+      let lastT = performance.now();
+      function add(msg) {
+        const now = performance.now();
+        const dt = Math.round(now - lastT);
+        lastT = now;
+        lines.push('+' + dt + 'ms ' + msg);
+        if (lines.length > 30) lines.shift();
+        logEl.textContent = lines.join('\n');
+      }
+      for (const id of ['b1', 'b2', 'b3']) {
+        const el = document.getElementById(id);
+        el.addEventListener('keydown', (e) => add(id + ' kd ' + e.key + ' rep=' + e.repeat + ' def=' + e.defaultPrevented));
+        el.addEventListener('beforeinput', (e) => add(id + ' bi ' + e.inputType));
+        el.addEventListener('input', (e) => add(id + ' in ' + e.inputType));
+        el.addEventListener('keyup', (e) => add(id + ' ku ' + e.key));
+      }
+    </script>
+  </body>
+</html>
