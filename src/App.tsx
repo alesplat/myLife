@@ -814,6 +814,7 @@ export const App: React.FC = () => {
 
     const ensureActiveEditorVisible = (smooth: boolean, forceFrame: boolean) => {
       if (window.innerWidth > 768) return;
+      if ((window as unknown as { __kbNoAutoFrame?: boolean }).__kbNoAutoFrame) return;
       if (Date.now() - lastUserTouchMoveAt < 750) return;
       const domSel = window.getSelection();
       if (domSel && !domSel.isCollapsed) return;
@@ -5258,13 +5259,6 @@ export const App: React.FC = () => {
       className="app-shell"
       style={accentVars}
     >
-      {typeof window !== 'undefined' && window.location.search.includes('kbdebug=1') && (
-        <input
-          type="text"
-          defaultValue="blu app-shell uno due tre quattro"
-          style={{ width: '94%', margin: '4px auto', fontSize: 16, border: '2px solid #06f', borderRadius: 6, padding: '4px 8px', background: '#fff', zIndex: 99999 }}
-        />
-      )}
       <TopBar
         auth={auth}
         online={online}

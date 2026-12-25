@@ -134,27 +134,41 @@ if (!isPopupCallback) {
   );
 
   if (typeof window !== 'undefined' && window.location.search.includes('kbdebug=1')) {
-    const hasFix = window.location.search.includes('fix=1');
-    if (hasFix) {
-      const st = document.createElement('style');
-      st.textContent = `
-        .workspace, .giornata-sheet, .editor-sheet, .giornata-feed-scroll, .editor-body-scroll {
-          overflow-anchor: auto !important;
-          overscroll-behavior: auto !important;
-          overscroll-behavior-x: auto !important;
-          overscroll-behavior-y: auto !important;
-          -webkit-overflow-scrolling: auto !important;
-        }
-        .giornata-feed-scroll, .editor-body-scroll {
-          overflow-x: auto !important;
-        }
-      `;
-      document.head.appendChild(st);
-    }
-    const badge = document.createElement('div');
-    badge.textContent = hasFix ? 'kbdebug v17+fix' : 'kbdebug v17';
-    badge.style.cssText =
-      'position:fixed;bottom:4px;right:8px;z-index:999999;background:rgba(0,0,0,0.8);color:#8f8;font:10px monospace;padding:2px 6px;border-radius:4px;pointer-events:none;';
-    document.body.appendChild(badge);
+    const bar = document.createElement('div');
+    bar.style.cssText =
+      'position:fixed;top:4px;right:6px;z-index:999999;display:flex;gap:4px;align-items:center;';
+    const mkToggle = (label: string, onToggle: (on: boolean) => void) => {
+      let on = false;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = label;
+      btn.style.cssText =
+        'font:bold 11px system-ui;padding:4px 7px;border-radius:6px;border:1px solid #333;background:#fff;color:#111;';
+      btn.onclick = () => {
+        on = !on;
+        btn.style.background = on ? '#0a0' : '#fff';
+        btn.style.color = on ? '#fff' : '#111';
+        onToggle(on);
+      };
+      bar.appendChild(btn);
+    };
+    const stOv = document.createElement('style');
+    const stTr = document.createElement('style');
+    document.head.appendChild(stOv);
+    document.head.appendChild(stTr);
+    mkToggle('v18 NoAuto', (on) => {
+      (window as unknown as { __kbNoAutoFrame?: boolean }).__kbNoAutoFrame = on;
+    });
+    mkToggle('NoOv', (on) => {
+      stOv.textContent = on
+        ? '.giornata-feed-scroll, .editor-body-scroll { overflow: visible !important; overflow-y: visible !important; }'
+        : '';
+    });
+    mkToggle('NoTr', (on) => {
+      stTr.textContent = on
+        ? 'html.mobile-kbd-open .app-shell { transform: none !important; will-change: auto !important; position: static !important; }'
+        : '';
+    });
+    document.body.appendChild(bar);
   }
 }
