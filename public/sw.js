@@ -1,5 +1,5 @@
 const CACHE_PREFIX = `mylife-pwa:${self.registration.scope}:`;
-const CACHE_NAME = `${CACHE_PREFIX}13`;
+const CACHE_NAME = `${CACHE_PREFIX}14`;
 const ASSETS_PREFIX = new URL('./assets/', self.registration.scope).href;
 const DEV_SCOPE_PREFIX = new URL('./dev/', self.registration.scope).href;
 const MAX_CACHED_ASSETS = 80;

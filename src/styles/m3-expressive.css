@@ -8262,10 +8262,29 @@ body.is-resizing-pane iframe {
     position: sticky !important;
     top: 0 !important;
     z-index: 40 !important;
-    padding-top: max(8px, env(safe-area-inset-top));
+    padding-top: max(6px, env(safe-area-inset-top)) !important;
+    padding-bottom: 6px !important;
     background: var(--surface-sheet);
+    border-bottom: 1px solid var(--outline-subtle);
     transform: none !important;
     will-change: auto !important;
+  }
+
+  /* While keyboard is open, keep ONLY the multifunction toolbar pinned at the top
+     (preserve NoteEditor's header only while the user is actively editing its title input) */
+  html.mobile-kbd-open .giornata-sticky-header > .giornata-header-bar {
+    display: none !important;
+  }
+
+  html.mobile-kbd-open .editor-top-shutter > .editor-header:not(:focus-within) {
+    display: none !important;
+  }
+
+  html.mobile-kbd-open .editor-top-shutter > .toolbar-wrap {
+    margin-bottom: 0 !important;
+    padding-top: 2px !important;
+    padding-bottom: 2px !important;
+    border-bottom: none !important;
   }
 
   /* Extra bottom scroll space while keyboard is open so even the very last note scrolls cleanly above keyboard */
