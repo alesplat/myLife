@@ -8277,7 +8277,7 @@ body.is-resizing-pane iframe {
 
   /* While keyboard is open, keep ONLY the multifunction toolbar pinned at the top
      (preserve NoteEditor's header only while the user is actively editing its title input) */
-  html.mobile-kbd-open .giornata-sticky-header > .giornata-header-bar {
+  html.mobile-kbd-open .giornata-sticky-header .giornata-header-left {
     display: none !important;
   }
 
