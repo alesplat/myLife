@@ -3612,6 +3612,13 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                               }}
                               onChange={(e) => onPatchNote(note.id, { title: e.target.value })}
                             />
+                            {isFocused && typeof window !== 'undefined' && window.location.search.includes('kbdebug=1') && (
+                              <input
+                                type="text"
+                                defaultValue="prova dentro card uno due tre"
+                                style={{ width: '100%', fontSize: 16, border: '2px solid #e60', borderRadius: 6, padding: '4px 8px', background: '#fff' }}
+                              />
+                            )}
                             {!isBulkSelecting && <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                               {isFocused ? (
                                 <NoteQuickActions

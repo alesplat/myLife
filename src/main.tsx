@@ -148,7 +148,7 @@ if (!isPopupCallback) {
     wrap.appendChild(testInput);
     wrap.appendChild(pre);
     document.body.appendChild(wrap);
-    const lines: string[] = ['kbdebug v14 ready'];
+    const lines: string[] = ['kbdebug v15 ready'];
     let lastT = performance.now();
     const push = (m: string) => {
       const now = performance.now();
@@ -169,6 +169,7 @@ if (!isPopupCallback) {
     window.addEventListener('blur', (e) => push(`blur ${tag(e.target)}`), true);
     window.addEventListener('focus', (e) => push(`focus ${tag(e.target)}`), true);
     document.addEventListener('selectionchange', () => push(`selchg`));
+    window.addEventListener('scroll', (e) => push(`scr ${tag(e.target)}`), { capture: true, passive: true });
     window.visualViewport?.addEventListener('resize', () => push(`vv:res h=${Math.round(window.visualViewport!.height)}`));
     window.visualViewport?.addEventListener('scroll', () => push(`vv:scr top=${Math.round(window.visualViewport!.offsetTop)}`));
   }
