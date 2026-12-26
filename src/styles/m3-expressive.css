@@ -9299,11 +9299,11 @@ body.is-resizing-pane iframe {
 
 @media (max-width: 768px) {
   .tb-split-group .tb-split-main {
-    width: 31px;
+    width: 32px;
   }
 
   .tb-split-group .tb-split-caret {
-    width: 21px;
+    width: 28px;
   }
 
   .bullet-picker-menu {
@@ -10321,17 +10321,17 @@ body.is-resizing-pane iframe {
    when virtual keyboard is closed (fixes WebKit bug 254868 ~59px bottom band with black-translucent,
    where iOS reports display-mode: fullscreen or standalone and navigator.standalone = true) */
 @media (display-mode: standalone), (display-mode: fullscreen) {
-  html,
-  body,
-  #root {
+  html:not(.mobile-kbd-open),
+  html:not(.mobile-kbd-open) body,
+  html:not(.mobile-kbd-open) #root {
     height: 100vh !important;
     min-height: 100vh !important;
   }
 }
 
-html.pwa-standalone,
-html.pwa-standalone body,
-html.pwa-standalone #root {
+html.pwa-standalone:not(.mobile-kbd-open),
+html.pwa-standalone:not(.mobile-kbd-open) body,
+html.pwa-standalone:not(.mobile-kbd-open) #root {
   height: 100vh !important;
   min-height: 100vh !important;
 }

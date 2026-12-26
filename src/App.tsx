@@ -770,11 +770,17 @@ export const App: React.FC = () => {
     let prevVvHeight = vv ? vv.height : window.innerHeight;
     let kbdTimers: number[] = [];
     let frameTimers: number[] = [];
+    let docFrameTimers: number[] = [];
     let lastUserTouchMoveAt = 0;
 
     const clearFrameTimers = () => {
       frameTimers.forEach((id) => window.clearTimeout(id));
       frameTimers = [];
+    };
+
+    const clearDocFrameTimers = () => {
+      docFrameTimers.forEach((id) => window.clearTimeout(id));
+      docFrameTimers = [];
     };
 
     const getSelectionAnchorElement = (): HTMLElement | null => {
@@ -966,6 +972,61 @@ export const App: React.FC = () => {
       return null;
     };
 
+    const frameActiveCaretInDocument = () => {
+      if (!root.classList.contains('mobile-kbd-open')) return;
+      if (Date.now() - lastUserTouchMoveAt < 750) return;
+      const domSel = window.getSelection();
+      if (domSel && !domSel.isCollapsed) return;
+
+      const active = document.activeElement as HTMLElement | null;
+      if (!active) return;
+      if (
+        active.classList.contains('mobile-kbd-bridge') ||
+        active.closest('.modal-overlay, .giornata-fullscreen-body')
+      ) {
+        return;
+      }
+      if (
+        active.tagName !== 'INPUT' &&
+        active.tagName !== 'TEXTAREA' &&
+        !active.isContentEditable
+      ) {
+        return;
+      }
+
+      const rect = getCaretRect(active);
+      if (!rect || (rect.top === 0 && rect.bottom === 0 && rect.height === 0)) return;
+
+      const curVv = window.visualViewport;
+      const vvTop = curVv ? curVv.offsetTop : 0;
+      const vvHeight = curVv ? curVv.height : window.innerHeight;
+      const headerEl = document.querySelector<HTMLElement>(
+        '.giornata-sticky-header, .editor-top-shutter'
+      );
+      const headerRect =
+        headerEl && headerEl.offsetParent !== null ? headerEl.getBoundingClientRect() : null;
+      const headerHeight = headerRect && headerRect.height > 0 ? headerRect.height : 54;
+      const visibleTop = vvTop + headerHeight + 10;
+      const visibleBottom = vvTop + vvHeight - 18;
+      if (visibleBottom <= visibleTop + 24) return;
+      if (rect.top < visibleTop || rect.bottom > visibleBottom) {
+        const desiredY = visibleTop + (visibleBottom - visibleTop) * 0.38;
+        const nextY = Math.max(0, Math.round(window.scrollY + (rect.top - desiredY)));
+        if (Math.abs(nextY - window.scrollY) > 4) {
+          window.scrollTo({ top: nextY, behavior: 'auto' });
+        }
+      }
+    };
+
+    const scheduleDocCaretFrame = (delays: number[]) => {
+      clearDocFrameTimers();
+      docFrameTimers = delays.map((ms) =>
+        window.setTimeout(() => {
+          window.requestAnimationFrame(frameActiveCaretInDocument);
+        }, ms)
+      );
+    };
+
     const syncVisualViewport = () => {
       const isInstalledPwa =
         window.matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches ||
@@ -979,6 +1040,7 @@ export const App: React.FC = () => {
         prevKbdOpen = false;
         prevVvHeight = window.innerHeight;
         clearFrameTimers();
+        clearDocFrameTimers();
         return;
       }
 
@@ -987,47 +1049,36 @@ export const App: React.FC = () => {
       const heightShrank = nextHeight < prevVvHeight - 20;
 
       if (kbdOpen) {
+        root.style.setProperty('--vvh', `${nextHeight}px`);
+        root.style.setProperty('--vvt', `${Math.round(vv.offsetTop)}px`);
         if (!prevKbdOpen) {
           // Hand off nested scroller's scrollTop -> native window.scrollY with zero visual jump
           const scroller = findVisibleMobileScroller();
           const savedScrollTop = scroller ? scroller.scrollTop : 0;
           resetMobileTopBarRef.current?.();
           root.classList.add('mobile-kbd-open');
+          void document.body.offsetHeight;
           if (savedScrollTop > 0) {
             window.scrollTo(0, savedScrollTop);
           }
-          // Once switched to native document scroll, ensure the tapped note/caret sits cleanly above the keyboard
-          window.requestAnimationFrame(() => {
-            const active = document.activeElement as HTMLElement | null;
-            if (!active || active.closest('.modal-overlay, .giornata-fullscreen-body')) return;
-            const rect = getCaretRect(active);
-            const curH = window.visualViewport?.height ?? window.innerHeight;
-            const headerEl = document.querySelector<HTMLElement>(
-              '.giornata-sticky-header, .editor-top-shutter'
-            );
-            const headerBottom = headerEl ? headerEl.getBoundingClientRect().bottom : 80;
-            if (rect && (rect.top < headerBottom + 8 || rect.bottom > curH - 16)) {
-              const targetY = Math.max(
-                0,
-                Math.round(window.scrollY + rect.top - (headerBottom + (curH - headerBottom) * 0.35))
-              );
-              window.scrollTo({ top: targetY, behavior: 'auto' });
-            }
-          });
-        }
-        root.style.setProperty('--vvh', `${nextHeight}px`);
-        root.style.setProperty('--vvt', `${Math.round(vv.offsetTop)}px`);
-        if (!prevKbdOpen || heightShrank) {
+          frameActiveCaretInDocument();
+          scheduleDocCaretFrame([0, 120, 280]);
+          scheduleAutoFrame([30, 170, 340], true);
+        } else if (heightShrank) {
+          scheduleDocCaretFrame([40, 180]);
           scheduleAutoFrame([30, 170, 340], true);
         }
       } else {
+        clearDocFrameTimers();
         if (prevKbdOpen) {
           // Hand off native window.scrollY -> nested scroller's scrollTop when keyboard closes
           const savedWinY = window.scrollY;
           root.classList.remove('mobile-kbd-open');
+          void document.body.offsetHeight;
           window.scrollTo(0, 0);
           const scroller = findVisibleMobileScroller();
           if (scroller && savedWinY > 0) {
+            scroller.dataset.ignoreTopbarScrollUntil = String(performance.now() + 450);
             scroller.scrollTop = savedWinY;
           }
         } else {
@@ -1076,9 +1127,13 @@ export const App: React.FC = () => {
     const onTouchMove = (e: TouchEvent) => {
       if (window.innerWidth > 768) return;
       const t = e.target as HTMLElement | null;
-      if (t?.closest('.giornata-feed-scroll, .editor-body-scroll, .giornata-fullscreen-body')) {
+      if (
+        (root.classList.contains('mobile-kbd-open') && t?.closest('.app-shell')) ||
+        t?.closest('.giornata-feed-scroll, .editor-body-scroll, .giornata-fullscreen-body')
+      ) {
         lastUserTouchMoveAt = Date.now();
         clearFrameTimers();
+        clearDocFrameTimers();
       }
     };
 
@@ -1100,6 +1155,7 @@ export const App: React.FC = () => {
     return () => {
       kbdTimers.forEach((id) => window.clearTimeout(id));
       clearFrameTimers();
+      clearDocFrameTimers();
       vv?.removeEventListener('resize', syncVisualViewport);
       vv?.removeEventListener('scroll', syncVisualViewport);
       window.removeEventListener('resize', syncVisualViewport);

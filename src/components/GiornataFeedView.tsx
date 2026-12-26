@@ -1932,10 +1932,28 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   const cursorBannerRef = useRef<HTMLButtonElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const mobileKbdBridgeRef = useRef<HTMLTextAreaElement | null>(null);
+  const lastToolbarTouchAtRef = useRef<number>(0);
   const isPickingImageRef = useRef<boolean>(false);
   const pendingImageEditorRef = useRef<Editor | null>(null);
   const imagePickerCleanupRef = useRef<(() => void) | null>(null);
   useEffect(() => () => imagePickerCleanupRef.current?.(), []);
+
+  useEffect(() => {
+    const markToolbarInteraction = (e: Event) => {
+      const target = e.target as Element | null;
+      if (target?.closest?.('.giornata-sticky-header, [data-toolbar-popover="true"], .ai-popover-menu')) {
+        lastToolbarTouchAtRef.current = Date.now();
+      }
+    };
+    document.addEventListener('touchstart', markToolbarInteraction, { capture: true, passive: true });
+    document.addEventListener('pointerdown', markToolbarInteraction, { capture: true, passive: true });
+    document.addEventListener('mousedown', markToolbarInteraction, { capture: true, passive: true });
+    return () => {
+      document.removeEventListener('touchstart', markToolbarInteraction, true);
+      document.removeEventListener('pointerdown', markToolbarInteraction, true);
+      document.removeEventListener('mousedown', markToolbarInteraction, true);
+    };
+  }, []);
 
   const openImagePicker = useCallback(() => {
     const ed = activeEditorRef.current;
@@ -2047,7 +2065,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
       const target = e.target as HTMLElement | null;
       if (!target) return;
       if (toolbarRef.current?.contains(target)) return;
-      if (target.closest(`[data-toolbar-popover="true"], ${MODAL_DIALOG_SELECTOR}`)) return;
+      if (target.closest(`.giornata-sticky-header, [data-toolbar-popover="true"], ${MODAL_DIALOG_SELECTOR}`)) return;
       if (cursorBannerRef.current?.contains(target)) return;
       if (target.closest('.giornata-note-card') || target.closest('.giornata-event-card')) {
         return;
@@ -2349,6 +2367,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   // Persist exact scroll position on scroll and before unmounting Giornata
   const scrollSaveTimerRef = useRef<number | null>(null);
   const handleFeedScroll = useCallback(() => {
+    if (document.documentElement.classList.contains('mobile-kbd-open')) return;
     const scrollerNow = feedScrollRef.current;
     if (scrollerNow) {
       lastScrollTopRef.current = scrollerNow.scrollTop;
@@ -2603,6 +2622,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
 
     const io = new IntersectionObserver(
       (entries) => {
+        if (document.documentElement.classList.contains('mobile-kbd-open')) return;
         setVisibleMobileDays((prev) => {
           let next: Set<string> | null = null;
           for (const entry of entries) {
@@ -2691,9 +2711,11 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     (ed: Editor, _note: Note, event?: FocusEvent) => {
       if (isPickingImageRef.current) return;
       if (fullscreenNoteIdRef.current) return;
+      if (Date.now() - lastToolbarTouchAtRef.current < 650) return;
       const nextTarget = (event?.relatedTarget as Element | null) || null;
       if (nextTarget) {
         if (toolbarRef.current?.contains(nextTarget)) return;
+        if (nextTarget.closest('.giornata-sticky-header')) return;
         if (nextTarget.closest('[data-toolbar-popover="true"]')) return;
         if (nextTarget.closest('.ai-popover-menu') || nextTarget.closest('.selection-ai-bubble')) {
           return;
@@ -2702,7 +2724,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
         if (cursorBannerRef.current?.contains(nextTarget)) return;
         if (ed.view?.dom && ed.view.dom.contains(nextTarget)) return;
       } else if (
-        document.querySelector(`${MODAL_DIALOG_SELECTOR}, .ai-popover-menu`)
+        document.querySelector(`${MODAL_DIALOG_SELECTOR}, [data-toolbar-popover="true"], .ai-popover-menu`)
       ) {
         return;
       }
@@ -3236,6 +3258,8 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                               const card = e.currentTarget;
                               const noteId = linkedNote.id;
                               const leaveEventCard = (nextTarget: Node | null) => {
+                                if (Date.now() - lastToolbarTouchAtRef.current < 650) return;
+                                if (document.querySelector('[data-toolbar-popover="true"], .ai-popover-menu')) return;
                                 if (
                                   nextTarget &&
                                   (card.contains(nextTarget) ||
@@ -3243,7 +3267,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                                     cursorBannerRef.current?.contains(nextTarget) ||
                                     (nextTarget instanceof Element &&
                                       nextTarget.closest(
-                                        `[data-toolbar-popover="true"], ${MODAL_DIALOG_SELECTOR}`
+                                        `.giornata-sticky-header, [data-toolbar-popover="true"], ${MODAL_DIALOG_SELECTOR}`
                                       )))
                                 ) {
                                   return;
@@ -3535,11 +3559,13 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                             if (isPickingImageRef.current || fullscreenNoteIdRef.current === note.id) return;
                             const card = event.currentTarget;
                             const leaveCard = (nextTarget: Node | null) => {
+                              if (Date.now() - lastToolbarTouchAtRef.current < 650) return;
+                              if (document.querySelector('[data-toolbar-popover="true"], .ai-popover-menu')) return;
                               if (nextTarget && (
                                 card.contains(nextTarget) || toolbarRef.current?.contains(nextTarget) ||
                                 cursorBannerRef.current?.contains(nextTarget) ||
                                 (nextTarget instanceof Element &&
-                                  nextTarget.closest(`[data-toolbar-popover="true"], ${MODAL_DIALOG_SELECTOR}`))
+                                  nextTarget.closest(`.giornata-sticky-header, [data-toolbar-popover="true"], ${MODAL_DIALOG_SELECTOR}`))
                               )) return;
                               setFocusedNoteId((cur) => (cur === note.id ? null : cur));
                               setAutoFocusNoteId((cur) => (cur === note.id ? null : cur));
