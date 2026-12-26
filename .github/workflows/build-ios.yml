@@ -1,0 +1,62 @@
+name: Build myLife iOS (.ipa)
+
+on:
+  push:
+    branches: [ios]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout ios branch
+        uses: actions/checkout@v4
+
+      - name: Select latest available Xcode (prefer Xcode 26+)
+        run: |
+          echo "Available Xcode installations:"
+          ls -d /Applications/Xcode*.app || true
+          BEST_XCODE=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$BEST_XCODE" ]; then
+            echo "Selecting $BEST_XCODE"
+            sudo xcode-select -s "$BEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned iOS Release .app
+        run: |
+          xcodebuild \
+            -project myLife.xcodeproj \
+            -scheme myLife \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package unsigned myLife.ipa (for AltStore / SideStore / Sideloadly)
+        run: |
+          mkdir -p build/Payload
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/myLife.app build/Payload/
+          cd build
+          zip -r -y myLife-iOS-unsigned.ipa Payload
+          ls -lh myLife-iOS-unsigned.ipa
+
+      - name: Upload myLife-iOS-unsigned.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: myLife-iOS-unsigned-ipa
+          path: build/myLife-iOS-unsigned.ipa
+          retention-days: 30

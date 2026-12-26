@@ -1,0 +1,18 @@
+# Xcode & Swift
+.DS_Store
+*.xcuserstate
+*.xcuserdata
+xcuserdata/
+DerivedData/
+build/
+.build/
+*.ipa
+*.dSYM
+*.dSYM.zip
+myLife.xcodeproj/
+
+# Unrelated web/desktop artifacts if switching branches locally
+node_modules/
+dist/
+src-tauri/
+scripts/__pycache__/
