@@ -84,6 +84,10 @@ export const ToolbarPopover: React.FC<ToolbarPopoverProps> = ({
         top = Math.max(vpOffsetTop + margin, rect.top - Math.min(menuHeight, maxHeight) - 6);
       }
 
+      const minTop = vpOffsetTop + margin;
+      const maxTop = Math.max(minTop, vpOffsetTop + vpHeight - Math.min(menuHeight, 140) - margin);
+      top = Math.max(minTop, Math.min(top, maxTop));
+
       const nextTop = Math.round(top);
       const nextLeft = Math.round(left);
       setCoords((prev) =>
@@ -111,6 +115,10 @@ export const ToolbarPopover: React.FC<ToolbarPopoverProps> = ({
 
     updatePosition();
     schedulePosition();
+    const followUpTimers = [
+      window.setTimeout(schedulePosition, 60),
+      window.setTimeout(schedulePosition, 220),
+    ];
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined' && menuRef.current) {
       ro = new ResizeObserver(schedulePosition);
@@ -122,6 +130,7 @@ export const ToolbarPopover: React.FC<ToolbarPopoverProps> = ({
     window.visualViewport?.addEventListener('scroll', schedulePosition);
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
+      followUpTimers.forEach((id) => window.clearTimeout(id));
       ro?.disconnect();
       window.removeEventListener('resize', schedulePosition);
       window.removeEventListener('scroll', schedulePosition, true);
@@ -132,7 +141,9 @@ export const ToolbarPopover: React.FC<ToolbarPopoverProps> = ({
 
   useEffect(() => {
     if (!open) return;
+    const openedAt = performance.now();
     const onOutside = (e: MouseEvent | TouchEvent) => {
+      if (performance.now() - openedAt < 120) return;
       const target = e.target as Node | null;
       if (!target) return;
       if (anchorRef.current?.contains(target)) return;
@@ -181,6 +192,7 @@ export const ToolbarPopover: React.FC<ToolbarPopoverProps> = ({
         maxHeight: coords.maxHeight,
         overflowY: 'auto',
         zIndex: 4000,
+        pointerEvents: 'auto',
         visibility: coords.ready ? 'visible' : 'hidden',
       }}
     >

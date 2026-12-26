@@ -8,18 +8,46 @@ interface ScrollJumpButtonProps {
 
 type Direction = 'down' | 'up' | null;
 
+function isDocMode(): boolean {
+  return (
+    typeof document !== 'undefined' &&
+    document.documentElement.classList.contains('mobile-doc-scroll')
+  );
+}
+
 /**
  * Floating button shown on long notes: while scrolling down it offers a jump
  * to the bottom, while scrolling up it offers a jump to the top.
  */
 export const ScrollJumpButton: React.FC<ScrollJumpButtonProps> = React.memo(({ scrollRef, resetKey }) => {
   const [direction, setDirection] = useState<Direction>(null);
-  const [pos, setPos] = useState<{ right: number; bottom: number }>({ right: 24, bottom: 24 });
+  const [pos, setPos] = useState<{ right: number; bottom: number; docMode: boolean }>({
+    right: 24,
+    bottom: 24,
+    docMode: false,
+  });
   const lastTop = useRef(0);
   const directionRef = useRef<Direction>(null);
   const hideTimer = useRef<number | undefined>(undefined);
   const programmaticScrollRef = useRef(false);
   const programmaticTimer = useRef<number | undefined>(undefined);
+
+  const getContentBottomMaxScroll = (el: HTMLElement): number => {
+    if (!isDocMode()) {
+      return Math.max(0, el.scrollHeight - el.clientHeight);
+    }
+    const docMax = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+    const prose = el.querySelector('.ProseMirror') as HTMLElement | null;
+    if (prose) {
+      const proseRect = prose.getBoundingClientRect();
+      if (proseRect.height > 0) {
+        const proseBottomDoc = window.scrollY + proseRect.bottom;
+        const contentMax = Math.max(0, Math.round(proseBottomDoc - window.innerHeight + 56));
+        return Math.min(docMax, contentMax);
+      }
+    }
+    return docMax;
+  };
 
   useEffect(() => {
     directionRef.current = null;
@@ -28,25 +56,36 @@ export const ScrollJumpButton: React.FC<ScrollJumpButtonProps> = React.memo(({ s
     window.clearTimeout(programmaticTimer.current);
     const el = scrollRef.current;
     if (!el) return;
-    lastTop.current = el.scrollTop;
 
-    let scrollRaf = 0;
+    const getTop = () => (isDocMode() ? window.scrollY : el.scrollTop);
+    const getClientH = () => (isDocMode() ? window.innerHeight : el.clientHeight);
+
+    lastTop.current = getTop();
+
     let resizeRaf = 0;
 
     const clearProgrammatic = () => {
       programmaticScrollRef.current = false;
       window.clearTimeout(programmaticTimer.current);
-      lastTop.current = el.scrollTop;
+      lastTop.current = getTop();
     };
 
     const updatePos = () => {
+      if (isDocMode()) {
+        setPos((prev) =>
+          prev.docMode && prev.right === 16 && prev.bottom === 20
+            ? prev
+            : { right: 16, bottom: 20, docMode: true }
+        );
+        return;
+      }
       const r = el.getBoundingClientRect();
       const nextRight = Math.round(Math.max(8, window.innerWidth - r.right + 20));
       const nextBottom = Math.round(Math.max(8, window.innerHeight - r.bottom + 20));
       setPos((prev) =>
-        prev.right === nextRight && prev.bottom === nextBottom
+        !prev.docMode && prev.right === nextRight && prev.bottom === nextBottom
           ? prev
-          : { right: nextRight, bottom: nextBottom }
+          : { right: nextRight, bottom: nextBottom, docMode: false }
       );
     };
 
@@ -58,11 +97,17 @@ export const ScrollJumpButton: React.FC<ScrollJumpButtonProps> = React.memo(({ s
     };
 
     const processScroll = () => {
-      scrollRaf = 0;
-      const top = el.scrollTop;
+      if (document.documentElement.classList.contains('mobile-kbd-open')) {
+        window.clearTimeout(hideTimer.current);
+        setNextDirection(null);
+        lastTop.current = getTop();
+        return;
+      }
+      const top = getTop();
       const delta = top - lastTop.current;
       lastTop.current = top;
-      const maxScroll = el.scrollHeight - el.clientHeight;
+      const clientH = getClientH();
+      const maxScroll = getContentBottomMaxScroll(el);
       if (programmaticScrollRef.current) {
         if (top <= 4 || top >= maxScroll - 4) {
           clearProgrammatic();
@@ -70,7 +115,7 @@ export const ScrollJumpButton: React.FC<ScrollJumpButtonProps> = React.memo(({ s
         return;
       }
       // Only for long notes (more than ~1.5 screens of content)
-      if (maxScroll < el.clientHeight * 0.5 || Math.abs(delta) < 2) return;
+      if (maxScroll < clientH * 0.5 || Math.abs(delta) < 2) return;
       const nextDir: Direction =
         delta > 0 ? (top >= maxScroll - 4 ? null : 'down') : top <= 4 ? null : 'up';
       if (nextDir && directionRef.current === null) {
@@ -83,9 +128,12 @@ export const ScrollJumpButton: React.FC<ScrollJumpButtonProps> = React.memo(({ s
       }
     };
 
-    const onScroll = () => {
-      if (scrollRaf) return;
-      scrollRaf = window.requestAnimationFrame(processScroll);
+    const onElScroll = () => {
+      if (!isDocMode()) processScroll();
+    };
+
+    const onWinScroll = () => {
+      if (isDocMode()) processScroll();
     };
 
     const onResize = () => {
@@ -96,18 +144,23 @@ export const ScrollJumpButton: React.FC<ScrollJumpButtonProps> = React.memo(({ s
       });
     };
 
-    el.addEventListener('scroll', onScroll, { passive: true });
+    el.addEventListener('scroll', onElScroll, { passive: true });
     el.addEventListener('scrollend', clearProgrammatic, { passive: true });
     el.addEventListener('wheel', clearProgrammatic, { passive: true });
     el.addEventListener('touchstart', clearProgrammatic, { passive: true });
+    window.addEventListener('scroll', onWinScroll, { passive: true });
+    window.addEventListener('scrollend', clearProgrammatic, { passive: true });
+    window.addEventListener('touchstart', clearProgrammatic, { passive: true });
     window.addEventListener('resize', onResize, { passive: true });
     return () => {
-      if (scrollRaf) window.cancelAnimationFrame(scrollRaf);
       if (resizeRaf) window.cancelAnimationFrame(resizeRaf);
-      el.removeEventListener('scroll', onScroll);
+      el.removeEventListener('scroll', onElScroll);
       el.removeEventListener('scrollend', clearProgrammatic);
       el.removeEventListener('wheel', clearProgrammatic);
       el.removeEventListener('touchstart', clearProgrammatic);
+      window.removeEventListener('scroll', onWinScroll);
+      window.removeEventListener('scrollend', clearProgrammatic);
+      window.removeEventListener('touchstart', clearProgrammatic);
       window.removeEventListener('resize', onResize);
       window.clearTimeout(hideTimer.current);
       window.clearTimeout(programmaticTimer.current);
@@ -121,11 +174,20 @@ export const ScrollJumpButton: React.FC<ScrollJumpButtonProps> = React.memo(({ s
     if (!el) return;
     programmaticScrollRef.current = true;
     window.clearTimeout(programmaticTimer.current);
+    const doc = isDocMode();
     programmaticTimer.current = window.setTimeout(() => {
       programmaticScrollRef.current = false;
-      if (scrollRef.current) lastTop.current = scrollRef.current.scrollTop;
+      if (scrollRef.current) {
+        lastTop.current = isDocMode() ? window.scrollY : scrollRef.current.scrollTop;
+      }
     }, 900);
-    el.scrollTo({ top: direction === 'down' ? el.scrollHeight : 0, behavior: 'smooth' });
+    if (doc) {
+      document.documentElement.dataset.ignoreTopbarScrollUntil = String(performance.now() + 900);
+      const targetTop = direction === 'down' ? getContentBottomMaxScroll(el) : 0;
+      window.scrollTo({ top: targetTop, behavior: 'smooth' });
+    } else {
+      el.scrollTo({ top: direction === 'down' ? el.scrollHeight : 0, behavior: 'smooth' });
+    }
     window.clearTimeout(hideTimer.current);
     directionRef.current = null;
     setDirection(null);
@@ -134,6 +196,7 @@ export const ScrollJumpButton: React.FC<ScrollJumpButtonProps> = React.memo(({ s
   return (
     <button
       type="button"
+      className="scroll-jump-btn"
       onClick={jump}
       onMouseDown={(e) => e.preventDefault()}
       aria-label={direction === 'down' ? 'Vai in fondo' : 'Torna in alto'}
@@ -141,7 +204,7 @@ export const ScrollJumpButton: React.FC<ScrollJumpButtonProps> = React.memo(({ s
       style={{
         position: 'fixed',
         right: pos.right,
-        bottom: pos.bottom,
+        bottom: pos.docMode ? 'max(20px, calc(env(safe-area-inset-bottom) + 14px))' : pos.bottom,
         zIndex: 50,
         width: 40,
         height: 40,

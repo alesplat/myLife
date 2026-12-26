@@ -3,7 +3,7 @@ import { exportRecoveryNote } from './utils/exportNotes';
 import type { CalendarEventLookup } from './utils/calendarCancellation';
 import { giornataCalendarRange } from './utils/calendarMonthDays';
 import { AI_PREFERENCES_SAVED_EVENT } from './services/aiPreferences';
-import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   addDays,
   format,
@@ -416,6 +416,14 @@ export const App: React.FC = () => {
       }
     };
 
+    const isDocTarget = (scroller: HTMLElement): boolean => scroller === root;
+    const getScrollTop = (scroller: HTMLElement): number =>
+      isDocTarget(scroller) ? window.scrollY : scroller.scrollTop;
+    const getMaxScroll = (scroller: HTMLElement): number =>
+      isDocTarget(scroller)
+        ? Math.max(0, root.scrollHeight - window.innerHeight)
+        : Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+
     const refreshShutterTargets = (scroller: HTMLElement | null) => {
       cachedTopBar = document.querySelector('.top-bar') as HTMLElement | null;
       cachedBanner = document.querySelector('.app-shell > .sync-reauth-banner') as HTMLElement | null;
@@ -426,7 +434,17 @@ export const App: React.FC = () => {
         currentMaxHide = MOBILE_TOPBAR_HEIGHT;
         return;
       }
-      if (scroller.classList.contains('giornata-feed-scroll')) {
+      if (isDocTarget(scroller)) {
+        const candidates = document.querySelectorAll<HTMLElement>(
+          '.giornata-sticky-header, .editor-top-shutter'
+        );
+        for (const el of candidates) {
+          if (el.getBoundingClientRect().width > 0 && getComputedStyle(el).display !== 'none') {
+            cachedSubShutter = el;
+            break;
+          }
+        }
+      } else if (scroller.classList.contains('giornata-feed-scroll')) {
         cachedSubShutter = (scroller
           .closest('.giornata-sheet')
           ?.querySelector('.giornata-sticky-header') as HTMLElement | null) ?? null;
@@ -540,13 +558,20 @@ export const App: React.FC = () => {
       ) {
         return null;
       }
+      if (root.classList.contains('mobile-doc-scroll')) {
+        if (el.closest('.giornata-feed-scroll, .editor-body-scroll')) {
+          return root;
+        }
+      }
       return el.closest(
         '.giornata-feed-scroll, .editor-body-scroll, .day-items-scroll'
       ) as HTMLElement | null;
     };
 
     const canScrollerCollapseTopBar = (scroller: HTMLElement): boolean =>
-      scroller.scrollHeight > scroller.clientHeight + 20;
+      isDocTarget(scroller)
+        ? root.scrollHeight > window.innerHeight + 20
+        : scroller.scrollHeight > scroller.clientHeight + 20;
 
     const scheduleSnapSettle = (scroller: HTMLElement) => {
       clearSnapTimer();
@@ -561,7 +586,7 @@ export const App: React.FC = () => {
           if (hidePx < currentMaxHide) writeShutterTransform(currentMaxHide);
           return;
         }
-        if (lastDirection < 0 && scroller.scrollTop <= 16) {
+        if (lastDirection < 0 && getScrollTop(scroller) <= 16) {
           glideTo(0, 200);
         } else if (lastDirection > 0) {
           glideTo(hidePx >= currentMaxHide * 0.28 ? currentMaxHide : 0, 200);
@@ -586,7 +611,7 @@ export const App: React.FC = () => {
         activeScroller = scroller;
         refreshShutterTargets(scroller);
       }
-      lastTopByEl.set(scroller, scroller.scrollTop);
+      lastTopByEl.set(scroller, getScrollTop(scroller));
       activeTouch = {
         scroller,
         startX: e.touches[0].clientX,
@@ -617,8 +642,8 @@ export const App: React.FC = () => {
       const fingerDy = activeTouch.lastY - y;
       activeTouch.lastY = y;
 
-      // Rescue reveal when already pinned at scrollTop === 0 with shutter hidden and user pulls down
-      if (activeTouch.scroller.scrollTop <= 1 && fingerDy < -0.5 && hidePx > 0) {
+      // Rescue reveal when already pinned at top with shutter hidden and user pulls down
+      if (getScrollTop(activeTouch.scroller) <= 1 && fingerDy < -0.5 && hidePx > 0) {
         lastDirection = -1;
         reversalAccum = 0;
         reversalDir = 0;
@@ -630,9 +655,9 @@ export const App: React.FC = () => {
       if (!activeTouch) return;
       const { scroller, lockedAxis } = activeTouch;
       activeTouch = null;
-      lastTopByEl.set(scroller, scroller.scrollTop);
+      lastTopByEl.set(scroller, getScrollTop(scroller));
       if (lockedAxis !== 'v') return;
-      if (scroller.scrollTop <= 6 && lastDirection < 0 && hidePx > 0) {
+      if (getScrollTop(scroller) <= 6 && lastDirection < 0 && hidePx > 0) {
         glideTo(0, 190);
         return;
       }
@@ -642,21 +667,30 @@ export const App: React.FC = () => {
     // Synchronous scroll-step update: runs inside WebKit's scroll rendering step right before composite,
     // keeping the GPU shutter 100% phase-locked with native 60Hz/120Hz scrolling across both finger & momentum.
     const onScroll = (e: Event) => {
-      const target = e.target;
-      if (!(target instanceof HTMLElement)) return;
+      let target: HTMLElement | null = null;
       if (
-        !target.classList.contains('giornata-feed-scroll') &&
-        !target.classList.contains('editor-body-scroll') &&
-        !target.classList.contains('day-items-scroll')
+        root.classList.contains('mobile-doc-scroll') &&
+        (e.target === document || e.target === root || e.target === window)
       ) {
-        return;
+        target = root;
+      } else if (e.target instanceof HTMLElement) {
+        if (
+          e.target.classList.contains('day-items-scroll') ||
+          (!root.classList.contains('mobile-doc-scroll') &&
+            (e.target.classList.contains('giornata-feed-scroll') ||
+              e.target.classList.contains('editor-body-scroll')))
+        ) {
+          target = e.target;
+        }
       }
+      if (!target) return;
+
       if (window.innerWidth > 768 || root.classList.contains('mobile-kbd-open')) {
         if (hidePx > 0) resetTopBar();
         return;
       }
 
-      const top = target.scrollTop;
+      const top = getScrollTop(target);
       const prevTop = lastTopByEl.get(target);
       lastTopByEl.set(target, top);
 
@@ -675,7 +709,7 @@ export const App: React.FC = () => {
       }
 
       if (prevTop === undefined) return;
-      const maxScroll = Math.max(0, target.scrollHeight - target.clientHeight);
+      const maxScroll = getMaxScroll(target);
 
       // Top overscroll / reaching very top while scrolling up -> cleanly reveal full shutter
       if (top <= 2 && prevTop > top) {
@@ -744,6 +778,7 @@ export const App: React.FC = () => {
     window.addEventListener('touchmove', onTouchMove, { passive: true });
     window.addEventListener('touchend', onTouchEnd, { passive: true });
     window.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    window.addEventListener('scroll', onScroll, { passive: true });
     window.addEventListener('scroll', onScroll, { capture: true, passive: true });
     window.addEventListener('resize', onResize);
     return () => {
@@ -756,6 +791,7 @@ export const App: React.FC = () => {
       window.removeEventListener('touchmove', onTouchMove);
       window.removeEventListener('touchend', onTouchEnd);
       window.removeEventListener('touchcancel', onTouchEnd);
+      window.removeEventListener('scroll', onScroll);
       window.removeEventListener('scroll', onScroll, { capture: true });
       window.removeEventListener('resize', onResize);
     };
@@ -766,15 +802,72 @@ export const App: React.FC = () => {
     const vv = window.visualViewport;
     const root = document.documentElement;
 
+    let docScrollMode = false;
     let prevKbdOpen = false;
     let prevVvHeight = vv ? vv.height : window.innerHeight;
+    let prevVvTop = vv ? Math.round(vv.offsetTop) : 0;
+    let pendingKbdUntil = 0;
+    let lastVvh = -1;
+    let lastVvt = -1;
     let kbdTimers: number[] = [];
     let frameTimers: number[] = [];
+    let docFrameTimers: number[] = [];
+    let exitDocScrollTimer: number | null = null;
     let lastUserTouchMoveAt = 0;
+    let lastToolbarInteractAt = 0;
+    let lastEditableTap: { el: HTMLElement; at: number } | null = null;
+
+    const BLOCK_ANCHOR_SELECTOR =
+      'p, li, h1, h2, h3, h4, blockquote, tr, .giornata-note-card, .giornata-event-card';
+    const CARD_ANCHOR_SELECTOR = '.giornata-note-card, .giornata-event-card';
 
     const clearFrameTimers = () => {
       frameTimers.forEach((id) => window.clearTimeout(id));
       frameTimers = [];
+    };
+
+    const clearDocFrameTimers = () => {
+      docFrameTimers.forEach((id) => window.clearTimeout(id));
+      docFrameTimers = [];
+    };
+
+    const clearExitDocScrollTimer = () => {
+      if (exitDocScrollTimer !== null) {
+        window.clearTimeout(exitDocScrollTimer);
+        exitDocScrollTimer = null;
+      }
+    };
+
+    const setVvVars = (vvh: number | null, vvt: number | null) => {
+      if (vvh === null) {
+        if (lastVvh !== -1) {
+          root.style.removeProperty('--vvh');
+          lastVvh = -1;
+        }
+      } else if (vvh !== lastVvh) {
+        root.style.setProperty('--vvh', `${vvh}px`);
+        lastVvh = vvh;
+      }
+
+      if (vvt === null) {
+        if (lastVvt !== -1) {
+          root.style.removeProperty('--vvt');
+          lastVvt = -1;
+        }
+      } else if (vvt !== lastVvt) {
+        root.style.setProperty('--vvt', `${vvt}px`);
+        lastVvt = vvt;
+      }
+    };
+
+    const isSheetEditable = (el: HTMLElement | null): boolean => {
+      if (!el) return false;
+      if (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !el.isContentEditable) {
+        return false;
+      }
+      if (el.classList.contains('mobile-kbd-bridge')) return false;
+      if (el.closest('.modal-overlay, .top-bar, .giornata-fullscreen-body')) return false;
+      return Boolean(el.closest('.giornata-sheet, .editor-sheet'));
     };
 
     const getSelectionAnchorElement = (): HTMLElement | null => {
@@ -783,6 +876,46 @@ export const App: React.FC = () => {
       return sel.anchorNode.nodeType === Node.ELEMENT_NODE
         ? (sel.anchorNode as HTMLElement)
         : sel.anchorNode.parentElement;
+    };
+
+    const findAnchorInScroller = (
+      scroller: HTMLElement,
+      preferredEl?: HTMLElement | null
+    ): HTMLElement | null => {
+      const selAnchor = getSelectionAnchorElement();
+      if (selAnchor && scroller.contains(selAnchor)) {
+        const block = selAnchor.closest(BLOCK_ANCHOR_SELECTOR) as HTMLElement | null;
+        const candidate = block && scroller.contains(block) ? block : selAnchor;
+        if (candidate.getBoundingClientRect().height > 0) return candidate;
+      }
+
+      if (
+        lastEditableTap &&
+        Date.now() - lastEditableTap.at < 600 &&
+        lastEditableTap.el.isConnected &&
+        scroller.contains(lastEditableTap.el)
+      ) {
+        const block = lastEditableTap.el.closest(BLOCK_ANCHOR_SELECTOR) as HTMLElement | null;
+        const candidate = block && scroller.contains(block) ? block : lastEditableTap.el;
+        if (candidate.getBoundingClientRect().height > 0) return candidate;
+      }
+
+      if (preferredEl && preferredEl.isConnected && scroller.contains(preferredEl)) {
+        const card = preferredEl.closest(CARD_ANCHOR_SELECTOR) as HTMLElement | null;
+        const candidate = card && scroller.contains(card) ? card : preferredEl;
+        if (candidate.getBoundingClientRect().height > 0) return candidate;
+      }
+
+      const fallbacks = scroller.querySelectorAll<HTMLElement>(
+        '.giornata-note-card, .giornata-event-card, .giornata-day-block, .ProseMirror > *'
+      );
+      for (const el of fallbacks) {
+        const rect = el.getBoundingClientRect();
+        if (rect.height > 0 && rect.bottom > 80 && rect.top < window.innerHeight) {
+          return el;
+        }
+      }
+      return null;
     };
 
     const getCaretRect = (active: HTMLElement): DOMRect | null => {
@@ -798,8 +931,11 @@ export const App: React.FC = () => {
           return rects[0];
         }
         const rect = range.getBoundingClientRect();
-        if (rect.height > 0 || rect.top > 0) {
+        if (rect.height > 0) {
           return rect;
+        }
+        if (rect.top > 0) {
+          return new DOMRect(rect.left, rect.top, 2, 24);
         }
         const anchorEl = getSelectionAnchorElement();
         if (anchorEl && active.contains(anchorEl)) {
@@ -966,6 +1102,162 @@ export const App: React.FC = () => {
       return null;
     };
 
+    const enterNativeDocScroll = (preferredEl?: HTMLElement | null) => {
+      if (docScrollMode || root.classList.contains('mobile-kbd-open')) return;
+      clearExitDocScrollTimer();
+
+      resetMobileTopBarRef.current?.();
+      docScrollMode = true;
+
+      if (root.classList.contains('mobile-doc-scroll')) {
+        root.classList.add('mobile-kbd-open');
+        return;
+      }
+
+      const scroller = findVisibleMobileScroller();
+      const savedScrollTop = scroller ? scroller.scrollTop : 0;
+      const anchor = scroller ? findAnchorInScroller(scroller, preferredEl) : null;
+      const beforeTop = anchor ? anchor.getBoundingClientRect().top : null;
+
+      root.classList.add('mobile-kbd-open');
+      void document.body.offsetHeight;
+
+      if (anchor && beforeTop !== null) {
+        const afterTop = anchor.getBoundingClientRect().top;
+        const targetWinY = Math.max(0, Math.round(window.scrollY + (afterTop - beforeTop)));
+        window.scrollTo(0, targetWinY);
+      } else if (savedScrollTop > 0) {
+        window.scrollTo(0, savedScrollTop);
+      }
+    };
+
+    const exitNativeDocScroll = () => {
+      clearDocFrameTimers();
+      clearExitDocScrollTimer();
+
+      if (root.classList.contains('mobile-doc-scroll')) {
+        root.dataset.ignoreTopbarScrollUntil = String(performance.now() + 500);
+        resetMobileTopBarRef.current?.();
+        docScrollMode = false;
+        pendingKbdUntil = 0;
+        root.classList.remove('mobile-kbd-open');
+        setVvVars(null, null);
+        return;
+      }
+
+      if (!docScrollMode && !root.classList.contains('mobile-kbd-open')) {
+        if (window.scrollY !== 0 || window.scrollX !== 0) {
+          window.scrollTo(0, 0);
+        }
+        setVvVars(null, null);
+        return;
+      }
+
+      const scroller = findVisibleMobileScroller();
+      const active = document.activeElement as HTMLElement | null;
+      const savedWinY = window.scrollY;
+      const anchor = scroller ? findAnchorInScroller(scroller, active) : null;
+      const beforeTop = anchor ? anchor.getBoundingClientRect().top : null;
+
+      docScrollMode = false;
+      pendingKbdUntil = 0;
+      root.classList.remove('mobile-kbd-open');
+      setVvVars(null, null);
+      void document.body.offsetHeight;
+      window.scrollTo(0, 0);
+
+      if (scroller) {
+        scroller.dataset.ignoreTopbarScrollUntil = String(performance.now() + 500);
+        if (savedWinY <= 4) {
+          scroller.scrollTop = 0;
+        } else if (anchor && beforeTop !== null) {
+          const afterTop = anchor.getBoundingClientRect().top;
+          scroller.scrollTop = Math.max(0, Math.round(scroller.scrollTop + (afterTop - beforeTop)));
+        } else {
+          scroller.scrollTop = savedWinY;
+        }
+      }
+    };
+
+    const frameActiveCaretInDocument = () => {
+      if (!root.classList.contains('mobile-kbd-open')) return;
+      if (Date.now() - lastUserTouchMoveAt < 750) return;
+      const domSel = window.getSelection();
+      if (domSel && !domSel.isCollapsed) return;
+
+      const curVv = window.visualViewport;
+      const vvTop = curVv ? curVv.offsetTop : 0;
+      const vvHeight = curVv ? curVv.height : window.innerHeight;
+      if (window.innerHeight - vvHeight <= 110) return;
+
+      const active = document.activeElement as HTMLElement | null;
+      if (!isSheetEditable(active) || !active) return;
+      if (active.closest('.editor-top-shutter, .giornata-sticky-header')) return;
+
+      const rect = getCaretRect(active);
+      if (!rect || (rect.top === 0 && rect.bottom === 0 && rect.height === 0)) return;
+
+      const headerCandidates = document.querySelectorAll<HTMLElement>(
+        '.giornata-sticky-header, .editor-top-shutter'
+      );
+      let headerBottomOnScreen = 58;
+      for (const h of headerCandidates) {
+        const cs = getComputedStyle(h);
+        if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+        const hr = h.getBoundingClientRect();
+        if (hr.height > 0 && hr.width > 0) {
+          headerBottomOnScreen = Math.max(hr.height, hr.bottom - vvTop);
+          break;
+        }
+      }
+
+      const screenTop = rect.top - vvTop;
+      const screenBottom = rect.bottom - vvTop;
+      const screenVisTop = headerBottomOnScreen + 16;
+      const screenVisBottom = vvHeight - 24;
+      const visibleBandH = screenVisBottom - screenVisTop;
+      if (visibleBandH <= 24) return;
+
+      const caretDocTop = window.scrollY + rect.top;
+      const caretDocBottom = window.scrollY + rect.bottom;
+      let nextY: number | null = null;
+
+      if (screenTop < screenVisTop) {
+        const topPad = Math.min(44, Math.round(visibleBandH * 0.22));
+        nextY = Math.max(0, Math.round(caretDocTop - vvTop - (screenVisTop + topPad)));
+      } else if (screenBottom > screenVisBottom) {
+        const breathingRoom = Math.min(56, Math.round(visibleBandH * 0.24));
+        const caretH = Math.min(Math.max(rect.height, 22), 36);
+        const targetScreenBottom = Math.max(
+          screenVisTop + caretH + 12,
+          screenVisBottom - breathingRoom
+        );
+        nextY = Math.max(0, Math.round(caretDocBottom - targetScreenBottom));
+      }
+
+      if (nextY !== null && Math.abs(nextY - window.scrollY) > 4) {
+        root.dataset.ignoreTopbarScrollUntil = String(performance.now() + 700);
+        window.scrollTo({ top: nextY, behavior: 'auto' });
+      }
+    };
+
+    const scheduleDocCaretFrame = (delays: number[]) => {
+      clearDocFrameTimers();
+      docFrameTimers = delays.map((ms) =>
+        window.setTimeout(() => {
+          frameActiveCaretInDocument();
+        }, ms)
+      );
+    };
+
+    const shouldKeepDocScrollWhileKbdClosed = (): boolean => {
+      if (performance.now() <= pendingKbdUntil) return true;
+      if (isSheetEditable(document.activeElement as HTMLElement | null)) return true;
+      if (Date.now() - lastToolbarInteractAt < 650) return true;
+      if (document.querySelector('[data-toolbar-popover="true"]')) return true;
+      return false;
+    };
+
     const syncVisualViewport = () => {
       const isInstalledPwa =
         window.matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches ||
@@ -973,83 +1265,84 @@ export const App: React.FC = () => {
       root.classList.toggle('pwa-standalone', isInstalledPwa);
 
       if (window.innerWidth > 768 || !vv) {
-        root.style.removeProperty('--vvh');
-        root.style.removeProperty('--vvt');
+        docScrollMode = false;
+        pendingKbdUntil = 0;
+        clearExitDocScrollTimer();
+        setVvVars(null, null);
         root.classList.remove('mobile-kbd-open');
         prevKbdOpen = false;
         prevVvHeight = window.innerHeight;
+        prevVvTop = 0;
         clearFrameTimers();
+        clearDocFrameTimers();
         return;
       }
 
       const nextHeight = Math.round(vv.height);
+      const nextTop = Math.round(vv.offsetTop);
       const kbdOpen = window.innerHeight - vv.height > 110;
       const heightShrank = nextHeight < prevVvHeight - 20;
+      const vvTopChanged = nextTop !== prevVvTop;
 
       if (kbdOpen) {
-        if (!prevKbdOpen) {
-          // Hand off nested scroller's scrollTop -> native window.scrollY with zero visual jump
-          const scroller = findVisibleMobileScroller();
-          const savedScrollTop = scroller ? scroller.scrollTop : 0;
-          resetMobileTopBarRef.current?.();
-          root.classList.add('mobile-kbd-open');
-          if (savedScrollTop > 0) {
-            window.scrollTo(0, savedScrollTop);
-          }
-          // Once switched to native document scroll, ensure the tapped note/caret sits cleanly above the keyboard
-          window.requestAnimationFrame(() => {
-            const active = document.activeElement as HTMLElement | null;
-            if (!active || active.closest('.modal-overlay, .giornata-fullscreen-body')) return;
-            const rect = getCaretRect(active);
-            const curH = window.visualViewport?.height ?? window.innerHeight;
-            const headerEl = document.querySelector<HTMLElement>(
-              '.giornata-sticky-header, .editor-top-shutter'
-            );
-            const headerBottom = headerEl ? headerEl.getBoundingClientRect().bottom : 80;
-            if (rect && (rect.top < headerBottom + 8 || rect.bottom > curH - 16)) {
-              const targetY = Math.max(
-                0,
-                Math.round(window.scrollY + rect.top - (headerBottom + (curH - headerBottom) * 0.35))
-              );
-              window.scrollTo({ top: targetY, behavior: 'auto' });
-            }
-          });
+        pendingKbdUntil = 0;
+        clearExitDocScrollTimer();
+        setVvVars(nextHeight, nextTop);
+        if (!docScrollMode) {
+          enterNativeDocScroll(document.activeElement as HTMLElement | null);
         }
-        root.style.setProperty('--vvh', `${nextHeight}px`);
-        root.style.setProperty('--vvt', `${Math.round(vv.offsetTop)}px`);
         if (!prevKbdOpen || heightShrank) {
+          scheduleDocCaretFrame([240, 520]);
           scheduleAutoFrame([30, 170, 340], true);
+        } else if (vvTopChanged && Date.now() - lastUserTouchMoveAt > 750) {
+          scheduleDocCaretFrame([180]);
         }
       } else {
+        clearDocFrameTimers();
         if (prevKbdOpen) {
-          // Hand off native window.scrollY -> nested scroller's scrollTop when keyboard closes
-          const savedWinY = window.scrollY;
-          root.classList.remove('mobile-kbd-open');
-          window.scrollTo(0, 0);
-          const scroller = findVisibleMobileScroller();
-          if (scroller && savedWinY > 0) {
-            scroller.scrollTop = savedWinY;
+          exitNativeDocScroll();
+        } else if (docScrollMode) {
+          if (shouldKeepDocScrollWhileKbdClosed()) {
+            setVvVars(null, nextTop);
+          } else {
+            exitNativeDocScroll();
           }
         } else {
-          root.classList.remove('mobile-kbd-open');
-          if (window.scrollY !== 0 || window.scrollX !== 0) {
+          if (!root.classList.contains('mobile-doc-scroll') && (window.scrollY !== 0 || window.scrollX !== 0)) {
             window.scrollTo(0, 0);
           }
+          // When keyboard is closed, clear --vvh/--vvt so installed iOS PWAs use true 100vh full-screen height
+          setVvVars(null, null);
         }
-        // When keyboard is closed, clear --vvh/--vvt so installed iOS PWAs use true 100vh full-screen height
-        root.style.removeProperty('--vvh');
-        root.style.removeProperty('--vvt');
         clearFrameTimers();
       }
       prevKbdOpen = kbdOpen;
       prevVvHeight = nextHeight;
+      prevVvTop = nextTop;
+    };
+
+    const onPointerOrTouchCapture = (e: Event) => {
+      if (window.innerWidth > 768) return;
+      const t = e.target as HTMLElement | null;
+      if (!t || typeof t.closest !== 'function') return;
+      if (t.closest('.giornata-sticky-header, .editor-top-shutter, [data-toolbar-popover="true"]')) {
+        lastToolbarInteractAt = Date.now();
+      } else if (t.closest('.giornata-feed-scroll, .editor-body-scroll')) {
+        lastEditableTap = { el: t, at: Date.now() };
+      }
     };
 
     const onFocusIn = (e: FocusEvent) => {
       if (window.innerWidth > 768) return;
       const t = e.target as HTMLElement | null;
       if (!t || (t.tagName !== 'INPUT' && t.tagName !== 'TEXTAREA' && !t.isContentEditable)) return;
-      if (t.classList.contains('mobile-kbd-bridge') || t.closest('.modal-overlay')) return;
+      if (t.classList.contains('mobile-kbd-bridge') || t.closest('.modal-overlay, .top-bar')) return;
+
+      if (isSheetEditable(t) && !docScrollMode) {
+        pendingKbdUntil = performance.now() + 750;
+        enterNativeDocScroll(t);
+      }
+
       kbdTimers.forEach((id) => window.clearTimeout(id));
       kbdTimers = [
         window.setTimeout(syncVisualViewport, 80),
@@ -1076,9 +1369,13 @@ export const App: React.FC = () => {
     const onTouchMove = (e: TouchEvent) => {
       if (window.innerWidth > 768) return;
       const t = e.target as HTMLElement | null;
-      if (t?.closest('.giornata-feed-scroll, .editor-body-scroll, .giornata-fullscreen-body')) {
+      if (
+        (root.classList.contains('mobile-kbd-open') && t?.closest('.app-shell')) ||
+        t?.closest('.giornata-feed-scroll, .editor-body-scroll, .giornata-fullscreen-body')
+      ) {
         lastUserTouchMoveAt = Date.now();
         clearFrameTimers();
+        clearDocFrameTimers();
       }
     };
 
@@ -1086,6 +1383,21 @@ export const App: React.FC = () => {
       if (window.innerWidth > 768) return;
       kbdTimers.forEach((id) => window.clearTimeout(id));
       kbdTimers = [window.setTimeout(syncVisualViewport, 120)];
+      if (docScrollMode && !prevKbdOpen) {
+        clearExitDocScrollTimer();
+        exitDocScrollTimer = window.setTimeout(() => {
+          exitDocScrollTimer = null;
+          if (
+            !prevKbdOpen &&
+            docScrollMode &&
+            !isSheetEditable(document.activeElement as HTMLElement | null) &&
+            Date.now() - lastToolbarInteractAt >= 650 &&
+            !document.querySelector('[data-toolbar-popover="true"]')
+          ) {
+            exitNativeDocScroll();
+          }
+        }, 240);
+      }
     };
 
     syncVisualViewport();
@@ -1093,6 +1405,8 @@ export const App: React.FC = () => {
     vv?.addEventListener('scroll', syncVisualViewport);
     window.addEventListener('resize', syncVisualViewport);
     window.addEventListener('touchmove', onTouchMove, { passive: true });
+    document.addEventListener('touchstart', onPointerOrTouchCapture, { capture: true, passive: true });
+    document.addEventListener('pointerdown', onPointerOrTouchCapture, { capture: true, passive: true });
     document.addEventListener('focusin', onFocusIn);
     document.addEventListener('focusout', onFocusOut);
     document.addEventListener('click', onEditorTap);
@@ -1100,10 +1414,14 @@ export const App: React.FC = () => {
     return () => {
       kbdTimers.forEach((id) => window.clearTimeout(id));
       clearFrameTimers();
+      clearDocFrameTimers();
+      clearExitDocScrollTimer();
       vv?.removeEventListener('resize', syncVisualViewport);
       vv?.removeEventListener('scroll', syncVisualViewport);
       window.removeEventListener('resize', syncVisualViewport);
       window.removeEventListener('touchmove', onTouchMove);
+      document.removeEventListener('touchstart', onPointerOrTouchCapture, { capture: true });
+      document.removeEventListener('pointerdown', onPointerOrTouchCapture, { capture: true });
       document.removeEventListener('focusin', onFocusIn);
       document.removeEventListener('focusout', onFocusOut);
       document.removeEventListener('click', onEditorTap);
@@ -2509,6 +2827,24 @@ export const App: React.FC = () => {
   }, [surfaceTintMode, staticSurfaceColor, activeThemeColor, theme, accentVars]);
 
   const isGiornataActive = isPinnedSection(activeSection);
+  const isMobileDocScrollView = !isTrashView && !isTodoView && (isGiornataActive || mobileEditorOpen);
+
+  useLayoutEffect(() => {
+    const syncDocScrollClass = () => {
+      const shouldEnable = window.innerWidth <= 768 && isMobileDocScrollView;
+      const root = document.documentElement;
+      const wasEnabled = root.classList.contains('mobile-doc-scroll');
+      root.classList.toggle('mobile-doc-scroll', shouldEnable);
+      if (wasEnabled && !shouldEnable && (window.scrollY !== 0 || window.scrollX !== 0)) {
+        window.scrollTo(0, 0);
+      }
+    };
+    syncDocScrollClass();
+    window.addEventListener('resize', syncDocScrollClass);
+    return () => {
+      window.removeEventListener('resize', syncDocScrollClass);
+    };
+  }, [isMobileDocScrollView]);
 
   const mobileTopBarViewKey = `${activeEnvironment.id}|${isTrashView ? 'trash' : isTodoView ? 'todo' : activeSection.id}|${mobileNavOpen ? 'nav' : ''}|${mobileEditorOpen ? 'ed' : ''}|${isGiornataActive || isTodoView || isTrashView ? '' : (activeNoteId ?? '')}`;
   useEffect(() => {
