@@ -673,40 +673,40 @@ public enum IdGenerator {
 }
 
 public enum DateHelpers {
-    private static let isoFormatter: ISO8601DateFormatter = {
+    private static var isoFormatter: ISO8601DateFormatter {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return f
-    }()
+    }
 
-    private static let dayFormatter: DateFormatter = {
+    private static var dayFormatter: DateFormatter {
         let f = DateFormatter()
         f.calendar = Calendar(identifier: .gregorian)
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd"
         return f
-    }()
+    }
 
-    private static let italianLongFormatter: DateFormatter = {
+    private static var italianLongFormatter: DateFormatter {
         let f = DateFormatter()
         f.locale = Locale(identifier: "it_IT")
         f.dateFormat = "EEEE d MMMM yyyy"
         return f
-    }()
+    }
 
-    private static let italianShortFormatter: DateFormatter = {
+    private static var italianShortFormatter: DateFormatter {
         let f = DateFormatter()
         f.locale = Locale(identifier: "it_IT")
         f.dateFormat = "EEE d MMM"
         return f
-    }()
+    }
 
-    private static let timeFormatter: DateFormatter = {
+    private static var timeFormatter: DateFormatter {
         let f = DateFormatter()
         f.locale = Locale(identifier: "it_IT")
         f.dateFormat = "HH:mm"
         return f
-    }()
+    }
 
     public static func nowIso() -> String {
         isoFormatter.string(from: Date())
