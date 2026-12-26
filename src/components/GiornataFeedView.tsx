@@ -120,6 +120,29 @@ function timeSortKey(raw: string | undefined | null): number {
 const NOTE_PREVIEW_HEIGHT = 248;
 const MAX_RECENT_LIVE_EDITORS = 4;
 
+function isMobileDocScroll(): boolean {
+  return (
+    typeof document !== 'undefined' &&
+    document.documentElement.classList.contains('mobile-doc-scroll')
+  );
+}
+
+function getFeedScrollY(scroller: HTMLElement | null | undefined): number {
+  return isMobileDocScroll() ? window.scrollY : (scroller ? scroller.scrollTop : 0);
+}
+
+function setFeedScrollY(scroller: HTMLElement | null | undefined, y: number): void {
+  const until = String(performance.now() + 500);
+  document.documentElement.dataset.ignoreTopbarScrollUntil = until;
+  if (scroller) scroller.dataset.ignoreTopbarScrollUntil = until;
+  const clamped = Math.max(0, Math.round(y));
+  if (isMobileDocScroll()) {
+    window.scrollTo(0, clamped);
+  } else if (scroller) {
+    scroller.scrollTop = clamped;
+  }
+}
+
 /**
  * Notes containing custom React NodeViews with absolute positioning, crops,
  * code syntax highlighting, or embedded date blocks mount TipTap directly so
@@ -441,7 +464,7 @@ const FeedNoteStaticPreview: React.FC<FeedNoteStaticPreviewProps> = React.memo((
 
   const getFeedScrollTop = (el: HTMLElement | null): number => {
     const scroller = el?.closest('.giornata-feed-scroll') as HTMLElement | null;
-    return scroller ? scroller.scrollTop : 0;
+    return getFeedScrollY(scroller);
   };
 
   const activateFromTarget = (target: HTMLElement, clientX: number, clientY: number, event?: React.PointerEvent<HTMLDivElement>) => {
@@ -600,12 +623,10 @@ const FeedNoteBody: React.FC<FeedNoteBodyProps> = React.memo(({
     const stickyHeader = card.closest('.giornata-sheet')?.querySelector('.giornata-sticky-header');
     const feedTop = feed.getBoundingClientRect().top;
     const visualTop = stickyHeader
-      ? Math.max(feedTop, stickyHeader.getBoundingClientRect().bottom)
-      : feedTop;
-    if (feed instanceof HTMLElement) {
-      feed.dataset.ignoreTopbarScrollUntil = String(performance.now() + 450);
-    }
-    feed.scrollTop += card.getBoundingClientRect().top - visualTop - headerHeight - 8;
+      ? Math.max(isMobileDocScroll() ? 0 : feedTop, stickyHeader.getBoundingClientRect().bottom)
+      : (isMobileDocScroll() ? 0 : feedTop);
+    const delta = card.getBoundingClientRect().top - visualTop - headerHeight - 8;
+    setFeedScrollY(feed instanceof HTMLElement ? feed : null, getFeedScrollY(feed instanceof HTMLElement ? feed : null) + delta);
   }, [collapsed]);
 
   return (
@@ -2287,6 +2308,21 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
       el.scrollIntoView({ behavior: 'auto', block: 'start' });
       return;
     }
+    if (isMobileDocScroll()) {
+      const stickyBottom = stickyHeaderRef.current
+        ? Math.max(0, stickyHeaderRef.current.getBoundingClientRect().bottom)
+        : 0;
+      const elRect = el.getBoundingClientRect();
+      const targetTop = Math.max(0, Math.round(window.scrollY + (elRect.top - stickyBottom) - 8));
+      setFeedScrollY(scroller, targetTop);
+      lastScrollTopRef.current = targetTop;
+      writeSavedGiornataScroll(envScrollKeyRef.current, {
+        rangeStartIso: rangeWindowRef.current.start,
+        rangeEndIso: rangeWindowRef.current.end,
+        scrollTop: targetTop,
+      });
+      return;
+    }
     scroller.dataset.ignoreTopbarScrollUntil = String(performance.now() + 500);
     const scrollerRect = scroller.getBoundingClientRect();
     const stickyBottom = stickyHeaderRef.current
@@ -2311,13 +2347,11 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
       const scroller = feedScrollRef.current;
       if (scroller) {
         pendingRestoreScrollTopRef.current = null;
-        scroller.dataset.ignoreTopbarScrollUntil = String(performance.now() + 500);
-        scroller.scrollTop = savedTop;
+        setFeedScrollY(scroller, savedTop);
         lastScrollTopRef.current = savedTop;
         requestAnimationFrame(() => {
           if (feedScrollRef.current) {
-            feedScrollRef.current.dataset.ignoreTopbarScrollUntil = String(performance.now() + 500);
-            feedScrollRef.current.scrollTop = savedTop;
+            setFeedScrollY(feedScrollRef.current, savedTop);
             lastScrollTopRef.current = savedTop;
           }
         });
@@ -2368,26 +2402,31 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
   const scrollSaveTimerRef = useRef<number | null>(null);
   const handleFeedScroll = useCallback(() => {
     if (document.documentElement.classList.contains('mobile-kbd-open')) return;
-    const scrollerNow = feedScrollRef.current;
-    if (scrollerNow) {
-      lastScrollTopRef.current = scrollerNow.scrollTop;
-    }
+    const currentY = getFeedScrollY(feedScrollRef.current);
+    lastScrollTopRef.current = currentY;
     if (scrollSaveTimerRef.current !== null) {
       window.clearTimeout(scrollSaveTimerRef.current);
     }
     scrollSaveTimerRef.current = window.setTimeout(() => {
       scrollSaveTimerRef.current = null;
       if (document.documentElement.classList.contains('mobile-kbd-open')) return;
-      const scroller = feedScrollRef.current;
-      if (!scroller) return;
-      lastScrollTopRef.current = scroller.scrollTop;
+      const savedY = getFeedScrollY(feedScrollRef.current);
+      lastScrollTopRef.current = savedY;
       writeSavedGiornataScroll(envScrollKeyRef.current, {
         rangeStartIso: rangeWindowRef.current.start,
         rangeEndIso: rangeWindowRef.current.end,
-        scrollTop: scroller.scrollTop,
+        scrollTop: savedY,
       });
     }, 280);
   }, []);
+
+  useEffect(() => {
+    const onWinScroll = () => {
+      if (isMobileDocScroll()) handleFeedScroll();
+    };
+    window.addEventListener('scroll', onWinScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onWinScroll);
+  }, [handleFeedScroll]);
 
   useEffect(() => {
     return () => {
@@ -2397,7 +2436,9 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
       if (jumpRetryTimerRef.current !== null) {
         window.clearTimeout(jumpRetryTimerRef.current);
       }
-      const scrollTop = feedScrollRef.current?.scrollTop ?? lastScrollTopRef.current;
+      const scrollTop = feedScrollRef.current
+        ? getFeedScrollY(feedScrollRef.current)
+        : lastScrollTopRef.current;
       writeSavedGiornataScroll(envScrollKeyRef.current, {
         rangeStartIso: rangeWindowRef.current.start,
         rangeEndIso: rangeWindowRef.current.end,
@@ -2643,7 +2684,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
         });
       },
       {
-        root: rootEl,
+        root: isMobileDocScroll() ? null : rootEl,
         rootMargin: '420px 0px 420px 0px',
         threshold: 0,
       }
@@ -2877,6 +2918,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     const header = stickyHeaderRef.current;
     if (!sheet || !header) return;
     const syncHeaderHeight = () => {
+      if (document.documentElement.classList.contains('mobile-kbd-open')) return;
       const h = Math.round(header.getBoundingClientRect().height);
       if (h > 0) {
         sheet.style.setProperty('--giornata-header-h', `${h}px`);

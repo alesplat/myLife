@@ -3,7 +3,7 @@ import { exportRecoveryNote } from './utils/exportNotes';
 import type { CalendarEventLookup } from './utils/calendarCancellation';
 import { giornataCalendarRange } from './utils/calendarMonthDays';
 import { AI_PREFERENCES_SAVED_EVENT } from './services/aiPreferences';
-import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   addDays,
   format,
@@ -416,6 +416,14 @@ export const App: React.FC = () => {
       }
     };
 
+    const isDocTarget = (scroller: HTMLElement): boolean => scroller === root;
+    const getScrollTop = (scroller: HTMLElement): number =>
+      isDocTarget(scroller) ? window.scrollY : scroller.scrollTop;
+    const getMaxScroll = (scroller: HTMLElement): number =>
+      isDocTarget(scroller)
+        ? Math.max(0, root.scrollHeight - window.innerHeight)
+        : Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+
     const refreshShutterTargets = (scroller: HTMLElement | null) => {
       cachedTopBar = document.querySelector('.top-bar') as HTMLElement | null;
       cachedBanner = document.querySelector('.app-shell > .sync-reauth-banner') as HTMLElement | null;
@@ -426,7 +434,17 @@ export const App: React.FC = () => {
         currentMaxHide = MOBILE_TOPBAR_HEIGHT;
         return;
       }
-      if (scroller.classList.contains('giornata-feed-scroll')) {
+      if (isDocTarget(scroller)) {
+        const candidates = document.querySelectorAll<HTMLElement>(
+          '.giornata-sticky-header, .editor-top-shutter'
+        );
+        for (const el of candidates) {
+          if (el.getBoundingClientRect().width > 0 && getComputedStyle(el).display !== 'none') {
+            cachedSubShutter = el;
+            break;
+          }
+        }
+      } else if (scroller.classList.contains('giornata-feed-scroll')) {
         cachedSubShutter = (scroller
           .closest('.giornata-sheet')
           ?.querySelector('.giornata-sticky-header') as HTMLElement | null) ?? null;
@@ -540,13 +558,20 @@ export const App: React.FC = () => {
       ) {
         return null;
       }
+      if (root.classList.contains('mobile-doc-scroll')) {
+        if (el.closest('.giornata-feed-scroll, .editor-body-scroll')) {
+          return root;
+        }
+      }
       return el.closest(
         '.giornata-feed-scroll, .editor-body-scroll, .day-items-scroll'
       ) as HTMLElement | null;
     };
 
     const canScrollerCollapseTopBar = (scroller: HTMLElement): boolean =>
-      scroller.scrollHeight > scroller.clientHeight + 20;
+      isDocTarget(scroller)
+        ? root.scrollHeight > window.innerHeight + 20
+        : scroller.scrollHeight > scroller.clientHeight + 20;
 
     const scheduleSnapSettle = (scroller: HTMLElement) => {
       clearSnapTimer();
@@ -561,7 +586,7 @@ export const App: React.FC = () => {
           if (hidePx < currentMaxHide) writeShutterTransform(currentMaxHide);
           return;
         }
-        if (lastDirection < 0 && scroller.scrollTop <= 16) {
+        if (lastDirection < 0 && getScrollTop(scroller) <= 16) {
           glideTo(0, 200);
         } else if (lastDirection > 0) {
           glideTo(hidePx >= currentMaxHide * 0.28 ? currentMaxHide : 0, 200);
@@ -586,7 +611,7 @@ export const App: React.FC = () => {
         activeScroller = scroller;
         refreshShutterTargets(scroller);
       }
-      lastTopByEl.set(scroller, scroller.scrollTop);
+      lastTopByEl.set(scroller, getScrollTop(scroller));
       activeTouch = {
         scroller,
         startX: e.touches[0].clientX,
@@ -617,8 +642,8 @@ export const App: React.FC = () => {
       const fingerDy = activeTouch.lastY - y;
       activeTouch.lastY = y;
 
-      // Rescue reveal when already pinned at scrollTop === 0 with shutter hidden and user pulls down
-      if (activeTouch.scroller.scrollTop <= 1 && fingerDy < -0.5 && hidePx > 0) {
+      // Rescue reveal when already pinned at top with shutter hidden and user pulls down
+      if (getScrollTop(activeTouch.scroller) <= 1 && fingerDy < -0.5 && hidePx > 0) {
         lastDirection = -1;
         reversalAccum = 0;
         reversalDir = 0;
@@ -630,9 +655,9 @@ export const App: React.FC = () => {
       if (!activeTouch) return;
       const { scroller, lockedAxis } = activeTouch;
       activeTouch = null;
-      lastTopByEl.set(scroller, scroller.scrollTop);
+      lastTopByEl.set(scroller, getScrollTop(scroller));
       if (lockedAxis !== 'v') return;
-      if (scroller.scrollTop <= 6 && lastDirection < 0 && hidePx > 0) {
+      if (getScrollTop(scroller) <= 6 && lastDirection < 0 && hidePx > 0) {
         glideTo(0, 190);
         return;
       }
@@ -642,21 +667,30 @@ export const App: React.FC = () => {
     // Synchronous scroll-step update: runs inside WebKit's scroll rendering step right before composite,
     // keeping the GPU shutter 100% phase-locked with native 60Hz/120Hz scrolling across both finger & momentum.
     const onScroll = (e: Event) => {
-      const target = e.target;
-      if (!(target instanceof HTMLElement)) return;
+      let target: HTMLElement | null = null;
       if (
-        !target.classList.contains('giornata-feed-scroll') &&
-        !target.classList.contains('editor-body-scroll') &&
-        !target.classList.contains('day-items-scroll')
+        root.classList.contains('mobile-doc-scroll') &&
+        (e.target === document || e.target === root || e.target === window)
       ) {
-        return;
+        target = root;
+      } else if (e.target instanceof HTMLElement) {
+        if (
+          e.target.classList.contains('day-items-scroll') ||
+          (!root.classList.contains('mobile-doc-scroll') &&
+            (e.target.classList.contains('giornata-feed-scroll') ||
+              e.target.classList.contains('editor-body-scroll')))
+        ) {
+          target = e.target;
+        }
       }
+      if (!target) return;
+
       if (window.innerWidth > 768 || root.classList.contains('mobile-kbd-open')) {
         if (hidePx > 0) resetTopBar();
         return;
       }
 
-      const top = target.scrollTop;
+      const top = getScrollTop(target);
       const prevTop = lastTopByEl.get(target);
       lastTopByEl.set(target, top);
 
@@ -675,7 +709,7 @@ export const App: React.FC = () => {
       }
 
       if (prevTop === undefined) return;
-      const maxScroll = Math.max(0, target.scrollHeight - target.clientHeight);
+      const maxScroll = getMaxScroll(target);
 
       // Top overscroll / reaching very top while scrolling up -> cleanly reveal full shutter
       if (top <= 2 && prevTop > top) {
@@ -744,6 +778,7 @@ export const App: React.FC = () => {
     window.addEventListener('touchmove', onTouchMove, { passive: true });
     window.addEventListener('touchend', onTouchEnd, { passive: true });
     window.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    window.addEventListener('scroll', onScroll, { passive: true });
     window.addEventListener('scroll', onScroll, { capture: true, passive: true });
     window.addEventListener('resize', onResize);
     return () => {
@@ -756,6 +791,7 @@ export const App: React.FC = () => {
       window.removeEventListener('touchmove', onTouchMove);
       window.removeEventListener('touchend', onTouchEnd);
       window.removeEventListener('touchcancel', onTouchEnd);
+      window.removeEventListener('scroll', onScroll);
       window.removeEventListener('scroll', onScroll, { capture: true });
       window.removeEventListener('resize', onResize);
     };
@@ -894,8 +930,11 @@ export const App: React.FC = () => {
           return rects[0];
         }
         const rect = range.getBoundingClientRect();
-        if (rect.height > 0 || rect.top > 0) {
+        if (rect.height > 0) {
           return rect;
+        }
+        if (rect.top > 0) {
+          return new DOMRect(rect.left, rect.top, 2, 24);
         }
         const anchorEl = getSelectionAnchorElement();
         if (anchorEl && active.contains(anchorEl)) {
@@ -1066,13 +1105,19 @@ export const App: React.FC = () => {
       if (docScrollMode || root.classList.contains('mobile-kbd-open')) return;
       clearExitDocScrollTimer();
 
+      resetMobileTopBarRef.current?.();
+      docScrollMode = true;
+
+      if (root.classList.contains('mobile-doc-scroll')) {
+        root.classList.add('mobile-kbd-open');
+        return;
+      }
+
       const scroller = findVisibleMobileScroller();
       const savedScrollTop = scroller ? scroller.scrollTop : 0;
       const anchor = scroller ? findAnchorInScroller(scroller, preferredEl) : null;
       const beforeTop = anchor ? anchor.getBoundingClientRect().top : null;
 
-      resetMobileTopBarRef.current?.();
-      docScrollMode = true;
       root.classList.add('mobile-kbd-open');
       void document.body.offsetHeight;
 
@@ -1088,6 +1133,16 @@ export const App: React.FC = () => {
     const exitNativeDocScroll = () => {
       clearDocFrameTimers();
       clearExitDocScrollTimer();
+
+      if (root.classList.contains('mobile-doc-scroll')) {
+        root.dataset.ignoreTopbarScrollUntil = String(performance.now() + 500);
+        resetMobileTopBarRef.current?.();
+        docScrollMode = false;
+        pendingKbdUntil = 0;
+        root.classList.remove('mobile-kbd-open');
+        setVvVars(null, null);
+        return;
+      }
 
       if (!docScrollMode && !root.classList.contains('mobile-kbd-open')) {
         if (window.scrollY !== 0 || window.scrollX !== 0) {
@@ -1171,7 +1226,8 @@ export const App: React.FC = () => {
       }
 
       if (nextY !== null && Math.abs(nextY - window.scrollY) > 4) {
-        window.scrollTo({ top: nextY, behavior: 'smooth' });
+        root.dataset.ignoreTopbarScrollUntil = String(performance.now() + 700);
+        window.scrollTo({ top: nextY, behavior: 'auto' });
       }
     };
 
@@ -1179,7 +1235,7 @@ export const App: React.FC = () => {
       clearDocFrameTimers();
       docFrameTimers = delays.map((ms) =>
         window.setTimeout(() => {
-          window.requestAnimationFrame(frameActiveCaretInDocument);
+          frameActiveCaretInDocument();
         }, ms)
       );
     };
@@ -1224,7 +1280,7 @@ export const App: React.FC = () => {
           enterNativeDocScroll(document.activeElement as HTMLElement | null);
         }
         if (!prevKbdOpen || heightShrank) {
-          scheduleDocCaretFrame([220, 420]);
+          scheduleDocCaretFrame([120, 380]);
           scheduleAutoFrame([30, 170, 340], true);
         }
       } else {
@@ -1238,7 +1294,7 @@ export const App: React.FC = () => {
             exitNativeDocScroll();
           }
         } else {
-          if (window.scrollY !== 0 || window.scrollX !== 0) {
+          if (!root.classList.contains('mobile-doc-scroll') && (window.scrollY !== 0 || window.scrollX !== 0)) {
             window.scrollTo(0, 0);
           }
           // When keyboard is closed, clear --vvh/--vvt so installed iOS PWAs use true 100vh full-screen height
@@ -2756,6 +2812,24 @@ export const App: React.FC = () => {
   }, [surfaceTintMode, staticSurfaceColor, activeThemeColor, theme, accentVars]);
 
   const isGiornataActive = isPinnedSection(activeSection);
+  const isMobileDocScrollView = !isTrashView && !isTodoView && (isGiornataActive || mobileEditorOpen);
+
+  useLayoutEffect(() => {
+    const syncDocScrollClass = () => {
+      const shouldEnable = window.innerWidth <= 768 && isMobileDocScrollView;
+      const root = document.documentElement;
+      const wasEnabled = root.classList.contains('mobile-doc-scroll');
+      root.classList.toggle('mobile-doc-scroll', shouldEnable);
+      if (wasEnabled && !shouldEnable && (window.scrollY !== 0 || window.scrollX !== 0)) {
+        window.scrollTo(0, 0);
+      }
+    };
+    syncDocScrollClass();
+    window.addEventListener('resize', syncDocScrollClass);
+    return () => {
+      window.removeEventListener('resize', syncDocScrollClass);
+    };
+  }, [isMobileDocScrollView]);
 
   const mobileTopBarViewKey = `${activeEnvironment.id}|${isTrashView ? 'trash' : isTodoView ? 'todo' : activeSection.id}|${mobileNavOpen ? 'nav' : ''}|${mobileEditorOpen ? 'ed' : ''}|${isGiornataActive || isTodoView || isTrashView ? '' : (activeNoteId ?? '')}`;
   useEffect(() => {

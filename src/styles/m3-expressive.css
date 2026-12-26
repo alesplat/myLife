@@ -2858,8 +2858,8 @@ body.is-resizing-pane iframe {
 
 .giornata-note-card.focused {
   background: var(--surface-sheet);
-  border: 2px solid var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-container), var(--shadow-toolbar);
+  border: 1px solid var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), 0 0 0 4px var(--accent-container), var(--shadow-toolbar);
 }
 
 .giornata-note-head {
@@ -4375,15 +4375,23 @@ body.is-resizing-pane iframe {
   .giornata-header-left {
     width: 100%;
     gap: 6px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .giornata-header-left::-webkit-scrollbar {
+    display: none;
   }
 
   .giornata-title-badge {
     display: none;
   }
 
-  .giornata-cursor-banner {
-    max-width: 150px;
+  .giornata-cursor-banner,
+  .giornata-focus-pill,
+  .giornata-saved-time {
+    display: none !important;
   }
 
   .giornata-toolbar,
@@ -8223,36 +8231,48 @@ body.is-resizing-pane iframe {
 
 /* ==================== MOBILE FONT TUNING & iOS KEYBOARD TOOLBAR VISIBILITY ==================== */
 @media (max-width: 768px) {
-  /* When virtual keyboard is open on mobile: switch to native document scrolling
-     (no position:fixed + transform + nested overflow-y:auto WKChildScrollView).
-     Fixes iOS 26 WebKit cancelling hold-to-repeat Backspace inside nested scroll containers
-     and gives native Apple Notes / Google Keep typing, selection, and keyboard scrolling. */
+  /* Native document scrolling for mobile Giornata & NoteEditor (both keyboard closed and open).
+     Eliminates position:fixed/overflow-y:auto -> position:static/window.scrollY switching on tap,
+     matching Apple Notes / Google Keep typing, selection, caret framing, and iOS 26 hold-Backspace. */
+  html.mobile-doc-scroll,
   html.mobile-kbd-open {
     scroll-padding-top: calc(68px + env(safe-area-inset-top));
+    scroll-padding-bottom: 56px;
   }
 
+  html.mobile-doc-scroll,
+  html.mobile-doc-scroll body,
+  html.mobile-doc-scroll #root,
   html.mobile-kbd-open,
   html.mobile-kbd-open body,
   html.mobile-kbd-open #root {
     height: auto !important;
-    min-height: 100%;
+    min-height: 100vh !important;
+    min-height: 100dvh !important;
     overflow: visible !important;
+    overflow-x: clip !important;
   }
 
+  html.mobile-doc-scroll .app-shell,
   html.mobile-kbd-open .app-shell {
     position: static !important;
     inset: auto !important;
     height: auto !important;
-    min-height: 100%;
-    padding-top: 0;
+    min-height: 100vh !important;
+    min-height: 100dvh !important;
+    padding-top: 0 !important;
     overflow: visible !important;
     transform: none !important;
     will-change: auto !important;
   }
 
+  html.mobile-doc-scroll .workspace,
+  html.mobile-doc-scroll .giornata-sheet,
+  html.mobile-doc-scroll .editor-sheet,
   html.mobile-kbd-open .workspace,
   html.mobile-kbd-open .giornata-sheet,
   html.mobile-kbd-open .editor-sheet {
+    position: static !important;
     height: auto !important;
     overflow: visible !important;
   }
@@ -8279,6 +8299,13 @@ body.is-resizing-pane iframe {
     will-change: transform;
   }
 
+  html.mobile-kbd-open .giornata-sticky-header::before,
+  html.mobile-kbd-open .giornata-sticky-header::after,
+  html.mobile-kbd-open .editor-top-shutter::before,
+  html.mobile-kbd-open .editor-top-shutter::after {
+    display: none !important;
+  }
+
   /* While keyboard is open, keep ONLY the multifunction toolbar pinned at the top
      (preserve NoteEditor's header only while the user is actively editing its title input) */
   html.mobile-kbd-open .giornata-sticky-header .giornata-header-left {
@@ -8295,14 +8322,25 @@ body.is-resizing-pane iframe {
     border-bottom: none !important;
   }
 
-  /* Extra bottom scroll space while keyboard is open so even the very last note scrolls cleanly above keyboard */
+  /* Native document scrolling bodies: padding-top stays CONSTANT when keyboard opens/closes (zero jump!) */
+  html.mobile-doc-scroll .giornata-feed-scroll,
+  html.mobile-doc-scroll .editor-body-scroll,
   html.mobile-kbd-open .giornata-feed-scroll,
   html.mobile-kbd-open .editor-body-scroll {
     overflow: visible !important;
     overflow-y: visible !important;
     overflow-x: visible !important;
+    height: auto !important;
     -webkit-overflow-scrolling: auto !important;
-    padding-top: calc(54px + env(safe-area-inset-top)) !important;
+  }
+
+  html.mobile-doc-scroll .giornata-feed-scroll,
+  html.mobile-doc-scroll .editor-body-scroll {
+    padding-bottom: 50vh !important;
+  }
+
+  html.mobile-kbd-open .giornata-feed-scroll,
+  html.mobile-kbd-open .editor-body-scroll {
     padding-bottom: 65vh !important;
   }
 
@@ -10162,20 +10200,14 @@ body.is-resizing-pane iframe {
     --mobile-topbar-offset: 0px;
   }
 
-  /* Giornata: .giornata-feed-scroll stays 100% FIXED (never resizes, never moves) and
-     .giornata-day-header stays strictly position: sticky; top: 0 (100% native iOS WebKit pinning).
-     .giornata-sticky-header floats right under .top-bar with its exact original top-rounded card styling. */
-  html:not(.mobile-kbd-open) .giornata-sheet {
-    position: relative;
-    border-radius: 0 !important;
-    border-top: none !important;
-  }
-
-  html:not(.mobile-kbd-open) .giornata-sticky-header {
-    position: absolute !important;
-    top: max(0px, calc(var(--mobile-topbar-offset, 62px) - 1px)) !important;
-    left: -1px !important;
-    right: -1px !important;
+  /* Giornata: permanent native document scroll (html.mobile-doc-scroll).
+     .giornata-sticky-header stays permanently position: fixed right under .top-bar
+     with its exact original top-rounded card styling — zero position/overflow flips on tap! */
+  html.mobile-doc-scroll:not(.mobile-kbd-open) .giornata-sticky-header {
+    position: fixed !important;
+    top: max(0px, calc(env(safe-area-inset-top) + var(--mobile-topbar-offset, 62px) - 1px)) !important;
+    left: 10px !important;
+    right: 10px !important;
     z-index: 35 !important;
     background: var(--surface-sheet);
     border: 1px solid var(--outline-subtle) !important;
@@ -10189,8 +10221,8 @@ body.is-resizing-pane iframe {
 
   /* Paint var(--surface) strictly in the two 18px outer corner spandrels so the top corners
      match the exact original rounded card look over the scrollable sheet underneath */
-  html:not(.mobile-kbd-open) .giornata-sticky-header::before,
-  html:not(.mobile-kbd-open) .workspace.mobile-editor-open .editor-sheet:not(.giornata-sheet):not(.todo-board-view):not(.editor-sheet-fullscreen) > .editor-top-shutter::before {
+  html.mobile-doc-scroll:not(.mobile-kbd-open) .giornata-sticky-header::before,
+  html.mobile-doc-scroll:not(.mobile-kbd-open) .workspace.mobile-editor-open .editor-sheet:not(.giornata-sheet):not(.todo-board-view):not(.editor-sheet-fullscreen) > .editor-top-shutter::before {
     content: '';
     position: absolute;
     top: -1px;
@@ -10201,8 +10233,8 @@ body.is-resizing-pane iframe {
     background: radial-gradient(circle at 100% 100%, transparent 17.5px, var(--surface) 18px);
   }
 
-  html:not(.mobile-kbd-open) .giornata-sticky-header::after,
-  html:not(.mobile-kbd-open) .workspace.mobile-editor-open .editor-sheet:not(.giornata-sheet):not(.todo-board-view):not(.editor-sheet-fullscreen) > .editor-top-shutter::after {
+  html.mobile-doc-scroll:not(.mobile-kbd-open) .giornata-sticky-header::after,
+  html.mobile-doc-scroll:not(.mobile-kbd-open) .workspace.mobile-editor-open .editor-sheet:not(.giornata-sheet):not(.todo-board-view):not(.editor-sheet-fullscreen) > .editor-top-shutter::after {
     content: '';
     position: absolute;
     top: -1px;
@@ -10213,23 +10245,53 @@ body.is-resizing-pane iframe {
     background: radial-gradient(circle at 0% 100%, transparent 17.5px, var(--surface) 18px);
   }
 
-  html:not(.mobile-kbd-open) .giornata-feed-scroll {
-    padding: 0 10px calc(28px + env(safe-area-inset-bottom)) !important;
+  /* Keep padding-top constant both when keyboard is closed AND open so tapping text causes 0px jump */
+  html.mobile-doc-scroll .giornata-feed-scroll {
+    padding-left: 10px !important;
+    padding-right: 10px !important;
+    padding-top: 0 !important;
   }
 
-  html:not(.mobile-kbd-open) .giornata-feed-inner {
-    padding-top: calc(var(--mobile-topbar-offset, 62px) + var(--giornata-header-h, 100px) + 8px);
+  html.mobile-doc-scroll .giornata-feed-inner {
+    padding-top: calc(env(safe-area-inset-top) + var(--mobile-topbar-offset, 62px) + var(--giornata-header-h, 108px) + 8px);
   }
 
   /* NoteEditor (standard notes): unified tapparella shutter (title + multifunction toolbar together!)
-     identical in behavior and rounded-top card styling to Giornata */
-  html:not(.mobile-kbd-open) .workspace.mobile-editor-open .editor-sheet:not(.giornata-sheet):not(.todo-board-view):not(.editor-sheet-fullscreen) {
+     permanently position: fixed and identical in behavior and rounded-top card styling to Giornata */
+  html.mobile-doc-scroll:not(.mobile-kbd-open) .workspace.mobile-editor-open .editor-sheet:not(.giornata-sheet):not(.todo-board-view):not(.editor-sheet-fullscreen) > .editor-top-shutter {
+    position: fixed !important;
+    top: max(0px, calc(env(safe-area-inset-top) + var(--mobile-topbar-offset, 62px) - 1px)) !important;
+    left: 10px !important;
+    right: 10px !important;
+    z-index: 35 !important;
+    background: var(--surface-sheet);
+    border: 1px solid var(--outline-subtle) !important;
+    border-radius: 18px 18px 0 0 !important;
+    box-shadow: none !important;
+    transform: translate3d(0, 0px, 0);
+    will-change: transform;
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+  }
+
+  html.mobile-doc-scroll:not(.mobile-kbd-open) .workspace.mobile-editor-open .editor-sheet:not(.giornata-sheet):not(.todo-board-view):not(.editor-sheet-fullscreen) > .editor-top-shutter > .toolbar-wrap {
+    border-bottom: none !important;
+    margin-bottom: 0 !important;
+    background: transparent;
+  }
+
+  html.mobile-doc-scroll .workspace.mobile-editor-open .editor-sheet:not(.giornata-sheet):not(.todo-board-view):not(.editor-sheet-fullscreen) > .editor-body-scroll {
+    padding-top: calc(env(safe-area-inset-top) + var(--mobile-topbar-offset, 62px) + var(--editor-header-h, 136px) + 10px) !important;
+  }
+
+  /* Fallback for non-doc-scroll views just in case */
+  html:not(.mobile-doc-scroll):not(.mobile-kbd-open) .giornata-sheet {
     position: relative;
     border-radius: 0 !important;
     border-top: none !important;
   }
 
-  html:not(.mobile-kbd-open) .workspace.mobile-editor-open .editor-sheet:not(.giornata-sheet):not(.todo-board-view):not(.editor-sheet-fullscreen) > .editor-top-shutter {
+  html:not(.mobile-doc-scroll):not(.mobile-kbd-open) .giornata-sticky-header {
     position: absolute !important;
     top: max(0px, calc(var(--mobile-topbar-offset, 62px) - 1px)) !important;
     left: -1px !important;
@@ -10245,14 +10307,17 @@ body.is-resizing-pane iframe {
     -webkit-backface-visibility: hidden;
   }
 
-  html:not(.mobile-kbd-open) .workspace.mobile-editor-open .editor-sheet:not(.giornata-sheet):not(.todo-board-view):not(.editor-sheet-fullscreen) > .editor-top-shutter > .toolbar-wrap {
-    border-bottom: none !important;
-    margin-bottom: 0 !important;
-    background: transparent;
+  html:not(.mobile-doc-scroll):not(.mobile-kbd-open) .giornata-feed-scroll {
+    padding: 0 10px calc(28px + env(safe-area-inset-bottom)) !important;
   }
 
-  html:not(.mobile-kbd-open) .workspace.mobile-editor-open .editor-sheet:not(.giornata-sheet):not(.todo-board-view):not(.editor-sheet-fullscreen) > .editor-body-scroll {
-    padding-top: calc(var(--mobile-topbar-offset, 62px) + var(--editor-header-h, 136px) + 10px) !important;
+  html:not(.mobile-doc-scroll):not(.mobile-kbd-open) .giornata-feed-inner {
+    padding-top: calc(var(--mobile-topbar-offset, 62px) + var(--giornata-header-h, 108px) + 8px);
+  }
+
+  /* Keep .giornata-day-header pinning cleanly at viewport top under native document scroll */
+  html.mobile-doc-scroll .giornata-day-header {
+    top: env(safe-area-inset-top);
   }
 
   /* When tapparella is completely rolled up, let taps pass straight through to content */
@@ -10325,24 +10390,24 @@ body.is-resizing-pane iframe {
    when virtual keyboard is closed (fixes WebKit bug 254868 ~59px bottom band with black-translucent,
    where iOS reports display-mode: fullscreen or standalone and navigator.standalone = true) */
 @media (display-mode: standalone), (display-mode: fullscreen) {
-  html:not(.mobile-kbd-open),
-  html:not(.mobile-kbd-open) body,
-  html:not(.mobile-kbd-open) #root {
+  html:not(.mobile-doc-scroll):not(.mobile-kbd-open),
+  html:not(.mobile-doc-scroll):not(.mobile-kbd-open) body,
+  html:not(.mobile-doc-scroll):not(.mobile-kbd-open) #root {
     height: 100vh !important;
     min-height: 100vh !important;
   }
 }
 
-html.pwa-standalone:not(.mobile-kbd-open),
-html.pwa-standalone:not(.mobile-kbd-open) body,
-html.pwa-standalone:not(.mobile-kbd-open) #root {
+html.pwa-standalone:not(.mobile-doc-scroll):not(.mobile-kbd-open),
+html.pwa-standalone:not(.mobile-doc-scroll):not(.mobile-kbd-open) body,
+html.pwa-standalone:not(.mobile-doc-scroll):not(.mobile-kbd-open) #root {
   height: 100vh !important;
   min-height: 100vh !important;
 }
 
 @media (max-width: 768px) and (display-mode: standalone),
   (max-width: 768px) and (display-mode: fullscreen) {
-  html:not(.mobile-kbd-open) .app-shell {
+  html:not(.mobile-doc-scroll):not(.mobile-kbd-open) .app-shell {
     position: fixed !important;
     top: 0 !important;
     left: 0 !important;
@@ -10355,7 +10420,7 @@ html.pwa-standalone:not(.mobile-kbd-open) #root {
 }
 
 @media (max-width: 768px) {
-  html.pwa-standalone:not(.mobile-kbd-open) .app-shell {
+  html.pwa-standalone:not(.mobile-doc-scroll):not(.mobile-kbd-open) .app-shell {
     position: fixed !important;
     top: 0 !important;
     left: 0 !important;

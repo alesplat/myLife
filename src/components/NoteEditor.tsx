@@ -321,6 +321,7 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
     const header = editorHeaderRef.current;
     if (!sheet || !header) return;
     const syncHeaderHeight = () => {
+      if (document.documentElement.classList.contains('mobile-kbd-open')) return;
       const h = Math.round(header.getBoundingClientRect().height);
       if (h > 0) {
         sheet.style.setProperty('--editor-header-h', `${h}px`);
@@ -486,6 +487,9 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
           ) as HTMLElement | null;
           if (syncedBlock) {
             syncedBlock.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          } else if (document.documentElement.classList.contains('mobile-doc-scroll')) {
+            document.documentElement.dataset.ignoreTopbarScrollUntil = String(performance.now() + 500);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
           } else {
             container.scrollTo({ top: 0, behavior: 'smooth' });
           }
@@ -512,6 +516,11 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
     if (isJumping) return;
 
     const scrollToBottom = () => {
+      if (document.documentElement.classList.contains('mobile-doc-scroll')) {
+        document.documentElement.dataset.ignoreTopbarScrollUntil = String(performance.now() + 500);
+        window.scrollTo(0, Math.max(0, document.documentElement.scrollHeight - window.innerHeight));
+        return;
+      }
       const container = bodyScrollRef.current;
       if (!container) return;
       container.scrollTop = container.scrollHeight;
