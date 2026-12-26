@@ -2358,7 +2358,11 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
       }
       return;
     }
-    const targetIso = pendingScrollDateRef.current || pinToInitialDateRef.current;
+    const targetIso =
+      pendingScrollDateRef.current ||
+      (document.documentElement.classList.contains('mobile-kbd-open')
+        ? null
+        : pinToInitialDateRef.current);
     if (!targetIso) return;
     const el = dayRefs.current.get(targetIso);
     if (el) {

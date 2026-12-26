@@ -805,6 +805,7 @@ export const App: React.FC = () => {
     let docScrollMode = false;
     let prevKbdOpen = false;
     let prevVvHeight = vv ? vv.height : window.innerHeight;
+    let prevVvTop = vv ? Math.round(vv.offsetTop) : 0;
     let pendingKbdUntil = 0;
     let lastVvh = -1;
     let lastVvt = -1;
@@ -1196,16 +1197,23 @@ export const App: React.FC = () => {
       const rect = getCaretRect(active);
       if (!rect || (rect.top === 0 && rect.bottom === 0 && rect.height === 0)) return;
 
-      const headerEl = document.querySelector<HTMLElement>(
+      const headerCandidates = document.querySelectorAll<HTMLElement>(
         '.giornata-sticky-header, .editor-top-shutter'
       );
-      const headerRect =
-        headerEl && headerEl.offsetParent !== null ? headerEl.getBoundingClientRect() : null;
-      const headerHeight = headerRect && headerRect.height > 0 ? headerRect.height : 54;
+      let headerBottomOnScreen = 58;
+      for (const h of headerCandidates) {
+        const cs = getComputedStyle(h);
+        if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+        const hr = h.getBoundingClientRect();
+        if (hr.height > 0 && hr.width > 0) {
+          headerBottomOnScreen = Math.max(hr.height, hr.bottom - vvTop);
+          break;
+        }
+      }
 
       const screenTop = rect.top - vvTop;
       const screenBottom = rect.bottom - vvTop;
-      const screenVisTop = headerHeight + 12;
+      const screenVisTop = headerBottomOnScreen + 16;
       const screenVisBottom = vvHeight - 24;
       const visibleBandH = screenVisBottom - screenVisTop;
       if (visibleBandH <= 24) return;
@@ -1214,15 +1222,17 @@ export const App: React.FC = () => {
       const caretDocBottom = window.scrollY + rect.bottom;
       let nextY: number | null = null;
 
-      if (screenBottom > screenVisBottom) {
+      if (screenTop < screenVisTop) {
+        const topPad = Math.min(44, Math.round(visibleBandH * 0.22));
+        nextY = Math.max(0, Math.round(caretDocTop - vvTop - (screenVisTop + topPad)));
+      } else if (screenBottom > screenVisBottom) {
         const breathingRoom = Math.min(56, Math.round(visibleBandH * 0.24));
+        const caretH = Math.min(Math.max(rect.height, 22), 36);
         const targetScreenBottom = Math.max(
-          screenVisTop + Math.min(rect.height, 28) + 8,
+          screenVisTop + caretH + 12,
           screenVisBottom - breathingRoom
         );
         nextY = Math.max(0, Math.round(caretDocBottom - targetScreenBottom));
-      } else if (screenTop < screenVisTop) {
-        nextY = Math.max(0, Math.round(caretDocTop - (screenVisTop + 14)));
       }
 
       if (nextY !== null && Math.abs(nextY - window.scrollY) > 4) {
@@ -1262,6 +1272,7 @@ export const App: React.FC = () => {
         root.classList.remove('mobile-kbd-open');
         prevKbdOpen = false;
         prevVvHeight = window.innerHeight;
+        prevVvTop = 0;
         clearFrameTimers();
         clearDocFrameTimers();
         return;
@@ -1271,6 +1282,7 @@ export const App: React.FC = () => {
       const nextTop = Math.round(vv.offsetTop);
       const kbdOpen = window.innerHeight - vv.height > 110;
       const heightShrank = nextHeight < prevVvHeight - 20;
+      const vvTopChanged = nextTop !== prevVvTop;
 
       if (kbdOpen) {
         pendingKbdUntil = 0;
@@ -1280,8 +1292,10 @@ export const App: React.FC = () => {
           enterNativeDocScroll(document.activeElement as HTMLElement | null);
         }
         if (!prevKbdOpen || heightShrank) {
-          scheduleDocCaretFrame([120, 380]);
+          scheduleDocCaretFrame([240, 520]);
           scheduleAutoFrame([30, 170, 340], true);
+        } else if (vvTopChanged && Date.now() - lastUserTouchMoveAt > 750) {
+          scheduleDocCaretFrame([180]);
         }
       } else {
         clearDocFrameTimers();
@@ -1304,6 +1318,7 @@ export const App: React.FC = () => {
       }
       prevKbdOpen = kbdOpen;
       prevVvHeight = nextHeight;
+      prevVvTop = nextTop;
     };
 
     const onPointerOrTouchCapture = (e: Event) => {

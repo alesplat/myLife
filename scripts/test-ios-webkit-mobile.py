@@ -27,6 +27,8 @@ from __future__ import annotations
 
 import json
 import os
+import signal
+import socket
 import subprocess
 import sys
 import time
@@ -40,6 +42,12 @@ from playwright.sync_api import Page, sync_playwright
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PORT = 4173
 DEFAULT_URL = f"http://127.0.0.1:{PORT}/"
+
+
+def pick_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
 IPHONE_UA = (
     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) "
     "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1"
@@ -607,7 +615,7 @@ def run_tap_scenario(
     else:
         page.evaluate(f"window.__iosKbdSim.set({KBD_OPEN_VV_H}, 0, false)")
 
-    page.wait_for_timeout(550)
+    page.wait_for_timeout(700)
     s_kbd_open = read_target_state(page, target["text"], scroller_sel)
     kbd_open_layout = collect_layout_snapshot(page, f"{name}:kbd-open")
 
@@ -1167,6 +1175,221 @@ def navigate_to_note_editor(page: Page) -> bool:
         return False
 
 
+def run_overscroll_behind_tall_toolbar_test(page: Page, anchor_top: int) -> dict[str, Any]:
+    """Reproduces IMG_2267.png: Dynamic Island tall toolbar (~113px) + iOS overscrolling caret behind it."""
+    page.evaluate(
+        """(top) => {
+          if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+          window.__iosKbdSim.reset();
+          const styleId = 'pw-tall-toolbar-sim';
+          document.getElementById(styleId)?.remove();
+          const st = document.createElement('style');
+          st.id = styleId;
+          st.textContent = 'html.mobile-kbd-open .giornata-sticky-header { padding-top: 59px !important; }';
+          document.head.appendChild(st);
+          document.documentElement.dataset.ignoreTopbarScrollUntil = String(performance.now() + 500);
+          window.scrollTo(0, top);
+        }""",
+        anchor_top,
+    )
+    page.wait_for_timeout(300)
+    clear_target_markers(page)
+    target = find_target_paragraph(page, ".giornata-feed-scroll", 220, 480)
+    if not target:
+        page.evaluate("document.getElementById('pw-tall-toolbar-sim')?.remove();")
+        return {"name": "giornata:overscroll-behind-tall-toolbar", "status": "SKIP", "reason": "No target paragraph"}
+
+    page.touchscreen.tap(target["x"], target["y"])
+    page.wait_for_timeout(180)
+    # Simulate keyboard open (460px visible height) AND iOS overscrolling actual focused caret behind 114px toolbar (screenTop ~ 85px)
+    overscrolled = page.evaluate(
+        """() => {
+          const getCaret = () => {
+            const sel = window.getSelection();
+            if (!sel || !sel.rangeCount) return null;
+            const range = sel.getRangeAt(0).cloneRange();
+            range.collapse(true);
+            const rects = range.getClientRects();
+            if (rects.length && rects[0].height > 0) return rects[0];
+            const rr = range.getBoundingClientRect();
+            if (rr.height > 0) return rr;
+            const node = sel.anchorNode && sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode?.parentElement;
+            const p = node && node.closest ? node.closest('p') : node;
+            return p ? p.getBoundingClientRect() : null;
+          };
+          const r = getCaret();
+          if (!r) return null;
+          const nextWinY = Math.max(0, Math.round(window.scrollY + (r.top - 85)));
+          document.documentElement.dataset.ignoreTopbarScrollUntil = String(performance.now() + 500);
+          window.scrollTo(0, nextWinY);
+          window.__iosKbdSim.set(460, 0, true);
+          const afterR = getCaret();
+          return { forcedTop: afterR ? Math.round(afterR.top * 10) / 10 : null, winY: Math.round(window.scrollY) };
+        }"""
+    )
+    page.wait_for_timeout(650)
+    final = page.evaluate(
+        """() => {
+          const sel = window.getSelection();
+          let r = null;
+          if (sel && sel.rangeCount) {
+            const range = sel.getRangeAt(0).cloneRange();
+            range.collapse(true);
+            const rects = range.getClientRects();
+            if (rects.length && rects[0].height > 0) r = rects[0];
+            else {
+              const rr = range.getBoundingClientRect();
+              if (rr.height > 0) r = rr;
+              else {
+                const node = sel.anchorNode && sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode?.parentElement;
+                const p = node && node.closest ? node.closest('p') : node;
+                if (p) r = p.getBoundingClientRect();
+              }
+            }
+          }
+          const h = document.querySelector('.giornata-sticky-header');
+          const hr = h ? h.getBoundingClientRect() : null;
+          return {
+            rectTop: r ? Math.round(r.top * 10) / 10 : null,
+            rectBottom: r ? Math.round(r.bottom * 10) / 10 : null,
+            headerBottom: hr ? Math.round(hr.bottom * 10) / 10 : null,
+            headerHeight: hr ? Math.round(hr.height * 10) / 10 : null,
+            windowScrollY: Math.round(window.scrollY),
+            vvHeight: window.visualViewport ? window.visualViewport.height : null,
+          };
+        }"""
+    )
+    page.evaluate(
+        """() => {
+          document.getElementById('pw-tall-toolbar-sim')?.remove();
+          if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+          window.__iosKbdSim.reset();
+        }"""
+    )
+    page.wait_for_timeout(250)
+    hb = final["headerBottom"] or 113
+    ok = (
+        final["rectTop"] is not None
+        and final["rectBottom"] is not None
+        and final["rectTop"] >= hb + 10
+        and final["rectBottom"] <= 460 - 12
+    )
+    return {
+        "name": "giornata:overscroll-behind-tall-toolbar",
+        "status": "PASS" if ok else "FAIL",
+        "overscrolled": overscrolled,
+        "final": final,
+    }
+
+
+def run_scroll_jump_button_test(page: Page) -> dict[str, Any]:
+    """Verifies floating ScrollJumpButton works on mobile native document scroll (down & up)."""
+    page.evaluate(
+        """async () => {
+          if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+          window.__iosKbdSim.reset();
+          document.documentElement.dataset.ignoreTopbarScrollUntil = String(performance.now() + 500);
+          window.scrollTo(0, 0);
+          void document.documentElement.offsetHeight;
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        }"""
+    )
+    page.wait_for_timeout(350)
+    # Trigger downward scroll and flush WebKit layout/rAF so native scroll fires reliably
+    page.evaluate(
+        """async () => {
+          window.scrollTo(0, 600);
+          void document.documentElement.offsetHeight;
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        }"""
+    )
+    page.wait_for_timeout(250)
+    btn_down = page.locator('button[aria-label="Vai in fondo"]')
+    down_visible = btn_down.is_visible()
+    if not down_visible:
+        # Retry a small wheel/scroll nudge in case headless WebKit deferred the first scroll event
+        page.evaluate(
+            """async () => {
+              window.scrollTo(0, 720);
+              void document.documentElement.offsetHeight;
+              await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+            }"""
+        )
+        page.wait_for_timeout(250)
+        down_visible = btn_down.is_visible()
+    down_rect = page.evaluate(
+        """() => {
+          const b = document.querySelector('button[aria-label="Vai in fondo"]');
+          if (!b) return null;
+          const r = b.getBoundingClientRect();
+          return {
+            top: Math.round(r.top),
+            bottom: Math.round(r.bottom),
+            left: Math.round(r.left),
+            right: Math.round(r.right),
+            inViewport: r.top >= 0 && r.bottom <= window.innerHeight && r.left >= 0 && r.right <= window.innerWidth,
+          };
+        }"""
+    )
+    if not down_visible or not down_rect or not down_rect["inViewport"]:
+        return {
+            "name": "note-editor:scroll-jump-button",
+            "status": "FAIL",
+            "step": "down-button-visibility",
+            "downVisible": down_visible,
+            "downRect": down_rect,
+        }
+
+    # Tap down button and wait for smooth scroll toward note bottom
+    btn_down.tap()
+    page.wait_for_timeout(900)
+    after_down_y = page.evaluate("Math.round(window.scrollY)")
+
+    # Scroll up slightly to reveal "Torna in alto"
+    page.evaluate(
+        """async () => {
+          window.scrollTo(0, Math.max(0, window.scrollY - 250));
+          void document.documentElement.offsetHeight;
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        }"""
+    )
+    page.wait_for_timeout(250)
+    btn_up = page.locator('button[aria-label="Torna in alto"]')
+    up_visible = btn_up.is_visible()
+    if not up_visible:
+        page.evaluate(
+            """async () => {
+              window.scrollTo(0, Math.max(0, window.scrollY - 160));
+              void document.documentElement.offsetHeight;
+              await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+            }"""
+        )
+        page.wait_for_timeout(250)
+        up_visible = btn_up.is_visible()
+    if not up_visible:
+        return {
+            "name": "note-editor:scroll-jump-button",
+            "status": "FAIL",
+            "step": "up-button-visibility",
+            "afterDownY": after_down_y,
+            "upVisible": up_visible,
+        }
+
+    btn_up.tap()
+    page.wait_for_timeout(900)
+    after_up_y = page.evaluate("Math.round(window.scrollY)")
+
+    # Expect jumping down moved well past 1000px, and jumping up returned close to 0
+    ok = after_down_y > 1000 and after_up_y < after_down_y - 600
+    return {
+        "name": "note-editor:scroll-jump-button",
+        "status": "PASS" if ok else "FAIL",
+        "downRect": down_rect,
+        "afterDownY": after_down_y,
+        "afterUpY": after_up_y,
+    }
+
+
 def main() -> int:
     app_url = os.environ.get("APP_URL")
     server_proc: subprocess.Popen[str] | None = None
@@ -1174,13 +1397,16 @@ def main() -> int:
 
     try:
         if not app_url:
-            app_url = DEFAULT_URL
+            port = pick_free_port()
+            app_url = f"http://127.0.0.1:{port}/"
+            report["url"] = app_url
             server_proc = subprocess.Popen(
-                ["npx", "vite", "preview", "--port", str(PORT), "--strictPort", "--host", "127.0.0.1"],
+                ["npx", "vite", "preview", "--port", str(port), "--strictPort", "--host", "127.0.0.1"],
                 cwd=str(REPO_ROOT),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
+                start_new_session=True,
             )
             wait_for_server(app_url, timeout=20.0)
 
@@ -1328,6 +1554,9 @@ def main() -> int:
             # Toolbar popover test in Giornata
             report["suite1_toolbar_popovers"] = [run_toolbar_popover_test(page, "giornata", ".giornata-feed-scroll")]
 
+            # Regression test: IMG_2267 tall-toolbar overscroll rescue
+            report["suite4_regressions"] = [run_overscroll_behind_tall_toolbar_test(page, giornata_anchor_top)]
+
             # Suite 3: Input handlers in Giornata
             page.evaluate(
                 f"""() => {{
@@ -1355,6 +1584,7 @@ def main() -> int:
                     ]
                 )
                 report["suite1_toolbar_popovers"].append(run_toolbar_popover_test(page, "note-editor", ".editor-body-scroll"))
+                report["suite4_regressions"].append(run_scroll_jump_button_test(page))
                 report["suite3_note_editor_inputs"] = run_input_handler_suite(page, "note-editor", ".editor-body-scroll")
             else:
                 report["suite1_note_editor_closed"] = {"status": "SKIP", "reason": "Failed to open NoteEditor"}
@@ -1362,11 +1592,17 @@ def main() -> int:
             browser.close()
     finally:
         if server_proc is not None:
-            server_proc.terminate()
+            try:
+                os.killpg(os.getpgid(server_proc.pid), signal.SIGTERM)
+            except ProcessLookupError:
+                pass
             try:
                 server_proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                server_proc.kill()
+                try:
+                    os.killpg(os.getpgid(server_proc.pid), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
     # Print structured JSON report + concise summary
     print("=== FULL_JSON_REPORT_START ===")
@@ -1395,6 +1631,10 @@ def main() -> int:
     print("\n-- Toolbar Popover Submenus --")
     for pop in report.get("suite1_toolbar_popovers", []):
         print(f"  [{pop['status']}] {pop['name']} -> popover={pop.get('popover')}")
+
+    print("\n-- Regression Checks (IMG_2267 Tall Toolbar & ScrollJumpButton) --")
+    for reg in report.get("suite4_regressions", []):
+        print(f"  [{reg['status']}] {reg['name']} -> {json.dumps(reg)}")
 
     print("\n-- Tap-to-Write Scenarios --")
     for sc in report.get("suite2_tap_scenarios", []):

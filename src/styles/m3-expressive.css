@@ -8236,7 +8236,7 @@ body.is-resizing-pane iframe {
      matching Apple Notes / Google Keep typing, selection, caret framing, and iOS 26 hold-Backspace. */
   html.mobile-doc-scroll,
   html.mobile-kbd-open {
-    scroll-padding-top: calc(68px + env(safe-area-inset-top));
+    scroll-padding-top: calc(78px + env(safe-area-inset-top));
     scroll-padding-bottom: 56px;
   }
 
@@ -8278,6 +8278,10 @@ body.is-resizing-pane iframe {
   }
 
   html.mobile-kbd-open .top-bar {
+    display: none !important;
+  }
+
+  html.mobile-kbd-open .scroll-jump-btn {
     display: none !important;
   }
 
