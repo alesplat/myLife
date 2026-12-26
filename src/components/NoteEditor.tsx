@@ -247,6 +247,16 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
+
+  // Always show a note from its beginning when opened (mobile uses native window scroll,
+  // which would otherwise keep the previous note's scroll offset).
+  useLayoutEffect(() => {
+    if (bodyScrollRef.current) bodyScrollRef.current.scrollTop = 0;
+    const root = document.documentElement;
+    root.dataset.ignoreTopbarScrollUntil = String(performance.now() + 500);
+    window.scrollTo(0, 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [note.id]);
   const aiSelectionRangeRef = useRef<{ from: number; to: number } | null>(null);
   const hasAutoScrolledRef = useRef<string | null>(null);
 
