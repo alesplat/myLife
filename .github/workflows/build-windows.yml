@@ -2,7 +2,7 @@ name: Build & Release myLife Windows (.exe & .msi)
 
 on:
   push:
-    branches: [main]
+    branches: [pc]
     tags:
       - 'v*'
   workflow_dispatch:
