@@ -7886,7 +7886,7 @@ body.is-resizing-pane iframe {
 
 .mobile-kbd-bridge {
   position: fixed;
-  top: 0;
+  top: 30%;
   left: 0;
   width: 1px;
   height: 1px;
@@ -8227,6 +8227,10 @@ body.is-resizing-pane iframe {
      (no position:fixed + transform + nested overflow-y:auto WKChildScrollView).
      Fixes iOS 26 WebKit cancelling hold-to-repeat Backspace inside nested scroll containers
      and gives native Apple Notes / Google Keep typing, selection, and keyboard scrolling. */
+  html.mobile-kbd-open {
+    scroll-padding-top: calc(68px + env(safe-area-inset-top));
+  }
+
   html.mobile-kbd-open,
   html.mobile-kbd-open body,
   html.mobile-kbd-open #root {
@@ -8299,7 +8303,7 @@ body.is-resizing-pane iframe {
     overflow-x: visible !important;
     -webkit-overflow-scrolling: auto !important;
     padding-top: calc(54px + env(safe-area-inset-top)) !important;
-    padding-bottom: 52vh !important;
+    padding-bottom: 65vh !important;
   }
 
   html.mobile-kbd-open .giornata-fullscreen-body {

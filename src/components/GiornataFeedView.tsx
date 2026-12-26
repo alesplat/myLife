@@ -2377,6 +2377,7 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
     }
     scrollSaveTimerRef.current = window.setTimeout(() => {
       scrollSaveTimerRef.current = null;
+      if (document.documentElement.classList.contains('mobile-kbd-open')) return;
       const scroller = feedScrollRef.current;
       if (!scroller) return;
       lastScrollTopRef.current = scroller.scrollTop;
