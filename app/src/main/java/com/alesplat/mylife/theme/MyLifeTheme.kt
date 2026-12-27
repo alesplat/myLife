@@ -2,9 +2,7 @@ package com.alesplat.mylife.theme
 
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.MaterialExpressiveTheme
-import androidx.compose.material3.MotionScheme
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -18,10 +16,9 @@ import androidx.compose.ui.unit.sp
 import com.alesplat.mylife.models.SectionColorKey
 
 /**
- * Pure Material 3 Expressive theme using MaterialExpressiveTheme + MotionScheme.expressive()
- * with dynamic surface container tinting from the active myLife palette.
+ * Pure Material 3 Expressive theme with dynamic surface container tinting,
+ * expressive rounded/pill shapes, and expressive typography scale.
  */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun MyLifeExpressiveTheme(
     colorKey: SectionColorKey,
@@ -54,9 +51,8 @@ fun MyLifeExpressiveTheme(
         labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Bold),
     )
 
-    MaterialExpressiveTheme(
+    MaterialTheme(
         colorScheme = colorScheme,
-        motionScheme = MotionScheme.expressive(),
         shapes = expressiveShapes,
         typography = expressiveTypography,
         content = content,
