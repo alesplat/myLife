@@ -3091,7 +3091,7 @@ body.is-resizing-pane iframe {
 .giornata-fullscreen-overlay {
   position: fixed;
   inset: 0;
-  z-index: 55;
+  z-index: 120;
   background: rgba(15, 18, 22, 0.56);
   display: flex;
   align-items: center;
@@ -3102,7 +3102,7 @@ body.is-resizing-pane iframe {
 .editor-fullscreen-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 54;
+  z-index: 119;
   background: rgba(15, 18, 22, 0.56);
 }
 
@@ -3111,7 +3111,7 @@ body.is-resizing-pane iframe {
   inset: 18px;
   max-width: 1120px;
   margin: 0 auto;
-  z-index: 55;
+  z-index: 120;
   border-radius: 24px;
   border: 1px solid var(--outline);
   box-shadow: var(--shadow-modal, 0 24px 64px rgba(0, 0, 0, 0.22));
@@ -4211,14 +4211,30 @@ body.is-resizing-pane iframe {
 
 @media (max-width: 768px) {
   .node-dateSectionBlock:has(> .note-date-block.is-fullscreen) {
-    top: 0;
+    top: var(--vvt, 0px);
+    bottom: auto;
     width: 100%;
-    height: 100dvh;
+    height: var(--vvh, 100dvh);
+    z-index: 200;
   }
 
   .note-date-block.is-fullscreen > .note-date-block-inner {
     border-radius: 0;
     padding: calc(12px + env(safe-area-inset-top)) 14px calc(16px + env(safe-area-inset-bottom));
+  }
+
+  html:has(.giornata-fullscreen-overlay) .giornata-sticky-header,
+  html:has(.giornata-fullscreen-overlay) .top-bar,
+  html:has(.note-date-block.is-fullscreen) .giornata-sticky-header,
+  html:has(.note-date-block.is-fullscreen) .editor-top-shutter,
+  html:has(.note-date-block.is-fullscreen) .top-bar {
+    display: none !important;
+  }
+
+  html.mobile-kbd-open .giornata-fullscreen-overlay {
+    top: var(--vvt, 0px);
+    bottom: auto;
+    height: var(--vvh, 100dvh);
   }
 }
 
