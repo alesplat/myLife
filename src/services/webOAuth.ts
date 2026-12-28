@@ -1241,10 +1241,17 @@ export function mergeDriveUiSettings(
     });
     if (merged.some((env, index) => env !== environments[index])) environments = merged;
   }
+  const localFinanze = local.finanzeData;
+  const remoteFinanze = remote.finanzeData;
+  const finanzeData =
+    localFinanze && (!remoteFinanze || (localFinanze.updatedAt || '') > (remoteFinanze.updatedAt || ''))
+      ? localFinanze
+      : remoteFinanze;
   return {
     ...preferred,
     environments,
     aiPreferences: ai && (!remoteAi || (ai.updatedAt || '') > (remoteAi.updatedAt || '')) ? ai : remoteAi,
+    ...(finanzeData ? { finanzeData } : {}),
   };
 }
 
@@ -1556,6 +1563,7 @@ export async function webSyncGoogleDrive(
       : localUi;
     const uiSettingsChangedForUpload = !remoteUiSettings || preferLocal ||
       mergedUiSettings.aiPreferences !== remoteUiSettings.aiPreferences ||
+      mergedUiSettings.finanzeData !== remoteUiSettings.finanzeData ||
       mergedUiSettings.environments !== remoteUiSettings.environments;
 
     needsUpload =

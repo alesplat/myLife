@@ -15,6 +15,7 @@ import {
   ChevronDown,
   Layers,
   ListTodo,
+  Landmark,
   Menu,
   Palette,
   Pencil,
@@ -71,6 +72,10 @@ interface SidebarProps {
   todoColor?: SectionColorKey;
   onSelectTodo?: () => void;
   onChangeTodoColor?: (color: SectionColorKey) => void;
+  isFinanzeView?: boolean;
+  finanzeColor?: SectionColorKey;
+  onSelectFinanze?: () => void;
+  onChangeFinanzeColor?: (color: SectionColorKey) => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -109,6 +114,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   todoColor = 'teal',
   onSelectTodo,
   onChangeTodoColor,
+  isFinanzeView = false,
+  finanzeColor = 'emerald',
+  onSelectFinanze,
+  onChangeFinanzeColor,
 }) => {
   const [showEnvMenu, setShowEnvMenu] = useState(false);
   const [renamingEnvId, setRenamingEnvId] = useState<string | null>(null);
@@ -506,7 +515,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="section-list">
         {sections.map((section) => {
           const isPinned = section.isDefault || section.id === 'giornata';
-          const isActive = !isTrashView && !isTodoView && section.id === activeSectionId;
+          const isActive = !isTrashView && !isTodoView && !isFinanzeView && section.id === activeSectionId;
           const palette = SECTION_PALETTES[section.color] || SECTION_PALETTES.sage;
           const count = countFor(section.id);
           const isDragging = draggedId === section.id;
@@ -846,6 +855,81 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               onClick={(e) => {
                                 e.stopPropagation();
                                 onChangeTodoColor(pal.key);
+                                setColorMenuSectionId(null);
+                              }}
+                            >
+                              {isSelected && <Check size={11} strokeWidth={3} color="#ffffff" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+            {section.id === 'giornata' && onSelectFinanze && (() => {
+              const finanzePalette = SECTION_PALETTES[finanzeColor] || SECTION_PALETTES.emerald;
+              return (
+                <div
+                  className={`section-item finanze-sidebar-item ${isFinanzeView ? 'active' : ''}`}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
+                    onSelectFinanze();
+                    setShowExportMenu(false);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onSelectFinanze();
+                    }
+                  }}
+                >
+                  <Landmark size={15} style={{ flexShrink: 0, color: finanzePalette.dot }} />
+                  <span className="section-name">Finanze</span>
+                  {onChangeFinanzeColor && (
+                    <button
+                      type="button"
+                      data-section-menu-trigger="__finanze__"
+                      className={`section-color-btn ${colorMenuSectionId === '__finanze__' ? 'open' : ''}`}
+                      title="Cambia colore sezione"
+                      aria-label="Cambia colore per Finanze"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setColorMenuSectionId((cur) => (cur === '__finanze__' ? null : '__finanze__'));
+                      }}
+                    >
+                      <Palette size={12} />
+                    </button>
+                  )}
+
+                  {colorMenuSectionId === '__finanze__' && onChangeFinanzeColor && (
+                    <div
+                      ref={colorMenuRef}
+                      className="section-color-popover"
+                      role="dialog"
+                      aria-label="Opzioni per Finanze"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="section-color-popover-title">Colore «Finanze»</div>
+                      <div className="section-color-grid">
+                        {SECTION_COLOR_LIST.map((pal) => {
+                          const isSelected = finanzeColor === pal.key;
+                          return (
+                            <button
+                              key={pal.key}
+                              type="button"
+                              className={`section-color-swatch ${isSelected ? 'selected' : ''}`}
+                              style={{ background: pal.dot }}
+                              title={pal.label}
+                              aria-label={pal.label}
+                              aria-pressed={isSelected}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onChangeFinanzeColor(pal.key);
                                 setColorMenuSectionId(null);
                               }}
                             >

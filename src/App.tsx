@@ -57,6 +57,12 @@ import { NoteEditor, type NotePatch } from './components/NoteEditor';
 import { GiornataFeedView } from './components/GiornataFeedView';
 import { TrashView } from './components/TrashView';
 import { TodoBoardView, type CreateTodoPayload } from './components/TodoBoardView';
+import { FinanzeView } from './components/FinanzeView';
+import {
+  createDefaultFinanzeData,
+  normalizeFinanzeData,
+  type FinanzeWorkbookData,
+} from './utils/finanzeEngine';
 import {
   DEFAULT_TODO_CHECKLIST_HTML,
   getEffectiveTodoStatus,
@@ -157,6 +163,7 @@ interface CitationReturnSnapshot {
   environmentId: string;
   sectionId: string;
   isTodoView: boolean;
+  isFinanzeView?: boolean;
   isTrashView: boolean;
   selectedDateIso: string;
   activeNoteId: string | null;
@@ -177,6 +184,9 @@ export const App: React.FC = () => {
   const initialUi = useMemo(() => backend.getUiSettings(), []);
 
   const [legacyPreferences, setLegacyPreferences] = useState(initialUi);
+  const [finanzeData, setFinanzeData] = useState<FinanzeWorkbookData>(() =>
+    initialUi.finanzeData ? normalizeFinanzeData(initialUi.finanzeData) : createDefaultFinanzeData()
+  );
   const [cloudBootStage, setCloudBootStage] = useState<CloudBootStage>('booting');
   const [cloudBootError, setCloudBootError] = useState<string | null>(null);
   const [offlineBypass, setOfflineBypass] = useState<boolean>(
@@ -204,9 +214,11 @@ export const App: React.FC = () => {
   const [activeSectionId, setActiveSectionId] = useState<string>('giornata');
   const [isTrashView, setIsTrashViewRaw] = useState<boolean>(false);
   const [isTodoView, setIsTodoView] = useState<boolean>(false);
-  // Every navigation path already resets the trash view: reuse it to leave the To-Do board too.
+  const [isFinanzeView, setIsFinanzeView] = useState<boolean>(false);
+  // Every navigation path already resets the trash view: reuse it to leave To-Do and Finanze too.
   const setIsTrashView = useCallback((value: boolean) => {
     setIsTodoView(false);
+    setIsFinanzeView(false);
     setIsTrashViewRaw(value);
   }, []);
   const [selectedDateIso, setSelectedDateIso] = useState<string>(() =>
@@ -1517,6 +1529,9 @@ export const App: React.FC = () => {
 
   const applyUiSettingsToState = useCallback((ui: UiSettings) => {
     setLegacyPreferences(ui);
+    if (ui.finanzeData) {
+      setFinanzeData(normalizeFinanzeData(ui.finanzeData));
+    }
     setNoteSortModesBySection(ui.noteSortModesBySection);
     setSidebarWidth(ui.sidebarWidth);
     setNotesColWidth(ui.notesColWidth);
@@ -2785,7 +2800,12 @@ export const App: React.FC = () => {
   }, [activeEnvironment.id, activeSection.id, isTrashView]);
 
   const activeTodoColor: SectionColorKey = activeEnvironment.preferences?.todoColor || 'teal';
-  const activeThemeColor: SectionColorKey = isTodoView ? activeTodoColor : activeSection.color;
+  const activeFinanzeColor: SectionColorKey = activeEnvironment.preferences?.finanzeColor || 'emerald';
+  const activeThemeColor: SectionColorKey = isFinanzeView
+    ? activeFinanzeColor
+    : isTodoView
+    ? activeTodoColor
+    : activeSection.color;
 
   // Dynamic M3 Expressive section tonal CSS variables
   const accentVars = useMemo(() => {
@@ -2827,7 +2847,8 @@ export const App: React.FC = () => {
   }, [surfaceTintMode, staticSurfaceColor, activeThemeColor, theme, accentVars]);
 
   const isGiornataActive = isPinnedSection(activeSection);
-  const isMobileDocScrollView = !isTrashView && !isTodoView && (isGiornataActive || mobileEditorOpen);
+  const isMobileDocScrollView =
+    !isTrashView && !isTodoView && !isFinanzeView && (isGiornataActive || mobileEditorOpen);
 
   useLayoutEffect(() => {
     const syncDocScrollClass = () => {
@@ -2846,7 +2867,7 @@ export const App: React.FC = () => {
     };
   }, [isMobileDocScrollView]);
 
-  const mobileTopBarViewKey = `${activeEnvironment.id}|${isTrashView ? 'trash' : isTodoView ? 'todo' : activeSection.id}|${mobileNavOpen ? 'nav' : ''}|${mobileEditorOpen ? 'ed' : ''}|${isGiornataActive || isTodoView || isTrashView ? '' : (activeNoteId ?? '')}`;
+  const mobileTopBarViewKey = `${activeEnvironment.id}|${isTrashView ? 'trash' : isTodoView ? 'todo' : isFinanzeView ? 'finanze' : activeSection.id}|${mobileNavOpen ? 'nav' : ''}|${mobileEditorOpen ? 'ed' : ''}|${isGiornataActive || isTodoView || isFinanzeView || isTrashView ? '' : (activeNoteId ?? '')}`;
   useEffect(() => {
     resetMobileTopBarRef.current?.();
   }, [mobileTopBarViewKey]);
@@ -3917,6 +3938,7 @@ export const App: React.FC = () => {
     environmentId: activeEnvironment.id,
     sectionId: activeSectionId,
     isTodoView,
+    isFinanzeView,
     isTrashView,
     selectedDateIso,
     activeNoteId,
@@ -3928,6 +3950,7 @@ export const App: React.FC = () => {
     environmentId: activeEnvironment.id,
     sectionId: activeSectionId,
     isTodoView,
+    isFinanzeView,
     isTrashView,
     selectedDateIso,
     activeNoteId,
@@ -3945,11 +3968,17 @@ export const App: React.FC = () => {
       userSwitchedEnvInSessionRef.current = true;
       setActiveEnvironmentId(target.environmentId);
     }
-    if (target.isTodoView) {
+    if (target.isFinanzeView) {
       setIsTrashViewRaw(false);
+      setIsTodoView(false);
+      setIsFinanzeView(true);
+    } else if (target.isTodoView) {
+      setIsTrashViewRaw(false);
+      setIsFinanzeView(false);
       setIsTodoView(true);
     } else if (target.isTrashView) {
       setIsTodoView(false);
+      setIsFinanzeView(false);
       setIsTrashViewRaw(true);
     } else {
       setIsTrashView(false);
@@ -3959,7 +3988,7 @@ export const App: React.FC = () => {
     setActiveNoteId(target.activeNoteId);
     setMobileNavOpen(target.mobileNavOpen);
     setMobileEditorOpen(target.mobileEditorOpen);
-    if (!target.isTodoView && !target.isTrashView && target.activeNoteId) {
+    if (!target.isTodoView && !target.isFinanzeView && !target.isTrashView && target.activeNoteId) {
       setSearchJumpTarget({
         noteId: target.activeNoteId,
         query: '',
@@ -4000,7 +4029,7 @@ export const App: React.FC = () => {
         const originDomNoteId =
           anchor.closest('[data-note-id]')?.getAttribute('data-note-id') || null;
         const originNoteId =
-          ctx.isTodoView || ctx.isTrashView
+          ctx.isTodoView || ctx.isFinanzeView || ctx.isTrashView
             ? ctx.activeNoteId
             : originDomNoteId || ctx.activeNoteId;
         const originNote = originNoteId
@@ -4009,6 +4038,7 @@ export const App: React.FC = () => {
         const targetEnvId = getNoteEnvironmentId(found);
         const isSameSpot =
           !ctx.isTodoView &&
+          !ctx.isFinanzeView &&
           !ctx.isTrashView &&
           targetEnvId === ctx.environmentId &&
           found.sectionId === ctx.sectionId &&
@@ -4016,7 +4046,9 @@ export const App: React.FC = () => {
 
         if (!isSameSpot) {
           let originLabel = ctx.activeSectionName || 'Nota';
-          if (ctx.isTodoView) {
+          if (ctx.isFinanzeView) {
+            originLabel = 'Finanze';
+          } else if (ctx.isTodoView) {
             originLabel = 'To-Do';
           } else if (ctx.isTrashView) {
             originLabel = 'Cestino';
@@ -4042,6 +4074,7 @@ export const App: React.FC = () => {
               environmentId: ctx.environmentId,
               sectionId: ctx.sectionId,
               isTodoView: ctx.isTodoView,
+              isFinanzeView: ctx.isFinanzeView,
               isTrashView: ctx.isTrashView,
               selectedDateIso: originNote?.dateIso || ctx.selectedDateIso,
               activeNoteId: originNoteId,
@@ -5021,6 +5054,28 @@ export const App: React.FC = () => {
     [updateEnvironmentPreferences]
   );
 
+  const handleChangeFinanzeColor = useCallback(
+    (color: SectionColorKey) => {
+      const currentColor = activeEnvironmentRef.current.preferences?.finanzeColor ?? 'emerald';
+      if (currentColor === color) return;
+      updateEnvironmentPreferences({ finanzeColor: color });
+    },
+    [updateEnvironmentPreferences]
+  );
+
+  const handleChangeFinanzeData = useCallback(
+    (next: FinanzeWorkbookData) => {
+      const stamped: FinanzeWorkbookData = {
+        ...next,
+        updatedAt: new Date().toISOString(),
+      };
+      setFinanzeData(stamped);
+      backend.patchUiSettings({ finanzeData: stamped });
+      scheduleDriveSync();
+    },
+    [scheduleDriveSync]
+  );
+
   const handleRenameSection = useCallback(
     async (sectionId: string, nextName: string) => {
       const trimmed = nextName.trim();
@@ -5742,7 +5797,7 @@ export const App: React.FC = () => {
       <div
         ref={workspaceRef}
         className={`workspace ${
-          !isTrashView && !isTodoView && !isGiornataActive
+          !isTrashView && !isTodoView && !isFinanzeView && !isGiornataActive
             ? mobileEditorOpen && activeNote
               ? 'mobile-editor-open'
               : 'mobile-list-open'
@@ -5772,11 +5827,22 @@ export const App: React.FC = () => {
           todoColor={activeTodoColor}
           onSelectTodo={() => {
             setIsTrashViewRaw(false);
+            setIsFinanzeView(false);
             setIsTodoView(true);
             setMobileNavOpen(false);
             setMobileEditorOpen(false);
           }}
           onChangeTodoColor={handleChangeTodoColor}
+          isFinanzeView={isFinanzeView}
+          finanzeColor={activeFinanzeColor}
+          onSelectFinanze={() => {
+            setIsTrashViewRaw(false);
+            setIsTodoView(false);
+            setIsFinanzeView(true);
+            setMobileNavOpen(false);
+            setMobileEditorOpen(false);
+          }}
+          onChangeFinanzeColor={handleChangeFinanzeColor}
           trashCount={trashedSections.length + trashedNotes.length}
           sortMode={sectionSortMode}
           onSortSections={handleSortSections}
@@ -5834,7 +5900,13 @@ export const App: React.FC = () => {
           />
         )}
 
-        {isTodoView ? (
+        {isFinanzeView ? (
+          <FinanzeView
+            data={finanzeData}
+            onChangeData={handleChangeFinanzeData}
+            onNotify={showToast}
+          />
+        ) : isTodoView ? (
           <TodoBoardView
             notes={notes}
             environmentId={activeEnvironment.id}

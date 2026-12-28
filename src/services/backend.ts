@@ -56,6 +56,7 @@ import {
   reconcileSyncedNotes,
   remapDateBlockLinks,
 } from '../utils/dateBlockSync';
+import { normalizeFinanzeData } from '../utils/finanzeEngine';
 
 import { createWebNoteStore } from './webNoteStore';
 import { clearAttachmentCache } from './noteAttachments';
@@ -368,6 +369,9 @@ function normalizeEnvironmentPreferences(raw: Partial<EnvironmentPreferences>): 
   if (raw.todoColor && Object.prototype.hasOwnProperty.call(SECTION_PALETTES, raw.todoColor)) {
     values.todoColor = raw.todoColor;
   }
+  if (raw.finanzeColor && Object.prototype.hasOwnProperty.call(SECTION_PALETTES, raw.finanzeColor)) {
+    values.finanzeColor = raw.finanzeColor;
+  }
   if (Array.isArray(raw.todoBuckets)) {
     const seen = new Set<string>();
     const clean: string[] = [];
@@ -502,6 +506,7 @@ function normalizeUiSettings(raw: Partial<UiSettings> | null | undefined): UiSet
   return {
     updatedAt: typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : base.updatedAt,
     aiPreferences: normalizeSyncedAiPreferences(raw.aiPreferences),
+    ...(raw.finanzeData ? { finanzeData: normalizeFinanzeData(raw.finanzeData) } : {}),
     hideGiornataDaysWithoutNotes: raw.hideGiornataDaysWithoutNotes === true,
     theme: raw.theme === 'dark' ? 'dark' : raw.theme === 'light' ? 'light' : base.theme,
     surfaceTintMode:
@@ -1097,7 +1102,9 @@ export const backend = {
 
   patchUiSettings(patch: Partial<Omit<UiSettings, 'updatedAt'>>): UiSettings {
     hydrateUiSettingsMirrorIfNeeded();
-    const changesGeneralSettings = Object.keys(patch).some((key) => key !== 'aiPreferences');
+    const changesGeneralSettings = Object.keys(patch).some(
+      (key) => key !== 'aiPreferences' && key !== 'finanzeData'
+    );
     const updated: UiSettings = normalizeUiSettings({
       ...memUiSettings,
       ...patch,
