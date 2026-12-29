@@ -245,4 +245,25 @@ describe('finanzeEngine (simplified multi-year AI model)', () => {
     expect(rehydrated.years['2026'].employmentInputMode).toBe('pdf');
     expect(rehydrated.years['2026'].pdfEmploymentData?.irpefTrattenutaCedolini).toBeCloseTo(5721.4, 2);
   });
+
+  it('zeroes employee pension and income figures in PDF mode until payslips are extracted', () => {
+    const profile = createDefaultYearProfile(2026);
+    profile.employmentInputMode = 'pdf';
+    profile.pdfEmploymentData = null;
+
+    const summaryEmpty = computeInputSummary(profile);
+    expect(summaryEmpty.hasPdfData).toBe(false);
+    expect(summaryEmpty.ralAnnuaEffettiva).toBe(0);
+    expect(summaryEmpty.inpsStimatoEuro).toBe(0);
+    expect(summaryEmpty.fpDipendenteEuro).toBe(0);
+    expect(summaryEmpty.fpAziendaEuro).toBe(0);
+    expect(summaryEmpty.fpVolontarioEuro).toBe(0);
+    expect(summaryEmpty.fpTotaleVersatoEuro).toBe(0);
+    expect(summaryEmpty.redditoBaseStimatoEuro).toBe(0);
+
+    profile.fondoPensioneVolontario = 1500;
+    const summaryWithVol = computeInputSummary(profile);
+    expect(summaryWithVol.fpTotaleVersatoEuro).toBe(1500);
+    expect(buildFinanzeCalculationPrompt(profile).userMessage).toContain('nessun cedolino ancora estratto');
+  });
 });

@@ -512,24 +512,27 @@ export function groupRalPeriods(ralMensili: number[]): RalPeriod[] {
 
 /** Riepilogo istantaneo degli input (calcolato lato client in 0 ms in base alla modalità PDF o Manuale). */
 export function computeInputSummary(profile: FinanzeYearProfile): FinanzeInputSummary {
-  const pdf = profile.employmentInputMode === 'pdf' ? profile.pdfEmploymentData : null;
+  const isPdfMode = profile.employmentInputMode === 'pdf';
+  const pdf = isPdfMode ? profile.pdfEmploymentData : null;
   const hasPdfData = Boolean(pdf);
 
   let ralAnnuaEffettiva = 0;
   let mesiLavorati = 0;
   let ralPeriodi: RalPeriod[] = [];
 
-  if (pdf) {
-    const detectedMonths = pdf.ralMensili.filter((v): v is number => v !== null && v > 0);
-    if (pdf.ralAnnuaLorda !== null && pdf.ralAnnuaLorda > 0) {
-      ralAnnuaEffettiva = pdf.ralAnnuaLorda;
-      mesiLavorati = detectedMonths.length || pdf.mesiRilevati.length || 12;
-    } else if (detectedMonths.length > 0) {
-      const normalizedMonths = pdf.ralMensili.map((v) => v ?? 0);
-      ralPeriodi = groupRalPeriods(normalizedMonths);
-      for (const v of normalizedMonths) {
-        ralAnnuaEffettiva += v / 12;
-        if (v > 0) mesiLavorati += 1;
+  if (isPdfMode) {
+    if (pdf) {
+      const detectedMonths = pdf.ralMensili.filter((v): v is number => v !== null && v > 0);
+      if (pdf.ralAnnuaLorda !== null && pdf.ralAnnuaLorda > 0) {
+        ralAnnuaEffettiva = pdf.ralAnnuaLorda;
+        mesiLavorati = detectedMonths.length || pdf.mesiRilevati.length || 12;
+      } else if (detectedMonths.length > 0) {
+        const normalizedMonths = pdf.ralMensili.map((v) => v ?? 0);
+        ralPeriodi = groupRalPeriods(normalizedMonths);
+        for (const v of normalizedMonths) {
+          ralAnnuaEffettiva += v / 12;
+          if (v > 0) mesiLavorati += 1;
+        }
       }
     }
   } else {
@@ -541,8 +544,13 @@ export function computeInputSummary(profile: FinanzeYearProfile): FinanzeInputSu
     }
   }
 
-  const fpDipSource = pdf?.fondoPensioneDipendente ?? (pdf ? { mode: 'amount' as const, value: 0 } : profile.fondoPensioneDipendente);
-  const fpAzSource = pdf?.fondoPensioneAzienda ?? (pdf ? { mode: 'amount' as const, value: 0 } : profile.fondoPensioneAzienda);
+  const zeroContribution: PensionContributionInput = { mode: 'amount', value: 0 };
+  const fpDipSource = isPdfMode
+    ? (pdf?.fondoPensioneDipendente ?? zeroContribution)
+    : profile.fondoPensioneDipendente;
+  const fpAzSource = isPdfMode
+    ? (pdf?.fondoPensioneAzienda ?? zeroContribution)
+    : profile.fondoPensioneAzienda;
 
   const fpDipendenteEuro =
     fpDipSource.mode === 'percent'
@@ -556,14 +564,20 @@ export function computeInputSummary(profile: FinanzeYearProfile): FinanzeInputSu
 
   const fpVolontarioEuro = Math.max(0, profile.fondoPensioneVolontario);
   const fpTotaleVersatoEuro = fpDipendenteEuro + fpAziendaEuro + fpVolontarioEuro;
-  const inpsStimatoEuro =
-    pdf?.contributiInpsDipendente !== null && pdf?.contributiInpsDipendente !== undefined
+  const inpsStimatoEuro = isPdfMode
+    ? pdf?.contributiInpsDipendente !== null && pdf?.contributiInpsDipendente !== undefined
       ? pdf.contributiInpsDipendente
-      : ralAnnuaEffettiva * ((pdf?.aliquotaInpsDipendente ?? profile.aliquotaInpsDipendente) / 100);
-  const redditoBaseDipendente =
-    pdf?.imponibileFiscaleDipendente !== null && pdf?.imponibileFiscaleDipendente !== undefined
+      : pdf
+        ? ralAnnuaEffettiva * ((pdf.aliquotaInpsDipendente ?? profile.aliquotaInpsDipendente) / 100)
+        : 0
+    : ralAnnuaEffettiva * (profile.aliquotaInpsDipendente / 100);
+  const redditoBaseDipendente = isPdfMode
+    ? pdf?.imponibileFiscaleDipendente !== null && pdf?.imponibileFiscaleDipendente !== undefined
       ? pdf.imponibileFiscaleDipendente
-      : Math.max(0, ralAnnuaEffettiva - inpsStimatoEuro);
+      : pdf
+        ? Math.max(0, ralAnnuaEffettiva - inpsStimatoEuro)
+        : 0
+    : Math.max(0, ralAnnuaEffettiva - inpsStimatoEuro);
   const redditoBaseStimatoEuro =
     redditoBaseDipendente + Math.max(0, profile.altriRedditiImponibiliIrpef);
 
@@ -614,12 +628,17 @@ export function formatPercent(valuePct: number): string {
 /** Costruisce il riepilogo testuale pulito dei dati utente da inserire in qualsiasi prompt AI. */
 export function formatProfileDataForPrompt(profile: FinanzeYearProfile): string {
   const s = computeInputSummary(profile);
-  const pdf = profile.employmentInputMode === 'pdf' ? profile.pdfEmploymentData : null;
+  const isPdfMode = profile.employmentInputMode === 'pdf';
+  const pdf = isPdfMode ? profile.pdfEmploymentData : null;
   const lines: string[] = [];
 
   lines.push(`- Anno fiscale di riferimento: ${profile.anno}`);
 
-  if (pdf) {
+  if (isPdfMode && !pdf) {
+    lines.push(
+      `- FONTE DATI LAVORO DIPENDENTE: cedolini PDF (nessun cedolino ancora estratto — carica ed estrai i PDF al Passaggio 1)`
+    );
+  } else if (pdf) {
     lines.push(
       `- FONTE DATI LAVORO DIPENDENTE: estratti direttamente dai cedolini PDF caricati (${pdf.fileNames.join(', ')})`
     );
