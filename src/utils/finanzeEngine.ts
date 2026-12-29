@@ -105,13 +105,20 @@ export interface FinanzeAiAuditMessage {
   model: string;
 }
 
+export type EmploymentInputMode = 'pdf' | 'manual';
+
 export interface FinanzeYearProfile {
   anno: number;
+  /** Modalità di inserimento per la parte lavoro dipendente: lettura cedolini PDF oppure manuale. */
+  employmentInputMode: EmploymentInputMode;
+  /** Dati reali del lavoro dipendente estratti dai cedolini PDF (salvati e sincronizzati). */
+  pdfEmploymentData: FinanzePdfExtractionResult | null;
   giorniLavoroDipendente: number;
   /** RAL annualizzata attiva in ciascuno dei 12 mesi (Gennaio..Dicembre). Inserisci 0 se non lavorato. */
   ralMensili: number[];
   fondoPensioneDipendente: PensionContributionInput;
   fondoPensioneAzienda: PensionContributionInput;
+  /** Campi sempre manuali (fuori dal reddito da lavoro dipendente / busta paga) */
   fondoPensioneVolontario: number;
   riscattoLaureaImporto: number;
   riscattoLaureaTipo: RiscattoLaureaTipo;
@@ -145,7 +152,11 @@ export interface RalPeriod {
 }
 
 export interface FinanzeInputSummary {
+  sourceMode: EmploymentInputMode;
+  hasPdfData: boolean;
   ralAnnuaEffettiva: number;
+  imponibileFiscalePdfEuro: number | null;
+  irpefTrattenutaPdfEuro: number | null;
   mesiLavorati: number;
   ralPeriodi: RalPeriod[];
   inpsStimatoEuro: number;
@@ -162,6 +173,8 @@ const DEFAULT_RAL = 36000;
 export function createDefaultYearProfile(anno: number = DEFAULT_YEAR): FinanzeYearProfile {
   return {
     anno,
+    employmentInputMode: 'manual',
+    pdfEmploymentData: null,
     giorniLavoroDipendente: 365,
     ralMensili: Array.from({ length: 12 }, () => DEFAULT_RAL),
     fondoPensioneDipendente: { mode: 'percent', value: 1 },
@@ -384,6 +397,8 @@ function normalizeYearProfile(raw: unknown, fallbackYear: number): FinanzeYearPr
 
   return {
     anno,
+    employmentInputMode: obj.employmentInputMode === 'pdf' ? 'pdf' : 'manual',
+    pdfEmploymentData: normalizePdfExtraction(obj.pdfEmploymentData),
     giorniLavoroDipendente: Math.round(
       finiteNumber(obj.giorniLavoroDipendente, base.giorniLavoroDipendente, 0, 366)
     ),
@@ -495,35 +510,69 @@ export function groupRalPeriods(ralMensili: number[]): RalPeriod[] {
   return periods;
 }
 
-/** Riepilogo istantaneo degli input (calcolato lato client in 0 ms mentre l'utente compila i campi). */
+/** Riepilogo istantaneo degli input (calcolato lato client in 0 ms in base alla modalità PDF o Manuale). */
 export function computeInputSummary(profile: FinanzeYearProfile): FinanzeInputSummary {
-  const ralPeriodi = groupRalPeriods(profile.ralMensili);
+  const pdf = profile.employmentInputMode === 'pdf' ? profile.pdfEmploymentData : null;
+  const hasPdfData = Boolean(pdf);
+
   let ralAnnuaEffettiva = 0;
   let mesiLavorati = 0;
-  for (let i = 0; i < 12; i++) {
-    const val = Math.max(0, Number.isFinite(profile.ralMensili[i]) ? profile.ralMensili[i] : 0);
-    ralAnnuaEffettiva += val / 12;
-    if (val > 0) mesiLavorati += 1;
+  let ralPeriodi: RalPeriod[] = [];
+
+  if (pdf) {
+    const detectedMonths = pdf.ralMensili.filter((v): v is number => v !== null && v > 0);
+    if (pdf.ralAnnuaLorda !== null && pdf.ralAnnuaLorda > 0) {
+      ralAnnuaEffettiva = pdf.ralAnnuaLorda;
+      mesiLavorati = detectedMonths.length || pdf.mesiRilevati.length || 12;
+    } else if (detectedMonths.length > 0) {
+      const normalizedMonths = pdf.ralMensili.map((v) => v ?? 0);
+      ralPeriodi = groupRalPeriods(normalizedMonths);
+      for (const v of normalizedMonths) {
+        ralAnnuaEffettiva += v / 12;
+        if (v > 0) mesiLavorati += 1;
+      }
+    }
+  } else {
+    ralPeriodi = groupRalPeriods(profile.ralMensili);
+    for (let i = 0; i < 12; i++) {
+      const val = Math.max(0, Number.isFinite(profile.ralMensili[i]) ? profile.ralMensili[i] : 0);
+      ralAnnuaEffettiva += val / 12;
+      if (val > 0) mesiLavorati += 1;
+    }
   }
 
+  const fpDipSource = pdf?.fondoPensioneDipendente ?? (pdf ? { mode: 'amount' as const, value: 0 } : profile.fondoPensioneDipendente);
+  const fpAzSource = pdf?.fondoPensioneAzienda ?? (pdf ? { mode: 'amount' as const, value: 0 } : profile.fondoPensioneAzienda);
+
   const fpDipendenteEuro =
-    profile.fondoPensioneDipendente.mode === 'percent'
-      ? ralAnnuaEffettiva * (profile.fondoPensioneDipendente.value / 100)
-      : profile.fondoPensioneDipendente.value;
+    fpDipSource.mode === 'percent'
+      ? ralAnnuaEffettiva * (fpDipSource.value / 100)
+      : fpDipSource.value;
 
   const fpAziendaEuro =
-    profile.fondoPensioneAzienda.mode === 'percent'
-      ? ralAnnuaEffettiva * (profile.fondoPensioneAzienda.value / 100)
-      : profile.fondoPensioneAzienda.value;
+    fpAzSource.mode === 'percent'
+      ? ralAnnuaEffettiva * (fpAzSource.value / 100)
+      : fpAzSource.value;
 
   const fpVolontarioEuro = Math.max(0, profile.fondoPensioneVolontario);
   const fpTotaleVersatoEuro = fpDipendenteEuro + fpAziendaEuro + fpVolontarioEuro;
-  const inpsStimatoEuro = ralAnnuaEffettiva * (profile.aliquotaInpsDipendente / 100);
+  const inpsStimatoEuro =
+    pdf?.contributiInpsDipendente !== null && pdf?.contributiInpsDipendente !== undefined
+      ? pdf.contributiInpsDipendente
+      : ralAnnuaEffettiva * ((pdf?.aliquotaInpsDipendente ?? profile.aliquotaInpsDipendente) / 100);
+  const redditoBaseDipendente =
+    pdf?.imponibileFiscaleDipendente !== null && pdf?.imponibileFiscaleDipendente !== undefined
+      ? pdf.imponibileFiscaleDipendente
+      : Math.max(0, ralAnnuaEffettiva - inpsStimatoEuro);
   const redditoBaseStimatoEuro =
-    Math.max(0, ralAnnuaEffettiva - inpsStimatoEuro) + Math.max(0, profile.altriRedditiImponibiliIrpef);
+    redditoBaseDipendente + Math.max(0, profile.altriRedditiImponibiliIrpef);
 
   return {
+    sourceMode: profile.employmentInputMode,
+    hasPdfData,
     ralAnnuaEffettiva,
+    imponibileFiscalePdfEuro: pdf?.imponibileFiscaleDipendente ?? null,
+    irpefTrattenutaPdfEuro: pdf?.irpefTrattenutaCedolini ?? null,
     mesiLavorati,
     ralPeriodi,
     inpsStimatoEuro,
@@ -565,46 +614,113 @@ export function formatPercent(valuePct: number): string {
 /** Costruisce il riepilogo testuale pulito dei dati utente da inserire in qualsiasi prompt AI. */
 export function formatProfileDataForPrompt(profile: FinanzeYearProfile): string {
   const s = computeInputSummary(profile);
-  const ralPeriodsStr = s.ralPeriodi
-    .map((p) =>
-      p.fromMonth === p.toMonth
-        ? `${p.fromMonth}: RAL ${formatEuro(p.ral)} (1 mese → quota ${formatEuro(p.quotaAnnua)})`
-        : `${p.fromMonth}–${p.toMonth}: RAL ${formatEuro(p.ral)} (${p.months} mesi → quota ${formatEuro(p.quotaAnnua)})`
-    )
-    .join('; ');
+  const pdf = profile.employmentInputMode === 'pdf' ? profile.pdfEmploymentData : null;
+  const lines: string[] = [];
 
-  const ralMonthlyDetail = profile.ralMensili
-    .map((v, i) => `${FINANZE_MONTH_SHORT[i]}: ${formatEuro(v)}`)
-    .join(', ');
+  lines.push(`- Anno fiscale di riferimento: ${profile.anno}`);
 
-  const fpDipLabel =
-    profile.fondoPensioneDipendente.mode === 'percent'
-      ? `${profile.fondoPensioneDipendente.value}% della RAL (= ${formatEuro(s.fpDipendenteEuro)})`
-      : `${formatEuro(s.fpDipendenteEuro)} (valore assoluto annuo)`;
+  if (pdf) {
+    lines.push(
+      `- FONTE DATI LAVORO DIPENDENTE: estratti direttamente dai cedolini PDF caricati (${pdf.fileNames.join(', ')})`
+    );
+    lines.push(
+      `- Giorni di lavoro da dipendente (da cedolini): ${pdf.giorniLavoroDipendente ?? profile.giorniLavoroDipendente} giorni`
+    );
+    if (pdf.mesiRilevati.length > 0) {
+      lines.push(`- Mesi rilevati nei cedolini: ${pdf.mesiRilevati.join(', ')}`);
+    }
+    if (pdf.mensilitaRilevate) {
+      lines.push(`- Mensilità contrattuali rilevate: ${pdf.mensilitaRilevate}`);
+    }
+    if (pdf.imponibileFiscaleDipendente !== null) {
+      lines.push(
+        `- Reddito / Imponibile fiscale da lavoro dipendente REALE (da cedolini/conguaglio): ${formatEuro(pdf.imponibileFiscaleDipendente)} (usa questo dato reale come base del reddito da lavoro dipendente, senza ristimare l'INPS dalla RAL)`
+      );
+    }
+    if (pdf.ralAnnuaLorda !== null) {
+      lines.push(`- RAL annua lorda rilevata dai cedolini: ${formatEuro(pdf.ralAnnuaLorda)}`);
+    }
+    const nonNullMonths = pdf.ralMensili
+      .map((v, i) => (v !== null ? `${FINANZE_MONTH_SHORT[i]}: ${formatEuro(v)}` : null))
+      .filter(Boolean);
+    if (nonNullMonths.length > 0) {
+      lines.push(`- RAL mensile estratta dai cedolini: ${nonNullMonths.join(', ')}`);
+    }
+    if (pdf.contributiInpsDipendente !== null) {
+      lines.push(`- Contributi INPS a carico dipendente (reali da cedolini): ${formatEuro(pdf.contributiInpsDipendente)}`);
+    } else if (pdf.aliquotaInpsDipendente !== null) {
+      lines.push(`- Aliquota contributi INPS dipendente rilevata: ${pdf.aliquotaInpsDipendente}%`);
+    }
+    lines.push(`- Versamento dipendente al Fondo Pensione (da cedolini): ${formatEuro(s.fpDipendenteEuro)}`);
+    lines.push(`- Versamento azienda al Fondo Pensione (da cedolini): ${formatEuro(s.fpAziendaEuro)}`);
+    if (pdf.irpefTrattenutaCedolini !== null) {
+      lines.push(`- IRPEF netta già trattenuta nei cedolini: ${formatEuro(pdf.irpefTrattenutaCedolini)}`);
+    }
+    if (pdf.detrazioniApplicateCedolini !== null) {
+      lines.push(`- Detrazioni lavoro dipendente / cuneo già applicate nei cedolini: ${formatEuro(pdf.detrazioniApplicateCedolini)}`);
+    }
+    if (pdf.addizionaleRegionaleTrattenuta !== null) {
+      lines.push(`- Addizionale regionale già trattenuta nei cedolini: ${formatEuro(pdf.addizionaleRegionaleTrattenuta)}`);
+    }
+    if (pdf.addizionaleComunaleTrattenuta !== null) {
+      lines.push(`- Addizionale comunale già trattenuta nei cedolini: ${formatEuro(pdf.addizionaleComunaleTrattenuta)}`);
+    }
+    if (pdf.sintesiEstrazione) {
+      lines.push(`- Sintesi lettura cedolini: ${pdf.sintesiEstrazione}`);
+    }
+  } else {
+    const ralPeriodsStr = s.ralPeriodi
+      .map((p) =>
+        p.fromMonth === p.toMonth
+          ? `${p.fromMonth}: RAL ${formatEuro(p.ral)} (1 mese → quota ${formatEuro(p.quotaAnnua)})`
+          : `${p.fromMonth}–${p.toMonth}: RAL ${formatEuro(p.ral)} (${p.months} mesi → quota ${formatEuro(p.quotaAnnua)})`
+      )
+      .join('; ');
+    const ralMonthlyDetail = profile.ralMensili
+      .map((v, i) => `${FINANZE_MONTH_SHORT[i]}: ${formatEuro(v)}`)
+      .join(', ');
+    const fpDipLabel =
+      profile.fondoPensioneDipendente.mode === 'percent'
+        ? `${profile.fondoPensioneDipendente.value}% della RAL (= ${formatEuro(s.fpDipendenteEuro)})`
+        : `${formatEuro(s.fpDipendenteEuro)} (valore assoluto annuo)`;
+    const fpAzLabel =
+      profile.fondoPensioneAzienda.mode === 'percent'
+        ? `${profile.fondoPensioneAzienda.value}% della RAL (= ${formatEuro(s.fpAziendaEuro)})`
+        : `${formatEuro(s.fpAziendaEuro)} (valore assoluto annuo)`;
 
-  const fpAzLabel =
-    profile.fondoPensioneAzienda.mode === 'percent'
-      ? `${profile.fondoPensioneAzienda.value}% della RAL (= ${formatEuro(s.fpAziendaEuro)})`
-      : `${formatEuro(s.fpAziendaEuro)} (valore assoluto annuo)`;
+    lines.push(`- FONTE DATI LAVORO DIPENDENTE: inserimento manuale`);
+    lines.push(`- Giorni di lavoro da dipendente: ${profile.giorniLavoroDipendente} giorni`);
+    lines.push(`- RAL mensile (valore annualizzato attivo mese per mese): ${ralMonthlyDetail}`);
+    lines.push(`- Sintesi periodi RAL: ${ralPeriodsStr}`);
+    lines.push(
+      `- RAL annua effettiva ponderata sui 12 mesi (Σ RAL_mese / 12): ${formatEuro(s.ralAnnuaEffettiva)} (${s.mesiLavorati} mesi con RAL > 0)`
+    );
+    lines.push(
+      `- Aliquota contributi previdenziali INPS a carico dipendente: ${profile.aliquotaInpsDipendente}% (stima contributi INPS: ${formatEuro(s.inpsStimatoEuro)})`
+    );
+    lines.push(`- Versamento dipendente al Fondo Pensione: ${fpDipLabel}`);
+    lines.push(`- Versamento azienda al Fondo Pensione: ${fpAzLabel}`);
+  }
 
-  const lines = [
-    `- Anno fiscale di riferimento: ${profile.anno}`,
-    `- Giorni di lavoro da dipendente: ${profile.giorniLavoroDipendente} giorni`,
-    `- RAL mensile (valore annualizzato attivo mese per mese): ${ralMonthlyDetail}`,
-    `- Sintesi periodi RAL: ${ralPeriodsStr}`,
-    `- RAL annua effettiva ponderata sui 12 mesi (Σ RAL_mese / 12): ${formatEuro(s.ralAnnuaEffettiva)} (${s.mesiLavorati} mesi con RAL > 0)`,
-    `- Aliquota contributi previdenziali INPS a carico dipendente: ${profile.aliquotaInpsDipendente}% (stima contributi INPS: ${formatEuro(s.inpsStimatoEuro)})`,
-    `- Versamento dipendente al Fondo Pensione: ${fpDipLabel}`,
-    `- Versamento azienda al Fondo Pensione: ${fpAzLabel}`,
-    `- Versamento volontario extra al Fondo Pensione: ${formatEuro(s.fpVolontarioEuro)}`,
-    `- Totale versamenti al Fondo Pensione (dipendente + azienda + volontario): ${formatEuro(s.fpTotaleVersatoEuro)}`,
-    `- Prima occupazione post-2007 (eventuale extra deducibilità giovani nei primi 20 anni): ${profile.primaOccupazionePost2007 ? 'SÌ' : 'NO'}`,
-    `- Versamento Riscatto Laurea: ${formatEuro(profile.riscattoLaureaImporto)} — Tipologia: ${profile.riscattoLaureaTipo === 'ordinario' ? 'Ordinario / Normale (onere deducibile dal reddito complessivo)' : 'Agevolato (onere deducibile se per sé, oppure soggetto al regime vigente nell’anno — verifica e applica la regola corretta per il ' + profile.anno + ')'}`,
-    `- Spese sanitarie annue sostenute: ${formatEuro(profile.speseSanitarie)}`,
-    `- Altre spese detraibili al 19%: ${formatEuro(profile.altreSpeseDetraibili19)}`,
-    `- Detrazioni dirette in 730 (es. affitto, ristrutturazioni, bonus edilizi): ${formatEuro(profile.detrazioniDirette730)}`,
-    `- Altri redditi imponibili IRPEF: ${formatEuro(profile.altriRedditiImponibiliIrpef)}`,
-  ];
+  // Campi sempre manuali (fuori dal reddito da lavoro dipendente)
+  lines.push('');
+  lines.push('ALTRI CAMPI FUORI DAL LAVORO DIPENDENTE (INSERITI MANUALMENTE):');
+  lines.push(`- Versamento volontario extra al Fondo Pensione: ${formatEuro(s.fpVolontarioEuro)}`);
+  lines.push(
+    `- Totale versamenti al Fondo Pensione (dipendente + azienda + volontario): ${formatEuro(s.fpTotaleVersatoEuro)}`
+  );
+  lines.push(
+    `- Prima occupazione post-2007 (eventuale extra deducibilità giovani nei primi 20 anni): ${profile.primaOccupazionePost2007 ? 'SÌ' : 'NO'}`
+  );
+  lines.push(
+    `- Versamento Riscatto Laurea: ${formatEuro(profile.riscattoLaureaImporto)} — Tipologia: ${profile.riscattoLaureaTipo === 'ordinario' ? 'Ordinario / Normale (onere deducibile dal reddito complessivo)' : 'Agevolato (verifica e applica la regola corretta per il ' + profile.anno + ')'}`
+  );
+  lines.push(`- Spese sanitarie annue sostenute: ${formatEuro(profile.speseSanitarie)}`);
+  lines.push(`- Altre spese detraibili al 19%: ${formatEuro(profile.altreSpeseDetraibili19)}`);
+  lines.push(
+    `- Detrazioni dirette in 730 (es. affitto, ristrutturazioni, bonus edilizi): ${formatEuro(profile.detrazioniDirette730)}`
+  );
+  lines.push(`- Altri redditi imponibili IRPEF: ${formatEuro(profile.altriRedditiImponibiliIrpef)}`);
 
   if (profile.addizionaleRegionalePct !== null) {
     lines.push(`- Addizionale regionale IRPEF indicata: ${profile.addizionaleRegionalePct}%`);
@@ -878,22 +994,87 @@ export interface FinanzePdfExtractionResult {
   fileNames: string[];
   anno: number | null;
   giorniLavoroDipendente: number | null;
-  /** 12 elementi (Gen..Dic): numero se il mese è stato rilevato nel PDF, null altrimenti. */
+  /** Imponibile fiscale / Reddito lavoro dipendente reale (da conguaglio Dicembre/CU o somma cedolini). */
+  imponibileFiscaleDipendente: number | null;
+  /** RAL annua lorda rilevata dai cedolini. */
+  ralAnnuaLorda: number | null;
+  /** 12 elementi (Gen..Dic): RAL annualizzata del mese se rilevata nel PDF, null altrimenti. */
   ralMensili: Array<number | null>;
+  /** Numero di mensilità contrattuali (es. 13 o 14) se rilevato. */
+  mensilitaRilevate: number | null;
+  /** Contributi INPS a carico dipendente reali (totale annuo / somma cedolini). */
+  contributiInpsDipendente: number | null;
+  aliquotaInpsDipendente: number | null;
   fondoPensioneDipendente: PensionContributionInput | null;
   fondoPensioneAzienda: PensionContributionInput | null;
-  fondoPensioneVolontario: number | null;
-  riscattoLaureaImporto: number | null;
-  riscattoLaureaTipo: RiscattoLaureaTipo | null;
-  speseSanitarie: number | null;
-  altreSpeseDetraibili19: number | null;
-  detrazioniDirette730: number | null;
-  altriRedditiImponibiliIrpef: number | null;
-  aliquotaInpsDipendente: number | null;
+  /** IRPEF netta già trattenuta dal sostituto d'imposta nei cedolini. */
+  irpefTrattenutaCedolini: number | null;
+  /** Detrazioni lavoro dipendente / taglio cuneo già applicati in busta paga. */
+  detrazioniApplicateCedolini: number | null;
+  addizionaleRegionaleTrattenuta: number | null;
+  addizionaleComunaleTrattenuta: number | null;
   mesiRilevati: string[];
   sintesiEstrazione: string;
   campiEstratti: FinanzePdfExtractedField[];
   noteVerifica: string[];
+}
+
+function normalizePdfExtraction(raw: unknown): FinanzePdfExtractionResult | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (!obj.extractedAt || typeof obj.extractedAt !== 'string') return null;
+  const rawRal = Array.isArray(obj.ralMensili) ? obj.ralMensili : [];
+  const ralMensili: Array<number | null> = Array.from({ length: 12 }, (_, idx) =>
+    nullableFinite(rawRal[idx], 0, 10_000_000)
+  );
+  const annoRaw = nullableFinite(obj.anno, 2000, 2100);
+  const giorniRaw = nullableFinite(obj.giorniLavoroDipendente, 0, 366);
+  const mensRaw = nullableFinite(obj.mensilitaRilevate, 12, 16);
+  const fileNames = Array.isArray(obj.fileNames)
+    ? obj.fileNames.map((f) => String(f || '').trim()).filter(Boolean)
+    : [];
+  const mesiRilevati = Array.isArray(obj.mesiRilevati)
+    ? obj.mesiRilevati.map((m) => String(m || '').trim()).filter(Boolean)
+    : [];
+  const campiEstratti: FinanzePdfExtractedField[] = Array.isArray(obj.campiEstratti)
+    ? obj.campiEstratti
+        .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+        .map((c) => ({
+          campo: String(c.campo || '').trim(),
+          valore: String(c.valore || '').trim(),
+          ...(typeof c.fonte === 'string' && c.fonte.trim() ? { fonte: c.fonte.trim() } : {}),
+        }))
+        .filter((c) => c.campo && c.valore)
+    : [];
+  const noteVerifica = Array.isArray(obj.noteVerifica)
+    ? obj.noteVerifica.map((n) => String(n || '').trim()).filter(Boolean)
+    : [];
+
+  return {
+    extractedAt: obj.extractedAt,
+    provider: typeof obj.provider === 'string' ? obj.provider : '',
+    model: typeof obj.model === 'string' ? obj.model : '',
+    fileNames,
+    anno: annoRaw !== null ? Math.round(annoRaw) : null,
+    giorniLavoroDipendente: giorniRaw !== null ? Math.round(giorniRaw) : null,
+    imponibileFiscaleDipendente: nullableFinite(obj.imponibileFiscaleDipendente, 0, 10_000_000),
+    ralAnnuaLorda: nullableFinite(obj.ralAnnuaLorda, 0, 10_000_000),
+    ralMensili,
+    mensilitaRilevate: mensRaw !== null ? Math.round(mensRaw) : null,
+    contributiInpsDipendente: nullableFinite(obj.contributiInpsDipendente, 0, 1_000_000),
+    aliquotaInpsDipendente: nullableFinite(obj.aliquotaInpsDipendente, 0, 35),
+    fondoPensioneDipendente: nullableContribution(obj.fondoPensioneDipendente),
+    fondoPensioneAzienda: nullableContribution(obj.fondoPensioneAzienda),
+    irpefTrattenutaCedolini: nullableFinite(obj.irpefTrattenutaCedolini, 0, 10_000_000),
+    detrazioniApplicateCedolini: nullableFinite(obj.detrazioniApplicateCedolini, 0, 1_000_000),
+    addizionaleRegionaleTrattenuta: nullableFinite(obj.addizionaleRegionaleTrattenuta, 0, 1_000_000),
+    addizionaleComunaleTrattenuta: nullableFinite(obj.addizionaleComunaleTrattenuta, 0, 1_000_000),
+    mesiRilevati,
+    sintesiEstrazione:
+      typeof obj.sintesiEstrazione === 'string' ? obj.sintesiEstrazione.trim() : '',
+    campiEstratti,
+    noteVerifica,
+  };
 }
 
 export function buildFinanzePdfExtractionPrompt(opts: {
@@ -904,24 +1085,25 @@ export function buildFinanzePdfExtractionPrompt(opts: {
 }): { systemPrompt: string; userMessage: string } {
   const systemPrompt = [
     `Sei un consulente del lavoro e analista esperto di buste paga / cedolini italiani (Zucchetti, TeamSystem, INAZ, SAP, RAI, NoiPA, Certificazione Unica).`,
-    `Il tuo compito è leggere attentamente tutti i cedolini forniti dall'utente ed estrarre SOLO i valori reali presenti nei documenti per compilare i campi del simulatore fiscale.`,
+    `L'utente ha scelto di caricare i propri cedolini in PDF per tutta la parte relativa al LAVORO DIPENDENTE.`,
+    `Devi estrarre dai cedolini TUTTI i dati reali importanti del lavoro dipendente con precisione al centesimo (tutti gli altri campi fuori dal lavoro dipendente come spese sanitarie, riscatto laurea, bonifico volontario FP o altri redditi verranno inseriti manualmente dall'utente).`,
     `REGOLE DI ESTRAZIONE OBBLIGATORIE:`,
     `1. ANNO FISCALE ("anno"): rileva l'anno di competenza dai cedolini (es. 2026).`,
-    `2. GIORNI DI LAVORO DA DIPENDENTE ("giorniLavoroDipendente"): leggi il progressivo annuo di giorni detrazione lavoro dipendente (es. nel cedolino di Dicembre / conguaglio = 365 o 366), oppure somma i giorni detrazione dei singoli mesi letti.`,
-    `3. RAL MENSILE ("ralMensili", array di ESATTAMENTE 12 elementi da Gennaio [0] a Dicembre [11]):`,
-    `   - Per ogni mese presente nei cedolini, determina la RAL annualizzata attiva in quel mese (es. se il cedolino mostra elementi fissi mensili / paga base + contingenza + superminimo + scatti, moltiplica per il numero di mensilità contrattuali del contratto — tipicamente 13 o 14 se presente 14ª mensilità — oppure usa direttamente la RAL / retribuzione annua se stampata; se varia da un mese all'altro per promozione o scatto, riporta il valore corretto per ciascun mese!).`,
-    `   - Se un mese NON è presente nei PDF caricati, metti null (NON inventare valori). Se un mese risulta presente con 0 giorni/non lavorato, metti 0.`,
-    `4. FONDO PENSIONE DIPENDENTE ("fondoPensioneDipendente"): cerca voci come Fondo Pensione, Previdenza Complementare, CRAIPI, Cometa, Fon.Te, Fondo Est, Contributo dipendente/lavoratore. Se trovi i contributi in euro (somma dei cedolini o progressivo annuo), usa { "mode": "amount", "value": <totale annuo in €> }. Se trovi solo una percentuale senza importi, usa { "mode": "percent", "value": <aliquota %> }. Se assente, null.`,
-    `5. FONDO PENSIONE AZIENDA ("fondoPensioneAzienda"): cerca contributo azienda / quota ditta / carico datore al fondo pensione. Usa { "mode": "amount", "value": <totale annuo in €> } (o "percent" se solo %). Se assente, null.`,
-    `6. VERSAMENTO VOLONTARIO FP, RISCATTO LAUREA, SPESE SANITARIE, ALTRE SPESE 19%, DETRAZIONI DIRETTE 730, ALTRI REDDITI IRPEF: estrai solo se esplicitamente presenti nei documenti (es. CU o conguaglio); altrimenti imposta null (così non sovrascriviamo i dati inseriti manualmente dall'utente).`,
-    `7. ALIQUOTA INPS DIPENDENTE ("aliquotaInpsDipendente"): se visibile (es. 9.19 o 9.49), restituisci il numero percentuale; altrimenti null.`,
-    `8. TRASPARENZA: compila "mesiRilevati", "sintesiEstrazione", "campiEstratti" (indicando voce trovata nel cedolino e valore) e "noteVerifica" (es. campi non presenti in busta paga da inserire a mano).`,
+    `2. GIORNI DI LAVORO DA DIPENDENTE ("giorniLavoroDipendente"): leggi il progressivo annuo (es. Dicembre/conguaglio = 365) oppure somma i giorni detrazione dei cedolini caricati.`,
+    `3. IMPONIBILE FISCALE / REDDITO LAVORO DIPENDENTE ("imponibileFiscaleDipendente"): dato FONDAMENTALE! Cerca il progressivo annuo di Imponibile Fiscale / Reddito Fiscale IRPEF nel cedolino di Dicembre / Conguaglio (o nella CU) oppure somma gli imponibili fiscali dei singoli cedolini letti.`,
+    `4. RAL ANNUA LORDA ("ralAnnuaLorda") e RAL MENSILE ("ralMensili", array di ESATTAMENTE 12 elementi da Gennaio [0] a Dicembre [11]):`,
+    `   - Rileva le mensilità contrattuali ("mensilitaRilevate", es. 13 o 14).`,
+    `   - Per ogni mese presente nei cedolini, indica la RAL annualizzata di quel mese (es. elementi fissi mensili × mensilità contrattuali, o RAL stampata). Se un mese non è nei PDF, metti null.`,
+    `5. CONTRIBUTI INPS DIPENDENTE ("contributiInpsDipendente") e ALIQUOTA ("aliquotaInpsDipendente"): estrai il totale annuo reale dei contributi previdenziali INPS/IVS trattenuti al dipendente e l'aliquota (es. 9.19).`,
+    `6. FONDO PENSIONE DIPENDENTE ("fondoPensioneDipendente") e AZIENDA ("fondoPensioneAzienda"): cerca Fondo Pensione, Previdenza Complementare, CRAIPI, Cometa, Fon.Te, ecc. Estrai il totale annuo reale in euro ({ "mode": "amount", "value": ... }) da progressivo Dicembre o somma dei cedolini (oppure % se presente solo l'aliquota).`,
+    `7. IRPEF TRATTENUTA ("irpefTrattenutaCedolini"), DETRAZIONI APPLICATE ("detrazioniApplicateCedolini"), ADDIZIONALE REGIONALE ("addizionaleRegionaleTrattenuta") e COMUNALE ("addizionaleComunaleTrattenuta"): estrai i totali annui reali dal conguaglio di Dicembre / progressivi o dalla somma dei cedolini.`,
+    `8. TRASPARENZA: compila "mesiRilevati", "sintesiEstrazione", "campiEstratti" (indicando voce trovata, valore e fonte esatta nel cedolino) e "noteVerifica" (es. eventuali mesi mancanti o anomalie da controllare).`,
     `9. Rispondi ESCLUSIVAMENTE con un singolo oggetto JSON valido, senza testo o commenti esterni. Tutti i numeri devono essere numeri JSON (non stringhe con €).`,
   ].join('\n');
 
-  const filesHeader = `File PDF caricati (${opts.fileNames.length}): ${opts.fileNames.join(', ')}`;
+  const filesHeader = `File PDF cedolini caricati (${opts.fileNames.length}): ${opts.fileNames.join(', ')}`;
   const bodyContent = opts.hasBinaryAttachments
-    ? `I PDF allegati sono stati forniti direttamente come documenti allegati (PDF scansionati/immagine). Leggi tutte le pagine di ciascun allegato.`
+    ? `I PDF allegati sono forniti direttamente come documenti allegati (PDF scansionati/immagine). Leggi tutte le pagine di ciascun allegato.`
     : `Contenuto testuale estratto dai PDF (righe e colonne separate da " | "):\n\n${opts.extractedPdfText}`;
 
   const userMessage = [
@@ -934,24 +1116,25 @@ export function buildFinanzePdfExtractionPrompt(opts: {
     `{`,
     `  "anno": 2026,`,
     `  "giorniLavoroDipendente": 365,`,
+    `  "imponibileFiscaleDipendente": 33591.93,`,
+    `  "ralAnnuaLorda": 37000,`,
+    `  "mensilitaRilevate": 14,`,
     `  "ralMensili": [36000, 36000, null, null, null, null, null, null, null, null, null, null],`,
+    `  "contributiInpsDipendente": 3400.3,`,
+    `  "aliquotaInpsDipendente": 9.19,`,
     `  "fondoPensioneDipendente": { "mode": "amount", "value": 342.53 },`,
     `  "fondoPensioneAzienda": { "mode": "amount", "value": 650.96 },`,
-    `  "fondoPensioneVolontario": null,`,
-    `  "riscattoLaureaImporto": null,`,
-    `  "riscattoLaureaTipo": null,`,
-    `  "speseSanitarie": null,`,
-    `  "altreSpeseDetraibili19": null,`,
-    `  "detrazioniDirette730": null,`,
-    `  "altriRedditiImponibiliIrpef": null,`,
-    `  "aliquotaInpsDipendente": 9.19,`,
+    `  "irpefTrattenutaCedolini": 5721.4,`,
+    `  "detrazioniApplicateCedolini": 2110.5,`,
+    `  "addizionaleRegionaleTrattenuta": 520.0,`,
+    `  "addizionaleComunaleTrattenuta": 240.0,`,
     `  "mesiRilevati": ["Gennaio", "Febbraio"],`,
-    `  "sintesiEstrazione": "Sintesi chiara di quanti cedolini sono stati letti, mensilità contrattuali rilevate e principali valori estratti.",`,
+    `  "sintesiEstrazione": "Sintesi chiara di quanti cedolini sono stati letti, presenza conguaglio di dicembre, mensilità e principali totali estratti.",`,
     `  "campiEstratti": [`,
-    `    { "campo": "RAL Gennaio–Dicembre", "valore": "36.000,00 €", "fonte": "Retribuzione fissa mensile × 14 mensilità" }`,
+    `    { "campo": "Imponibile fiscale annuo", "valore": "33.591,93 €", "fonte": "Progressivo fiscale Dicembre / conguaglio" }`,
     `  ],`,
     `  "noteVerifica": [`,
-    `    "Spese sanitarie, riscatto laurea e versamento volontario FP non compaiono nei cedolini: aggiungili manualmente prima di cliccare Genera calcolo."`,
+    `    "Eventuali mesi non presenti nei PDF o voci da ricontrollare..."`,
     `  ]`,
     `}`,
   ].join('\n');
@@ -1013,71 +1196,34 @@ export function parseFinanzePdfExtractionResponse(
     );
   }
 
-  const rawRal = Array.isArray(parsed.ralMensili) ? parsed.ralMensili : [];
-  const ralMensili: Array<number | null> = Array.from({ length: 12 }, (_, idx) =>
-    nullableFinite(rawRal[idx], 0, 10_000_000)
-  );
-
-  const annoRaw = nullableFinite(parsed.anno, 2000, 2100);
-  const giorniRaw = nullableFinite(parsed.giorniLavoroDipendente, 0, 366);
-  const tipoRaw = typeof parsed.riscattoLaureaTipo === 'string' ? parsed.riscattoLaureaTipo.toLowerCase() : '';
-  const riscattoLaureaTipo: RiscattoLaureaTipo | null =
-    tipoRaw.includes('ordinar') || tipoRaw.includes('normal')
-      ? 'ordinario'
-      : tipoRaw.includes('agevol')
-        ? 'agevolato'
-        : null;
-
-  const mesiRilevati = Array.isArray(parsed.mesiRilevati)
-    ? parsed.mesiRilevati.map((m) => String(m || '').trim()).filter(Boolean)
-    : ralMensili
-        .map((val, idx) => (val !== null ? FINANZE_MONTH_NAMES[idx] : ''))
-        .filter(Boolean);
-
-  const campiEstratti: FinanzePdfExtractedField[] = Array.isArray(parsed.campiEstratti)
-    ? parsed.campiEstratti
-        .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
-        .map((c) => ({
-          campo: String(c.campo || '').trim(),
-          valore: String(c.valore || '').trim(),
-          ...(typeof c.fonte === 'string' && c.fonte.trim() ? { fonte: c.fonte.trim() } : {}),
-        }))
-        .filter((c) => c.campo && c.valore)
-    : [];
-
-  const noteVerifica = Array.isArray(parsed.noteVerifica)
-    ? parsed.noteVerifica.map((n) => String(n || '').trim()).filter(Boolean)
-    : [];
-
-  return {
+  const normalized = normalizePdfExtraction({
+    ...parsed,
     extractedAt: new Date().toISOString(),
     provider: meta.provider,
     model: meta.model,
     fileNames: meta.fileNames,
-    anno: annoRaw !== null ? Math.round(annoRaw) : null,
-    giorniLavoroDipendente: giorniRaw !== null ? Math.round(giorniRaw) : null,
-    ralMensili,
-    fondoPensioneDipendente: nullableContribution(parsed.fondoPensioneDipendente),
-    fondoPensioneAzienda: nullableContribution(parsed.fondoPensioneAzienda),
-    fondoPensioneVolontario: nullableFinite(parsed.fondoPensioneVolontario, 0, 1_000_000),
-    riscattoLaureaImporto: nullableFinite(parsed.riscattoLaureaImporto, 0, 1_000_000),
-    riscattoLaureaTipo,
-    speseSanitarie: nullableFinite(parsed.speseSanitarie, 0, 1_000_000),
-    altreSpeseDetraibili19: nullableFinite(parsed.altreSpeseDetraibili19, 0, 1_000_000),
-    detrazioniDirette730: nullableFinite(parsed.detrazioniDirette730, 0, 1_000_000),
-    altriRedditiImponibiliIrpef: nullableFinite(parsed.altriRedditiImponibiliIrpef, 0, 10_000_000),
-    aliquotaInpsDipendente: nullableFinite(parsed.aliquotaInpsDipendente, 0, 35),
-    mesiRilevati,
-    sintesiEstrazione:
-      typeof parsed.sintesiEstrazione === 'string' && parsed.sintesiEstrazione.trim()
-        ? parsed.sintesiEstrazione.trim()
-        : `Estratti dati da ${meta.fileNames.length} file PDF.`,
-    campiEstratti,
-    noteVerifica,
-  };
+  });
+
+  if (!normalized) {
+    throw new Error('Impossibile leggere i dati estratti dai cedolini.');
+  }
+
+  if (normalized.mesiRilevati.length === 0) {
+    normalized.mesiRilevati = normalized.ralMensili
+      .map((val, idx) => (val !== null ? FINANZE_MONTH_NAMES[idx] : ''))
+      .filter(Boolean);
+  }
+  if (!normalized.sintesiEstrazione) {
+    normalized.sintesiEstrazione = `Estratti dati lavoro dipendente da ${meta.fileNames.length} file PDF.`;
+  }
+
+  return normalized;
 }
 
-/** Applica al profilo dell'anno solo i campi effettivamente estratti dai PDF (preservando gli altri). */
+/**
+ * Salva i dati estratti dai cedolini PDF per la parte lavoro dipendente,
+ * lasciando SEMPRE intatti tutti i campi manuali fuori dal lavoro dipendente.
+ */
 export function applyPdfExtractionToProfile(
   profile: FinanzeYearProfile,
   extraction: FinanzePdfExtractionResult
@@ -1090,6 +1236,8 @@ export function applyPdfExtractionToProfile(
   return {
     ...profile,
     anno: extraction.anno ?? profile.anno,
+    employmentInputMode: 'pdf',
+    pdfEmploymentData: extraction,
     giorniLavoroDipendente:
       extraction.giorniLavoroDipendente ?? profile.giorniLavoroDipendente,
     ralMensili: nextRalMensili,
@@ -1097,19 +1245,6 @@ export function applyPdfExtractionToProfile(
       extraction.fondoPensioneDipendente ?? profile.fondoPensioneDipendente,
     fondoPensioneAzienda:
       extraction.fondoPensioneAzienda ?? profile.fondoPensioneAzienda,
-    fondoPensioneVolontario:
-      extraction.fondoPensioneVolontario ?? profile.fondoPensioneVolontario,
-    riscattoLaureaImporto:
-      extraction.riscattoLaureaImporto ?? profile.riscattoLaureaImporto,
-    riscattoLaureaTipo:
-      extraction.riscattoLaureaTipo ?? profile.riscattoLaureaTipo,
-    speseSanitarie: extraction.speseSanitarie ?? profile.speseSanitarie,
-    altreSpeseDetraibili19:
-      extraction.altreSpeseDetraibili19 ?? profile.altreSpeseDetraibili19,
-    detrazioniDirette730:
-      extraction.detrazioniDirette730 ?? profile.detrazioniDirette730,
-    altriRedditiImponibiliIrpef:
-      extraction.altriRedditiImponibiliIrpef ?? profile.altriRedditiImponibiliIrpef,
     aliquotaInpsDipendente:
       extraction.aliquotaInpsDipendente ?? profile.aliquotaInpsDipendente,
   };

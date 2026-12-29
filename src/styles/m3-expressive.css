@@ -14260,7 +14260,90 @@ html[data-theme='dark'] .finanze-view {
   padding-top: 4px;
 }
 
+/* Mode Switch (Carica cedolini PDF vs Inserimento manuale) */
+.finanze-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--surface-container-low);
+  border: 1px solid var(--outline-subtle);
+  flex-shrink: 0;
+}
+
+.finanze-mode-opt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.18s ease, color 0.18s ease, border-radius 0.22s ease;
+}
+
+.finanze-mode-opt:hover {
+  color: var(--text-primary);
+  background: var(--surface-container);
+}
+
+.finanze-mode-opt.active {
+  background: var(--accent);
+  color: #ffffff;
+  border-radius: 14px;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.finanze-manual-summary-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.finanze-pdf-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.finanze-link-inline {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--accent);
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+@media (max-width: 1120px) {
+  .finanze-pdf-metrics-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 768px) {
+  .finanze-mode-switch {
+    width: 100%;
+  }
+
+  .finanze-mode-opt {
+    flex: 1;
+    padding: 8px 10px;
+    font-size: 12px;
+  }
+
   .finanze-pdf-dropzone {
     padding: 14px;
   }
@@ -14272,6 +14355,12 @@ html[data-theme='dark'] .finanze-view {
   .finanze-pdf-actions-row .finanze-pill-btn,
   .finanze-pdf-result-footer .finanze-pill-btn {
     width: 100%;
+  }
+}
+
+@media (max-width: 420px) {
+  .finanze-pdf-metrics-grid {
+    grid-template-columns: 1fr;
   }
 }
 

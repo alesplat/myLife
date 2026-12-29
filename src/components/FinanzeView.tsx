@@ -13,6 +13,7 @@ import {
   HelpCircle,
   Landmark,
   Loader2,
+  Pencil,
   PiggyBank,
   Plus,
   RotateCcw,
@@ -22,7 +23,6 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
-  Undo2,
   Upload,
   X,
 } from 'lucide-react';
@@ -41,9 +41,9 @@ import {
   parseFinanzePdfExtractionResponse,
   parseItalianNumber,
   type ContributionMode,
+  type EmploymentInputMode,
   type FinanzeAiAuditMessage,
   type FinanzeAuditPreset,
-  type FinanzePdfExtractionResult,
   type FinanzeTotalSection,
   type FinanzeWorkbookData,
   type FinanzeYearProfile,
@@ -110,8 +110,7 @@ const NumericInput: React.FC<{
   const commit = (rawText: string) => {
     const trimmed = rawText.trim();
     if (!trimmed) {
-      const zero = Math.max(min, 0);
-      onCommit(zero);
+      onCommit(Math.max(min, 0));
       return;
     }
     const parsed = parseItalianNumber(trimmed);
@@ -223,7 +222,7 @@ const SimpleMarkdownBlock: React.FC<{ text: string }> = ({ text }) => {
   return <div className="finanze-md-body">{blocks}</div>;
 };
 
-/** Card espandibile con il dettaglio trasparente del calcolo di un totale (voci + valori + formula). */
+/** Card con il dettaglio trasparente del calcolo di un totale (voci + valori + formula). */
 const TotalBreakdownCard: React.FC<{
   section: FinanzeTotalSection;
   stepLabel: string;
@@ -247,7 +246,10 @@ const TotalBreakdownCard: React.FC<{
       {section.voci.length > 0 && (
         <div className="finanze-breakdown-rows">
           {section.voci.map((voce, idx) => (
-            <div key={idx} className={`finanze-breakdown-row sign-${voce.segno === '-' ? 'minus' : voce.segno === '=' ? 'eq' : voce.segno === 'info' ? 'info' : 'plus'}`}>
+            <div
+              key={idx}
+              className={`finanze-breakdown-row sign-${voce.segno === '-' ? 'minus' : voce.segno === '=' ? 'eq' : voce.segno === 'info' ? 'info' : 'plus'}`}
+            >
               <span className="finanze-sign-chip" aria-hidden="true">
                 {voce.segno === '-' ? '−' : voce.segno === 'info' ? 'i' : voce.segno}
               </span>
@@ -272,7 +274,8 @@ const TotalBreakdownCard: React.FC<{
 export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, onNotify }) => {
   const [aiConfig, setAiConfig] = useState<AiConfig>(() => loadAiConfig());
   const [workerStatus, setWorkerStatus] = useState<WorkerAiStatus>({ groq: false, gemini: false });
-  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showManualInps, setShowManualInps] = useState(false);
+  const [showExtraAdvanced, setShowExtraAdvanced] = useState(false);
   const [showPromptPreview, setShowPromptPreview] = useState(false);
   const [addingYear, setAddingYear] = useState(false);
   const [newYearDraft, setNewYearDraft] = useState<string>(() => String(data.activeYear + 1));
@@ -295,10 +298,6 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
   const [pdfExtracting, setPdfExtracting] = useState(false);
   const [pdfProgressText, setPdfProgressText] = useState<string | null>(null);
   const [pdfError, setPdfError] = useState<string | null>(null);
-  const [lastPdfExtraction, setLastPdfExtraction] = useState<FinanzePdfExtractionResult | null>(
-    null
-  );
-  const [prePdfSnapshot, setPrePdfSnapshot] = useState<FinanzeWorkbookData | null>(null);
 
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const generateBarRef = useRef<HTMLElement | null>(null);
@@ -324,11 +323,11 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
     return data.years[String(data.activeYear)] ?? createDefaultYearProfile(data.activeYear);
   }, [data.years, data.activeYear]);
 
-  // Keep quickRalValue synced when switching year
   useEffect(() => {
     setQuickRalValue(activeProfile.ralMensili[0] ?? 36000);
     setGenError(null);
     setAuditError(null);
+    setPdfError(null);
   }, [activeProfile.anno]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const inputSummary = useMemo(() => computeInputSummary(activeProfile), [activeProfile]);
@@ -342,6 +341,10 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
   const activeModelLoading = activeProvider === 'groq' ? loadingGroqModels : loadingGeminiModels;
   const aiReady = isAiProviderReady(effective, activeProvider, workerStatus);
 
+  const isPdfMode = activeProfile.employmentInputMode === 'pdf';
+  const pdfData = activeProfile.pdfEmploymentData;
+  const canGenerate = !isPdfMode || Boolean(pdfData);
+
   const updateActiveProfile = (updater: (prev: FinanzeYearProfile) => FinanzeYearProfile) => {
     const nextProfile = updater(activeProfile);
     onChangeData({
@@ -351,6 +354,16 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
         [String(activeProfile.anno)]: nextProfile,
       },
     });
+  };
+
+  const handleSetEmploymentMode = (mode: EmploymentInputMode) => {
+    if (activeProfile.employmentInputMode === mode) return;
+    setPdfError(null);
+    setGenError(null);
+    updateActiveProfile((prev) => ({
+      ...prev,
+      employmentInputMode: mode,
+    }));
   };
 
   const handleSelectYear = (year: number) => {
@@ -373,10 +386,10 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
       setAddingYear(false);
       return;
     }
-    // Copia la configurazione base (RAL e % FP) dall'anno corrente per partire subito pronti
     const baseNext = createDefaultYearProfile(parsed);
     const cloned: FinanzeYearProfile = {
       ...baseNext,
+      employmentInputMode: activeProfile.employmentInputMode,
       ralMensili: [...activeProfile.ralMensili],
       fondoPensioneDipendente: { ...activeProfile.fondoPensioneDipendente },
       fondoPensioneAzienda: { ...activeProfile.fondoPensioneAzienda },
@@ -439,88 +452,6 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
       nextMonths[monthIdx] = nextVal;
       return { ...prev, ralMensili: nextMonths };
     });
-  };
-
-  const handleGenerateCalculation = async () => {
-    setGenError(null);
-    setGenerating(true);
-    try {
-      const { systemPrompt, userMessage } = buildFinanzeCalculationPrompt(activeProfile);
-      const rawResponse = await runAiPrompt({
-        config: effective,
-        providerOverride: activeProvider,
-        modelOverride: activeModelValue,
-        systemPrompt,
-        userMessage,
-        temperature: 0.12,
-      });
-      const parsed = parseFinanzeAiResponse(rawResponse, {
-        anno: activeProfile.anno,
-        provider: getProviderDisplayName(activeProvider),
-        model: activeModelValue,
-        promptSnapshot: userMessage,
-      });
-      updateActiveProfile((prev) => ({
-        ...prev,
-        lastCalculation: parsed,
-      }));
-      onNotify?.(`Calcolo fiscale ${activeProfile.anno} generato con successo.`);
-      window.setTimeout(() => {
-        resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 80);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Errore durante la generazione del calcolo AI.';
-      setGenError(msg);
-    } finally {
-      setGenerating(false);
-    }
-  };
-
-  const handleRunAudit = async (preset?: FinanzeAuditPreset, customQ?: string) => {
-    const questionText = preset
-      ? preset === 'verifica_regole'
-        ? `Verifica tutte le regole fiscali usate per il ${activeProfile.anno}`
-        : preset === 'controlla_mancanze'
-          ? `Controlla se nel calcolo ${activeProfile.anno} manca qualcosa di importante`
-          : `Confronta convenienza Fondo Pensione vs Riscatto Laurea (${activeProfile.anno})`
-      : (customQ ?? auditQuestion).trim();
-
-    if (!questionText) return;
-    setAuditError(null);
-    setAuditLoading(true);
-    try {
-      const { systemPrompt, userMessage } = buildFinanzeAuditPrompt(
-        activeProfile,
-        questionText,
-        preset
-      );
-      const answer = await runAiPrompt({
-        config: effective,
-        providerOverride: activeProvider,
-        modelOverride: activeModelValue,
-        systemPrompt,
-        userMessage,
-        temperature: 0.2,
-      });
-      const newMsg: FinanzeAiAuditMessage = {
-        id: `audit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        createdAt: new Date().toISOString(),
-        question: questionText,
-        answer,
-        provider: getProviderDisplayName(activeProvider),
-        model: activeModelValue,
-      };
-      updateActiveProfile((prev) => ({
-        ...prev,
-        auditMessages: [...prev.auditMessages.slice(-14), newMsg],
-      }));
-      if (!preset) setAuditQuestion('');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Errore durante la verifica AI.';
-      setAuditError(msg);
-    } finally {
-      setAuditLoading(false);
-    }
   };
 
   const formatFileSize = (bytes: number): string => {
@@ -612,9 +543,6 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
         fileNames: pdfFiles.map((f) => f.name),
       });
 
-      // Salva snapshot per eventuale annullamento a 1 clic
-      setPrePdfSnapshot(data);
-
       const targetYear = extraction.anno ?? activeProfile.anno;
       const targetKey = String(targetYear);
       const baseTarget =
@@ -629,9 +557,8 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
           [targetKey]: updatedProfile,
         },
       });
-      setLastPdfExtraction(extraction);
       onNotify?.(
-        `Cedolini letti (${extraction.mesiRilevati.length || pdfFiles.length} mesi) e campi compilati per il ${targetYear}. Ora verifica i valori e clicca «Genera calcolo».`
+        `Dati lavoro dipendente estratti dai cedolini per il ${targetYear}. Aggiungi eventuali campi extra qui sotto e clicca «Genera calcolo».`
       );
     } catch (err) {
       const msg =
@@ -645,15 +572,101 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
     }
   };
 
-  const handleUndoPdfImport = () => {
-    if (!prePdfSnapshot) return;
-    onChangeData(prePdfSnapshot);
-    setPrePdfSnapshot(null);
-    setLastPdfExtraction(null);
-    onNotify?.('Valori precedenti ripristinati.');
+  const handleClearPdfData = () => {
+    setPdfFiles([]);
+    setPdfError(null);
+    updateActiveProfile((prev) => ({
+      ...prev,
+      pdfEmploymentData: null,
+    }));
+    onNotify?.('Dati estratti dai PDF rimossi.');
+  };
+
+  const handleGenerateCalculation = async () => {
+    if (!canGenerate) return;
+    setGenError(null);
+    setGenerating(true);
+    try {
+      const { systemPrompt, userMessage } = buildFinanzeCalculationPrompt(activeProfile);
+      const rawResponse = await runAiPrompt({
+        config: effective,
+        providerOverride: activeProvider,
+        modelOverride: activeModelValue,
+        systemPrompt,
+        userMessage,
+        temperature: 0.12,
+      });
+      const parsed = parseFinanzeAiResponse(rawResponse, {
+        anno: activeProfile.anno,
+        provider: getProviderDisplayName(activeProvider),
+        model: activeModelValue,
+        promptSnapshot: userMessage,
+      });
+      updateActiveProfile((prev) => ({
+        ...prev,
+        lastCalculation: parsed,
+      }));
+      onNotify?.(`Calcolo fiscale ${activeProfile.anno} generato con successo.`);
+      window.setTimeout(() => {
+        resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 80);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Errore durante la generazione del calcolo AI.';
+      setGenError(msg);
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const handleRunAudit = async (preset?: FinanzeAuditPreset, customQ?: string) => {
+    const questionText = preset
+      ? preset === 'verifica_regole'
+        ? `Verifica tutte le regole fiscali usate per il ${activeProfile.anno}`
+        : preset === 'controlla_mancanze'
+          ? `Controlla se nel calcolo ${activeProfile.anno} manca qualcosa di importante`
+          : `Confronta convenienza Fondo Pensione vs Riscatto Laurea (${activeProfile.anno})`
+      : (customQ ?? auditQuestion).trim();
+
+    if (!questionText) return;
+    setAuditError(null);
+    setAuditLoading(true);
+    try {
+      const { systemPrompt, userMessage } = buildFinanzeAuditPrompt(
+        activeProfile,
+        questionText,
+        preset
+      );
+      const answer = await runAiPrompt({
+        config: effective,
+        providerOverride: activeProvider,
+        modelOverride: activeModelValue,
+        systemPrompt,
+        userMessage,
+        temperature: 0.2,
+      });
+      const newMsg: FinanzeAiAuditMessage = {
+        id: `audit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        createdAt: new Date().toISOString(),
+        question: questionText,
+        answer,
+        provider: getProviderDisplayName(activeProvider),
+        model: activeModelValue,
+      };
+      updateActiveProfile((prev) => ({
+        ...prev,
+        auditMessages: [...prev.auditMessages.slice(-14), newMsg],
+      }));
+      if (!preset) setAuditQuestion('');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Errore durante la verifica AI.';
+      setAuditError(msg);
+    } finally {
+      setAuditLoading(false);
+    }
   };
 
   const handleResetYear = () => {
+    setPdfFiles([]);
     updateActiveProfile(() => createDefaultYearProfile(activeProfile.anno));
     setConfirmReset(false);
     onNotify?.(`Dati dell'anno ${activeProfile.anno} ripristinati.`);
@@ -688,6 +701,47 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
     );
   }, [calc]);
 
+  const renderAiControls = (ariaPrefix: string) => (
+    <div className="finanze-ai-controls">
+      <span className="finanze-ai-badge">
+        <Sparkles size={14} />
+        <span>Motore AI</span>
+      </span>
+      <div className="finanze-segmented-bool compact" role="radiogroup" aria-label={`Provider AI ${ariaPrefix}`}>
+        {(['gemini', 'groq'] as AiProvider[]).map((prov) => (
+          <button
+            key={prov}
+            type="button"
+            className={`finanze-seg-opt ${activeProvider === prov ? 'active' : ''}`}
+            disabled={pdfExtracting || generating}
+            onClick={() => handleSwitchProvider(prov)}
+          >
+            {prov === 'gemini' ? 'Gemini' : 'Groq'}
+          </button>
+        ))}
+      </div>
+      <AiModelPickerPill
+        value={activeModelValue}
+        options={activeModelOptions}
+        loading={activeModelLoading}
+        disabled={pdfExtracting || generating || auditLoading}
+        ariaLabel={`Modello AI ${ariaPrefix}`}
+        title="Scegli il modello AI"
+        onSelect={handleSelectModel}
+      />
+      {!aiReady && (
+        <button
+          type="button"
+          className="finanze-inline-chip"
+          onClick={() => window.dispatchEvent(new CustomEvent('giorno:open-ai-settings'))}
+        >
+          <Settings size={12} />
+          <span>Configura AI</span>
+        </button>
+      )}
+    </div>
+  );
+
   return (
     <section className="editor-sheet finanze-view" aria-label="Finanze">
       {/* Header Material 3 Expressive */}
@@ -701,7 +755,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
               <h2>Finanze</h2>
             </div>
             <p className="finanze-subtitle">
-              Inserisci i tuoi dati dell&apos;anno, genera il calcolo fiscale con l&apos;AI e scopri come ottimizzare Fondo Pensione e Riscatto Laurea.
+              Scegli se caricare i cedolini PDF o inserire manualmente il lavoro dipendente, aggiungi gli altri campi extra e genera il calcolo fiscale con l&apos;AI.
             </p>
           </div>
 
@@ -806,446 +860,613 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
 
       <div className="finanze-scroll-body">
         <div className="finanze-sheet-container">
-          {/* PASSAGGIO 1 AI (OPZIONALE): CARICA CEDOLINI IN PDF */}
-          <section className="finanze-card finanze-pdf-card" aria-label="Importa cedolini PDF">
-            <div className="finanze-card-head">
-              <div className="finanze-card-title">
-                <FileText size={20} className="finanze-card-icon" />
-                <div>
-                  <h3>Importa da cedolini PDF (opzionale)</h3>
-                  <p>
-                    Carica uno o più cedolini in PDF (anche un unico PDF con tutti i mesi): l&apos;AI legge i documenti e compila automaticamente i campi qui sotto, poi clicchi <strong>Genera calcolo</strong>.
-                  </p>
-                </div>
-              </div>
-              <span className="finanze-step-flow-pill">
-                <Sparkles size={12} />
-                <span>Passaggio 1/2 · Lettura AI</span>
-              </span>
-            </div>
-
-            <div className="finanze-ai-controls">
-              <span className="finanze-ai-badge">
-                <Sparkles size={14} />
-                <span>Motore AI</span>
-              </span>
-              <div className="finanze-segmented-bool compact" role="radiogroup" aria-label="Provider AI lettura PDF">
-                {(['gemini', 'groq'] as AiProvider[]).map((prov) => (
-                  <button
-                    key={prov}
-                    type="button"
-                    className={`finanze-seg-opt ${activeProvider === prov ? 'active' : ''}`}
-                    disabled={pdfExtracting || generating}
-                    onClick={() => handleSwitchProvider(prov)}
-                  >
-                    {prov === 'gemini' ? 'Gemini' : 'Groq'}
-                  </button>
-                ))}
-              </div>
-              <AiModelPickerPill
-                value={activeModelValue}
-                options={activeModelOptions}
-                loading={activeModelLoading}
-                disabled={pdfExtracting || generating || auditLoading}
-                ariaLabel="Modello AI per lettura cedolini PDF"
-                title="Scegli il modello AI da usare per leggere i cedolini PDF"
-                onSelect={handleSelectModel}
-              />
-              {!aiReady && (
-                <button
-                  type="button"
-                  className="finanze-inline-chip"
-                  onClick={() => window.dispatchEvent(new CustomEvent('giorno:open-ai-settings'))}
-                >
-                  <Settings size={12} />
-                  <span>Configura AI</span>
-                </button>
-              )}
-            </div>
-
-            <input
-              ref={pdfInputRef}
-              type="file"
-              accept="application/pdf,.pdf"
-              multiple
-              style={{ display: 'none' }}
-              aria-label="Seleziona file PDF cedolini"
-              onChange={(e) => {
-                handleAddPdfFiles(e.target.files);
-                e.currentTarget.value = '';
-              }}
-            />
-
-            <div
-              role="button"
-              tabIndex={0}
-              className={`finanze-pdf-dropzone ${pdfDragging ? 'dragging' : ''}`}
-              onClick={() => pdfInputRef.current?.click()}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  pdfInputRef.current?.click();
-                }
-              }}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setPdfDragging(true);
-              }}
-              onDragLeave={() => setPdfDragging(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setPdfDragging(false);
-                handleAddPdfFiles(e.dataTransfer.files);
-              }}
-            >
-              <div className="finanze-pdf-dropzone-info">
-                <span className="finanze-pdf-dropzone-icon" aria-hidden="true">
-                  <Upload size={18} />
-                </span>
-                <div className="finanze-pdf-dropzone-text">
-                  <strong>
-                    {pdfFiles.length > 0
-                      ? 'Aggiungi altri cedolini PDF'
-                      : 'Carica cedolini o CU in PDF'}
-                  </strong>
-                  <span>
-                    Trascina qui i file oppure clicca per sceglierli · Puoi selezionare 1 PDF unico o più cedolini mensili
-                  </span>
-                </div>
-              </div>
-              <span className="finanze-pill-btn tonal" aria-hidden="true">
-                <Upload size={13} />
-                <span>Scegli PDF</span>
-              </span>
-            </div>
-
-            {pdfFiles.length > 0 && (
-              <>
-                <div className="finanze-pdf-file-list">
-                  {pdfFiles.map((file, idx) => (
-                    <span key={`${file.name}-${file.size}`} className="finanze-pdf-file-chip">
-                      <FileText size={13} />
-                      <span className="finanze-pdf-file-name" title={file.name}>
-                        {file.name}
-                      </span>
-                      <span className="finanze-pdf-file-size">{formatFileSize(file.size)}</span>
-                      <button
-                        type="button"
-                        className="finanze-pdf-file-remove"
-                        aria-label={`Rimuovi ${file.name}`}
-                        disabled={pdfExtracting}
-                        onClick={() => handleRemovePdfFile(idx)}
-                      >
-                        <X size={12} />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-
-                <div className="finanze-pdf-actions-row">
-                  {pdfExtracting ? (
-                    <span className="finanze-pdf-progress">
-                      <Loader2 size={15} className="spin" />
-                      <span>{pdfProgressText || 'Analisi PDF in corso…'}</span>
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      className="finanze-pill-btn tonal"
-                      onClick={() => {
-                        setPdfFiles([]);
-                        setPdfError(null);
-                      }}
-                    >
-                      <Trash2 size={13} />
-                      <span>Svuota elenco</span>
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    className="finanze-pill-btn primary"
-                    disabled={pdfExtracting || generating}
-                    onClick={() => void handleExtractFromPdfs()}
-                  >
-                    {pdfExtracting ? (
-                      <>
-                        <Loader2 size={14} className="spin" />
-                        <span>Lettura cedolini in corso…</span>
-                      </>
-                    ) : (
-                      <>
-                        <Sparkles size={14} />
-                        <span>
-                          Estrai dati da {pdfFiles.length} PDF con AI
-                        </span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              </>
-            )}
-
-            {pdfError && (
-              <div className="finanze-error-banner" role="alert">
-                <AlertCircle size={16} />
-                <div>
-                  <strong>Lettura PDF non riuscita</strong>
-                  <p>{pdfError}</p>
-                </div>
-                <button
-                  type="button"
-                  className="finanze-pill-btn tonal"
-                  onClick={() => window.dispatchEvent(new CustomEvent('giorno:open-ai-settings'))}
-                >
-                  Impostazioni AI
-                </button>
-              </div>
-            )}
-
-            {lastPdfExtraction && (
-              <div className="finanze-pdf-result-box">
-                <div className="finanze-pdf-result-head">
-                  <div className="finanze-pdf-result-title">
-                    <CheckCircle2 size={17} style={{ flexShrink: 0, marginTop: 2 }} />
-                    <div>
-                      <strong>
-                        Campi compilati automaticamente da {lastPdfExtraction.fileNames.length} PDF ({lastPdfExtraction.provider} · {lastPdfExtraction.model})
-                      </strong>
-                      <p>{lastPdfExtraction.sintesiEstrazione}</p>
-                    </div>
-                  </div>
-                </div>
-
-                {lastPdfExtraction.mesiRilevati.length > 0 && (
-                  <div className="finanze-pdf-months-strip">
-                    <span className="finanze-ral-quick-label">Mesi rilevati:</span>
-                    {lastPdfExtraction.mesiRilevati.map((m, i) => (
-                      <span key={i} className="finanze-period-chip">
-                        {m}
-                      </span>
-                    ))}
-                  </div>
-                )}
-
-                {lastPdfExtraction.campiEstratti.length > 0 && (
-                  <div className="finanze-pdf-fields-grid">
-                    {lastPdfExtraction.campiEstratti.map((f, i) => (
-                      <div key={i} className="finanze-pdf-field-pill">
-                        <div className="finanze-pdf-field-pill-top">
-                          <span>{f.campo}</span>
-                          <strong>{f.valore}</strong>
-                        </div>
-                        {f.fonte && <small>{f.fonte}</small>}
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {lastPdfExtraction.noteVerifica.length > 0 && (
-                  <div className="finanze-checklist-box">
-                    <strong>Controlla prima di generare il calcolo</strong>
-                    <ul>
-                      {lastPdfExtraction.noteVerifica.map((n, i) => (
-                        <li key={i}>{n}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                <div className="finanze-pdf-result-footer">
-                  {prePdfSnapshot && (
-                    <button
-                      type="button"
-                      className="finanze-pill-btn tonal"
-                      onClick={handleUndoPdfImport}
-                    >
-                      <Undo2 size={13} />
-                      <span>Annulla compilazione</span>
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    className="finanze-pill-btn primary"
-                    onClick={() =>
-                      generateBarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-                    }
-                  >
-                    <Calculator size={14} />
-                    <span>Vai a «Genera calcolo» (Passaggio 2/2)</span>
-                    <ArrowRight size={14} />
-                  </button>
-                </div>
-              </div>
-            )}
-          </section>
-
-          {/* SEZIONE 1: Lavoro e RAL Mensile */}
-          <section className="finanze-card">
+          {/* SEZIONE 1: LAVORO DIPENDENTE (SCELTA TRA CEDOLINI PDF O INSERIMENTO MANUALE) */}
+          <section className={`finanze-card ${isPdfMode ? 'finanze-pdf-card' : ''}`} aria-label="Reddito da lavoro dipendente">
             <div className="finanze-card-head">
               <div className="finanze-card-title">
                 <span className="finanze-step-badge">1</span>
                 <div>
-                  <h3>Anno, giorni lavorati e RAL mese per mese</h3>
+                  <h3>Reddito da lavoro dipendente</h3>
                   <p>
-                    Inserisci la RAL annualizzata attiva in ogni mese: se hai avuto promozioni, scatti o mesi non lavorati (0 €), modifichi solo i mesi interessati.
+                    {isPdfMode
+                      ? 'Carica i cedolini PDF: l’AI estrae direttamente tutti i dati reali del lavoro dipendente (imponibile fiscale, RAL, giorni, INPS, Fondo Pensione e IRPEF trattenuta).'
+                      : 'Inserisci manualmente anno, giorni lavorati, RAL mese per mese e versamenti al Fondo Pensione da busta paga.'}
                   </p>
                 </div>
               </div>
-              <div className="finanze-summary-pill">
-                RAL effettiva {activeProfile.anno}:{' '}
-                <strong>{formatEuro(inputSummary.ralAnnuaEffettiva)}</strong>
+
+              {/* Switch Material 3 Expressive: Cedolini PDF vs Manuale */}
+              <div className="finanze-mode-switch" role="tablist" aria-label="Modalità dati lavoro dipendente">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isPdfMode}
+                  className={`finanze-mode-opt ${isPdfMode ? 'active' : ''}`}
+                  onClick={() => handleSetEmploymentMode('pdf')}
+                >
+                  <FileText size={14} />
+                  <span>Carica cedolini PDF</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={!isPdfMode}
+                  className={`finanze-mode-opt ${!isPdfMode ? 'active' : ''}`}
+                  onClick={() => handleSetEmploymentMode('manual')}
+                >
+                  <Pencil size={14} />
+                  <span>Inserimento manuale</span>
+                </button>
               </div>
             </div>
 
-            <div className="finanze-two-col-inputs">
-              <label className="finanze-field-box">
-                <span className="finanze-field-label">Anno fiscale</span>
-                <span className="finanze-field-hint">Normativa IRPEF e detrazioni applicate</span>
-                <NumericInput
-                  value={activeProfile.anno}
-                  min={2000}
-                  max={2100}
-                  integer
-                  ariaLabel="Anno fiscale"
-                  onCommit={(nextYear) => {
-                    if (nextYear === activeProfile.anno) return;
-                    const key = String(nextYear);
-                    if (data.years[key]) {
-                      onChangeData({ ...data, activeYear: nextYear });
-                    } else {
-                      const moved: FinanzeYearProfile = { ...activeProfile, anno: nextYear };
-                      const nextYears = { ...data.years };
-                      delete nextYears[String(activeProfile.anno)];
-                      nextYears[key] = moved;
-                      onChangeData({ ...data, activeYear: nextYear, years: nextYears });
-                    }
+            {isPdfMode ? (
+              /* ---- MODALITÀ A: CARICAMENTO CEDOLINI PDF (PASSAGGIO 1 AI) ---- */
+              <>
+                <div className="finanze-generate-meta">
+                  {renderAiControls('lettura cedolini PDF')}
+                  <span className="finanze-step-flow-pill">
+                    <Sparkles size={12} />
+                    <span>Passaggio 1/2 · Estrazione AI</span>
+                  </span>
+                </div>
+
+                <input
+                  ref={pdfInputRef}
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  multiple
+                  style={{ display: 'none' }}
+                  aria-label="Seleziona file PDF cedolini"
+                  onChange={(e) => {
+                    handleAddPdfFiles(e.target.files);
+                    e.currentTarget.value = '';
                   }}
                 />
-              </label>
 
-              <div className="finanze-field-box">
-                <span className="finanze-field-label">Giorni di lavoro da dipendente</span>
-                <div className="finanze-field-inline-row">
-                  <NumericInput
-                    value={activeProfile.giorniLavoroDipendente}
-                    min={0}
-                    max={366}
-                    integer
-                    suffix="gg"
-                    ariaLabel="Giorni di lavoro da dipendente"
-                    onCommit={(val) =>
-                      updateActiveProfile((prev) => ({ ...prev, giorniLavoroDipendente: val }))
+                <div
+                  role="button"
+                  tabIndex={0}
+                  className={`finanze-pdf-dropzone ${pdfDragging ? 'dragging' : ''}`}
+                  onClick={() => pdfInputRef.current?.click()}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      pdfInputRef.current?.click();
                     }
-                  />
-                  <div className="finanze-quick-chips">
-                    {[365, 366, 180].map((d) => (
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setPdfDragging(true);
+                  }}
+                  onDragLeave={() => setPdfDragging(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setPdfDragging(false);
+                    handleAddPdfFiles(e.dataTransfer.files);
+                  }}
+                >
+                  <div className="finanze-pdf-dropzone-info">
+                    <span className="finanze-pdf-dropzone-icon" aria-hidden="true">
+                      <Upload size={18} />
+                    </span>
+                    <div className="finanze-pdf-dropzone-text">
+                      <strong>
+                        {pdfFiles.length > 0
+                          ? 'Aggiungi altri cedolini PDF'
+                          : pdfData
+                            ? 'Carica nuovi cedolini PDF per aggiornare i dati'
+                            : 'Carica i tuoi cedolini (o CU) in PDF'}
+                      </strong>
+                      <span>
+                        Trascina qui uno o più file PDF (anche un PDF unico con tutti i mesi) · Tutti i dati da lavoro dipendente verranno estratti automaticamente
+                      </span>
+                    </div>
+                  </div>
+                  <span className="finanze-pill-btn tonal" aria-hidden="true">
+                    <Upload size={13} />
+                    <span>Scegli PDF</span>
+                  </span>
+                </div>
+
+                {pdfFiles.length > 0 && (
+                  <>
+                    <div className="finanze-pdf-file-list">
+                      {pdfFiles.map((file, idx) => (
+                        <span key={`${file.name}-${file.size}`} className="finanze-pdf-file-chip">
+                          <FileText size={13} />
+                          <span className="finanze-pdf-file-name" title={file.name}>
+                            {file.name}
+                          </span>
+                          <span className="finanze-pdf-file-size">{formatFileSize(file.size)}</span>
+                          <button
+                            type="button"
+                            className="finanze-pdf-file-remove"
+                            aria-label={`Rimuovi ${file.name}`}
+                            disabled={pdfExtracting}
+                            onClick={() => handleRemovePdfFile(idx)}
+                          >
+                            <X size={12} />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+
+                    <div className="finanze-pdf-actions-row">
+                      {pdfExtracting ? (
+                        <span className="finanze-pdf-progress">
+                          <Loader2 size={15} className="spin" />
+                          <span>{pdfProgressText || 'Analisi PDF in corso…'}</span>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="finanze-pill-btn tonal"
+                          onClick={() => {
+                            setPdfFiles([]);
+                            setPdfError(null);
+                          }}
+                        >
+                          <Trash2 size={13} />
+                          <span>Svuota elenco</span>
+                        </button>
+                      )}
+
                       <button
-                        key={d}
                         type="button"
-                        className={`finanze-inline-chip ${activeProfile.giorniLavoroDipendente === d ? 'active' : 'subtle'}`}
+                        className="finanze-pill-btn primary"
+                        disabled={pdfExtracting || generating}
+                        onClick={() => void handleExtractFromPdfs()}
+                      >
+                        {pdfExtracting ? (
+                          <>
+                            <Loader2 size={14} className="spin" />
+                            <span>Lettura cedolini in corso…</span>
+                          </>
+                        ) : (
+                          <>
+                            <Sparkles size={14} />
+                            <span>Estrai dati da {pdfFiles.length} PDF con AI</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </>
+                )}
+
+                {pdfError && (
+                  <div className="finanze-error-banner" role="alert">
+                    <AlertCircle size={16} />
+                    <div>
+                      <strong>Lettura PDF non riuscita</strong>
+                      <p>{pdfError}</p>
+                    </div>
+                    <button
+                      type="button"
+                      className="finanze-pill-btn tonal"
+                      onClick={() => window.dispatchEvent(new CustomEvent('giorno:open-ai-settings'))}
+                    >
+                      Impostazioni AI
+                    </button>
+                  </div>
+                )}
+
+                {/* Riepilogo persistente dei dati reali estratti dai cedolini */}
+                {pdfData && (
+                  <div className="finanze-pdf-result-box">
+                    <div className="finanze-pdf-result-head">
+                      <div className="finanze-pdf-result-title">
+                        <CheckCircle2 size={17} style={{ flexShrink: 0, marginTop: 2 }} />
+                        <div>
+                          <strong>
+                            Dati lavoro dipendente estratti da {pdfData.fileNames.length} PDF ({pdfData.provider} · {pdfData.model})
+                          </strong>
+                          <p>{pdfData.sintesiEstrazione}</p>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Griglia sintetica dei numeri chiave estratti dai cedolini */}
+                    <div className="finanze-pdf-metrics-grid">
+                      {pdfData.imponibileFiscaleDipendente !== null && (
+                        <div className="finanze-detr-pill">
+                          <span>Imponibile fiscale reale</span>
+                          <strong>{formatEuro(pdfData.imponibileFiscaleDipendente)}</strong>
+                        </div>
+                      )}
+                      {inputSummary.ralAnnuaEffettiva > 0 && (
+                        <div className="finanze-detr-pill">
+                          <span>RAL annua rilevata</span>
+                          <strong>{formatEuro(inputSummary.ralAnnuaEffettiva)}</strong>
+                        </div>
+                      )}
+                      <div className="finanze-detr-pill">
+                        <span>Giorni lavoro dipendente</span>
+                        <strong>{pdfData.giorniLavoroDipendente ?? activeProfile.giorniLavoroDipendente} gg</strong>
+                      </div>
+                      <div className="finanze-detr-pill">
+                        <span>Fondo Pensione (dip. + az.)</span>
+                        <strong>
+                          {formatEuro(inputSummary.fpDipendenteEuro + inputSummary.fpAziendaEuro)}
+                        </strong>
+                      </div>
+                      {pdfData.contributiInpsDipendente !== null && (
+                        <div className="finanze-detr-pill">
+                          <span>Contributi INPS reali</span>
+                          <strong>{formatEuro(pdfData.contributiInpsDipendente)}</strong>
+                        </div>
+                      )}
+                      {pdfData.irpefTrattenutaCedolini !== null && (
+                        <div className="finanze-detr-pill">
+                          <span>IRPEF già trattenuta</span>
+                          <strong>{formatEuro(pdfData.irpefTrattenutaCedolini)}</strong>
+                        </div>
+                      )}
+                      {pdfData.detrazioniApplicateCedolini !== null && (
+                        <div className="finanze-detr-pill">
+                          <span>Detrazioni già in busta paga</span>
+                          <strong>{formatEuro(pdfData.detrazioniApplicateCedolini)}</strong>
+                        </div>
+                      )}
+                    </div>
+
+                    {pdfData.mesiRilevati.length > 0 && (
+                      <div className="finanze-pdf-months-strip">
+                        <span className="finanze-ral-quick-label">Mesi rilevati:</span>
+                        {pdfData.mesiRilevati.map((m, i) => (
+                          <span key={i} className="finanze-period-chip">
+                            {m}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {pdfData.campiEstratti.length > 0 && (
+                      <div className="finanze-pdf-fields-grid">
+                        {pdfData.campiEstratti.map((f, i) => (
+                          <div key={i} className="finanze-pdf-field-pill">
+                            <div className="finanze-pdf-field-pill-top">
+                              <span>{f.campo}</span>
+                              <strong>{f.valore}</strong>
+                            </div>
+                            {f.fonte && <small>{f.fonte}</small>}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {pdfData.noteVerifica.length > 0 && (
+                      <div className="finanze-checklist-box">
+                        <strong>Note dai cedolini</strong>
+                        <ul>
+                          {pdfData.noteVerifica.map((n, i) => (
+                            <li key={i}>{n}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    <div className="finanze-pdf-result-footer">
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="finanze-pill-btn tonal"
+                          onClick={handleClearPdfData}
+                        >
+                          <Trash2 size={13} />
+                          <span>Rimuovi dati PDF</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="finanze-pill-btn tonal"
+                          onClick={() => handleSetEmploymentMode('manual')}
+                        >
+                          <Pencil size={13} />
+                          <span>Modifica valori a mano</span>
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        className="finanze-pill-btn primary"
                         onClick={() =>
-                          updateActiveProfile((prev) => ({ ...prev, giorniLavoroDipendente: d }))
+                          generateBarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
                         }
                       >
-                        {d} gg
+                        <Calculator size={14} />
+                        <span>Vai a «Genera calcolo» (Passaggio 2/2)</span>
+                        <ArrowRight size={14} />
                       </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : (
+              /* ---- MODALITÀ B: INSERIMENTO MANUALE LAVORO DIPENDENTE ---- */
+              <>
+                <div className="finanze-manual-summary-strip">
+                  <div className="finanze-summary-pill">
+                    RAL effettiva {activeProfile.anno}:{' '}
+                    <strong>{formatEuro(inputSummary.ralAnnuaEffettiva)}</strong>
+                  </div>
+                  <div className="finanze-summary-pill">
+                    FP da busta paga:{' '}
+                    <strong>{formatEuro(inputSummary.fpDipendenteEuro + inputSummary.fpAziendaEuro)}</strong>
+                  </div>
+                </div>
+
+                <div className="finanze-two-col-inputs">
+                  <label className="finanze-field-box">
+                    <span className="finanze-field-label">Anno fiscale</span>
+                    <span className="finanze-field-hint">Normativa IRPEF e detrazioni applicate</span>
+                    <NumericInput
+                      value={activeProfile.anno}
+                      min={2000}
+                      max={2100}
+                      integer
+                      ariaLabel="Anno fiscale"
+                      onCommit={(nextYear) => {
+                        if (nextYear === activeProfile.anno) return;
+                        const key = String(nextYear);
+                        if (data.years[key]) {
+                          onChangeData({ ...data, activeYear: nextYear });
+                        } else {
+                          const moved: FinanzeYearProfile = { ...activeProfile, anno: nextYear };
+                          const nextYears = { ...data.years };
+                          delete nextYears[String(activeProfile.anno)];
+                          nextYears[key] = moved;
+                          onChangeData({ ...data, activeYear: nextYear, years: nextYears });
+                        }
+                      }}
+                    />
+                  </label>
+
+                  <div className="finanze-field-box">
+                    <span className="finanze-field-label">Giorni di lavoro da dipendente</span>
+                    <div className="finanze-field-inline-row">
+                      <NumericInput
+                        value={activeProfile.giorniLavoroDipendente}
+                        min={0}
+                        max={366}
+                        integer
+                        suffix="gg"
+                        ariaLabel="Giorni di lavoro da dipendente"
+                        onCommit={(val) =>
+                          updateActiveProfile((prev) => ({ ...prev, giorniLavoroDipendente: val }))
+                        }
+                      />
+                      <div className="finanze-quick-chips">
+                        {[365, 366, 180].map((d) => (
+                          <button
+                            key={d}
+                            type="button"
+                            className={`finanze-inline-chip ${activeProfile.giorniLavoroDipendente === d ? 'active' : 'subtle'}`}
+                            onClick={() =>
+                              updateActiveProfile((prev) => ({ ...prev, giorniLavoroDipendente: d }))
+                            }
+                          >
+                            {d} gg
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Impostazione rapida RAL uguale per tutti i 12 mesi */}
+                <div className="finanze-ral-toolbar">
+                  <div className="finanze-ral-quick">
+                    <span className="finanze-ral-quick-label">RAL base:</span>
+                    <NumericInput
+                      value={quickRalValue}
+                      suffix="€"
+                      min={0}
+                      ariaLabel="RAL base da applicare a tutti i mesi"
+                      onCommit={setQuickRalValue}
+                    />
+                    <button
+                      type="button"
+                      className="finanze-pill-btn tonal"
+                      onClick={handleApplyQuickRal}
+                    >
+                      Applica a tutti i 12 mesi
+                    </button>
+                  </div>
+                  <div className="finanze-ral-periods">
+                    {inputSummary.ralPeriodi.map((p, idx) => (
+                      <span key={idx} className="finanze-period-chip">
+                        {p.fromMonth === p.toMonth ? p.fromMonth : `${p.fromMonth}–${p.toMonth}`}:{' '}
+                        <strong>{formatEuro(p.ral)}</strong>
+                      </span>
                     ))}
                   </div>
                 </div>
-              </div>
-            </div>
 
-            {/* Impostazione rapida RAL uguale per tutti i 12 mesi */}
-            <div className="finanze-ral-toolbar">
-              <div className="finanze-ral-quick">
-                <span className="finanze-ral-quick-label">Compilazione rapida:</span>
-                <NumericInput
-                  value={quickRalValue}
-                  suffix="€"
-                  min={0}
-                  ariaLabel="RAL base da applicare a tutti i mesi"
-                  onCommit={setQuickRalValue}
-                />
-                <button
-                  type="button"
-                  className="finanze-pill-btn tonal"
-                  onClick={handleApplyQuickRal}
-                >
-                  Applica a tutti i 12 mesi
-                </button>
-              </div>
-              <div className="finanze-ral-periods">
-                {inputSummary.ralPeriodi.map((p, idx) => (
-                  <span key={idx} className="finanze-period-chip">
-                    {p.fromMonth === p.toMonth ? p.fromMonth : `${p.fromMonth}–${p.toMonth}`}:{' '}
-                    <strong>{formatEuro(p.ral)}</strong>
-                  </span>
-                ))}
-              </div>
-            </div>
+                {/* Griglia 12 mesi RAL */}
+                <div className="finanze-months-grid">
+                  {FINANZE_MONTH_SHORT.map((shortName, idx) => {
+                    const monthVal = activeProfile.ralMensili[idx] ?? 0;
+                    const differsFromNext =
+                      idx < 11 && Math.abs((activeProfile.ralMensili[idx + 1] ?? 0) - monthVal) > 0.01;
+                    return (
+                      <div key={shortName} className="finanze-month-cell">
+                        <div className="finanze-month-cell-head">
+                          <span className="finanze-month-name">{FINANZE_MONTH_NAMES[idx]}</span>
+                          {idx < 11 && (
+                            <button
+                              type="button"
+                              className={`finanze-propagate-btn ${differsFromNext ? 'highlight' : ''}`}
+                              title={`Copia ${formatEuro(monthVal)} da ${FINANZE_MONTH_NAMES[idx]} fino a Dicembre`}
+                              onClick={() => handlePropagateMonthRal(idx)}
+                            >
+                              <span>→ Dic</span>
+                            </button>
+                          )}
+                        </div>
+                        <NumericInput
+                          value={monthVal}
+                          suffix="€"
+                          min={0}
+                          compact
+                          ariaLabel={`RAL ${FINANZE_MONTH_NAMES[idx]}`}
+                          onCommit={(val) => handleSetMonthRal(idx, val)}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
 
-            {/* Griglia 12 mesi RAL */}
-            <div className="finanze-months-grid">
-              {FINANZE_MONTH_SHORT.map((shortName, idx) => {
-                const monthVal = activeProfile.ralMensili[idx] ?? 0;
-                const differsFromNext =
-                  idx < 11 && Math.abs((activeProfile.ralMensili[idx + 1] ?? 0) - monthVal) > 0.01;
-                return (
-                  <div key={shortName} className="finanze-month-cell">
-                    <div className="finanze-month-cell-head">
-                      <span className="finanze-month-name">{FINANZE_MONTH_NAMES[idx]}</span>
-                      {idx < 11 && (
-                        <button
-                          type="button"
-                          className={`finanze-propagate-btn ${differsFromNext ? 'highlight' : ''}`}
-                          title={`Copia ${formatEuro(monthVal)} da ${FINANZE_MONTH_NAMES[idx]} fino a Dicembre`}
-                          onClick={() => handlePropagateMonthRal(idx)}
-                        >
-                          <span>→ Dic</span>
-                        </button>
-                      )}
+                {/* Versamenti Fondo Pensione da busta paga */}
+                <div className="finanze-inputs-list">
+                  <div className="finanze-input-row">
+                    <div className="finanze-input-info">
+                      <strong>Quanto hai versato tu nel Fondo Pensione (da busta paga)</strong>
+                      <span>
+                        Equivalente stimato:{' '}
+                        <strong>{formatEuro(inputSummary.fpDipendenteEuro)}</strong> / anno
+                      </span>
                     </div>
-                    <NumericInput
-                      value={monthVal}
-                      suffix="€"
-                      min={0}
-                      compact
-                      ariaLabel={`RAL ${FINANZE_MONTH_NAMES[idx]}`}
-                      onCommit={(val) => handleSetMonthRal(idx, val)}
-                    />
+                    <div className="finanze-dual-control">
+                      <div className="finanze-segmented-bool" role="radiogroup" aria-label="Unità versamento dipendente">
+                        {(['percent', 'amount'] as ContributionMode[]).map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            role="radio"
+                            aria-checked={activeProfile.fondoPensioneDipendente.mode === m}
+                            className={`finanze-seg-opt ${activeProfile.fondoPensioneDipendente.mode === m ? 'active' : ''}`}
+                            onClick={() =>
+                              updateActiveProfile((prev) => ({
+                                ...prev,
+                                fondoPensioneDipendente: {
+                                  mode: m,
+                                  value:
+                                    m === 'amount'
+                                      ? +inputSummary.fpDipendenteEuro.toFixed(2)
+                                      : inputSummary.ralAnnuaEffettiva > 0
+                                        ? +((inputSummary.fpDipendenteEuro / inputSummary.ralAnnuaEffettiva) * 100).toFixed(2)
+                                        : 0,
+                                },
+                              }))
+                            }
+                          >
+                            {m === 'percent' ? '%' : '€'}
+                          </button>
+                        ))}
+                      </div>
+                      <NumericInput
+                        value={activeProfile.fondoPensioneDipendente.value}
+                        suffix={activeProfile.fondoPensioneDipendente.mode === 'percent' ? '%' : '€'}
+                        min={0}
+                        max={activeProfile.fondoPensioneDipendente.mode === 'percent' ? 100 : undefined}
+                        ariaLabel="Versamento dipendente nel Fondo Pensione"
+                        onCommit={(val) =>
+                          updateActiveProfile((prev) => ({
+                            ...prev,
+                            fondoPensioneDipendente: { ...prev.fondoPensioneDipendente, value: val },
+                          }))
+                        }
+                      />
+                    </div>
                   </div>
-                );
-              })}
-            </div>
 
-            <div className="finanze-input-row">
-              <div className="finanze-input-info">
-                <strong>Altri redditi imponibili IRPEF</strong>
-                <span>Affitti non in cedolare secca, prestazioni occasionali, altri redditi da lavoro o assimilati.</span>
-              </div>
-              <NumericInput
-                value={activeProfile.altriRedditiImponibiliIrpef}
-                suffix="€"
-                min={0}
-                ariaLabel="Altri redditi imponibili IRPEF"
-                onCommit={(val) =>
-                  updateActiveProfile((prev) => ({ ...prev, altriRedditiImponibiliIrpef: val }))
-                }
-              />
-            </div>
+                  <div className="finanze-input-row">
+                    <div className="finanze-input-info">
+                      <strong>Quanto ha versato l&apos;azienda nel Fondo Pensione</strong>
+                      <span>
+                        Equivalente stimato: <strong>{formatEuro(inputSummary.fpAziendaEuro)}</strong> / anno (concorre al plafond deducibile)
+                      </span>
+                    </div>
+                    <div className="finanze-dual-control">
+                      <div className="finanze-segmented-bool" role="radiogroup" aria-label="Unità versamento azienda">
+                        {(['percent', 'amount'] as ContributionMode[]).map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            role="radio"
+                            aria-checked={activeProfile.fondoPensioneAzienda.mode === m}
+                            className={`finanze-seg-opt ${activeProfile.fondoPensioneAzienda.mode === m ? 'active' : ''}`}
+                            onClick={() =>
+                              updateActiveProfile((prev) => ({
+                                ...prev,
+                                fondoPensioneAzienda: {
+                                  mode: m,
+                                  value:
+                                    m === 'amount'
+                                      ? +inputSummary.fpAziendaEuro.toFixed(2)
+                                      : inputSummary.ralAnnuaEffettiva > 0
+                                        ? +((inputSummary.fpAziendaEuro / inputSummary.ralAnnuaEffettiva) * 100).toFixed(2)
+                                        : 0,
+                                },
+                              }))
+                            }
+                          >
+                            {m === 'percent' ? '%' : '€'}
+                          </button>
+                        ))}
+                      </div>
+                      <NumericInput
+                        value={activeProfile.fondoPensioneAzienda.value}
+                        suffix={activeProfile.fondoPensioneAzienda.mode === 'percent' ? '%' : '€'}
+                        min={0}
+                        max={activeProfile.fondoPensioneAzienda.mode === 'percent' ? 100 : undefined}
+                        ariaLabel="Versamento azienda nel Fondo Pensione"
+                        onCommit={(val) =>
+                          updateActiveProfile((prev) => ({
+                            ...prev,
+                            fondoPensioneAzienda: { ...prev.fondoPensioneAzienda, value: val },
+                          }))
+                        }
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Aliquota INPS opzionale */}
+                <div className="finanze-advanced-wrap">
+                  <button
+                    type="button"
+                    className="finanze-advanced-toggle"
+                    aria-expanded={showManualInps}
+                    onClick={() => setShowManualInps((v) => !v)}
+                  >
+                    <span>Aliquota contributi INPS dipendente ({activeProfile.aliquotaInpsDipendente}%)</span>
+                    {showManualInps ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                  </button>
+                  {showManualInps && (
+                    <div className="finanze-advanced-body">
+                      <div className="finanze-input-row">
+                        <div className="finanze-input-info">
+                          <strong>Aliquota contributi INPS a carico dipendente</strong>
+                          <span>Standard settore privato: 9,19% (usata per passare dalla RAL al reddito complessivo IRPEF).</span>
+                        </div>
+                        <NumericInput
+                          value={activeProfile.aliquotaInpsDipendente}
+                          suffix="%"
+                          min={0}
+                          max={35}
+                          ariaLabel="Aliquota contributi INPS dipendente"
+                          onCommit={(val) =>
+                            updateActiveProfile((prev) => ({ ...prev, aliquotaInpsDipendente: val }))
+                          }
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
           </section>
 
-          {/* SEZIONE 2: Fondo Pensione e Riscatto Laurea */}
-          <section className="finanze-card">
+          {/* SEZIONE 2: SEMPRE MANUALE — ALTRI CAMPI FUORI DAL LAVORO DIPENDENTE */}
+          <section className="finanze-card" aria-label="Altri campi fuori dal lavoro dipendente">
             <div className="finanze-card-head">
               <div className="finanze-card-title">
                 <span className="finanze-step-badge">2</span>
                 <div>
-                  <h3>Fondo Pensione e Riscatto Laurea</h3>
+                  <h3>Altri campi fuori dal lavoro dipendente</h3>
                   <p>
-                    Inserisci i versamenti in percentuale sulla RAL oppure come importo annuo esatto in euro.
+                    Sempre modificabili manualmente: oneri deducibili extra, spese detraibili, detrazioni 730 e altri redditi non presenti in busta paga.
                   </p>
                 </div>
               </div>
@@ -1255,112 +1476,6 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
             </div>
 
             <div className="finanze-inputs-list">
-              {/* Versamento dipendente FP */}
-              <div className="finanze-input-row">
-                <div className="finanze-input-info">
-                  <strong>Quanto hai versato tu nel Fondo Pensione (da busta paga)</strong>
-                  <span>
-                    Equivalente stimato:{' '}
-                    <strong>{formatEuro(inputSummary.fpDipendenteEuro)}</strong> / anno
-                  </span>
-                </div>
-                <div className="finanze-dual-control">
-                  <div className="finanze-segmented-bool" role="radiogroup" aria-label="Unità versamento dipendente">
-                    {(['percent', 'amount'] as ContributionMode[]).map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        role="radio"
-                        aria-checked={activeProfile.fondoPensioneDipendente.mode === m}
-                        className={`finanze-seg-opt ${activeProfile.fondoPensioneDipendente.mode === m ? 'active' : ''}`}
-                        onClick={() =>
-                          updateActiveProfile((prev) => ({
-                            ...prev,
-                            fondoPensioneDipendente: {
-                              mode: m,
-                              value:
-                                m === 'amount'
-                                  ? +inputSummary.fpDipendenteEuro.toFixed(2)
-                                  : inputSummary.ralAnnuaEffettiva > 0
-                                    ? +((inputSummary.fpDipendenteEuro / inputSummary.ralAnnuaEffettiva) * 100).toFixed(2)
-                                    : 0,
-                            },
-                          }))
-                        }
-                      >
-                        {m === 'percent' ? '%' : '€'}
-                      </button>
-                    ))}
-                  </div>
-                  <NumericInput
-                    value={activeProfile.fondoPensioneDipendente.value}
-                    suffix={activeProfile.fondoPensioneDipendente.mode === 'percent' ? '%' : '€'}
-                    min={0}
-                    max={activeProfile.fondoPensioneDipendente.mode === 'percent' ? 100 : undefined}
-                    ariaLabel="Versamento dipendente nel Fondo Pensione"
-                    onCommit={(val) =>
-                      updateActiveProfile((prev) => ({
-                        ...prev,
-                        fondoPensioneDipendente: { ...prev.fondoPensioneDipendente, value: val },
-                      }))
-                    }
-                  />
-                </div>
-              </div>
-
-              {/* Versamento azienda FP */}
-              <div className="finanze-input-row">
-                <div className="finanze-input-info">
-                  <strong>Quanto ha versato l&apos;azienda nel Fondo Pensione</strong>
-                  <span>
-                    Equivalente stimato: <strong>{formatEuro(inputSummary.fpAziendaEuro)}</strong> / anno (concorre al plafond deducibile)
-                  </span>
-                </div>
-                <div className="finanze-dual-control">
-                  <div className="finanze-segmented-bool" role="radiogroup" aria-label="Unità versamento azienda">
-                    {(['percent', 'amount'] as ContributionMode[]).map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        role="radio"
-                        aria-checked={activeProfile.fondoPensioneAzienda.mode === m}
-                        className={`finanze-seg-opt ${activeProfile.fondoPensioneAzienda.mode === m ? 'active' : ''}`}
-                        onClick={() =>
-                          updateActiveProfile((prev) => ({
-                            ...prev,
-                            fondoPensioneAzienda: {
-                              mode: m,
-                              value:
-                                m === 'amount'
-                                  ? +inputSummary.fpAziendaEuro.toFixed(2)
-                                  : inputSummary.ralAnnuaEffettiva > 0
-                                    ? +((inputSummary.fpAziendaEuro / inputSummary.ralAnnuaEffettiva) * 100).toFixed(2)
-                                    : 0,
-                            },
-                          }))
-                        }
-                      >
-                        {m === 'percent' ? '%' : '€'}
-                      </button>
-                    ))}
-                  </div>
-                  <NumericInput
-                    value={activeProfile.fondoPensioneAzienda.value}
-                    suffix={activeProfile.fondoPensioneAzienda.mode === 'percent' ? '%' : '€'}
-                    min={0}
-                    max={activeProfile.fondoPensioneAzienda.mode === 'percent' ? 100 : undefined}
-                    ariaLabel="Versamento azienda nel Fondo Pensione"
-                    onCommit={(val) =>
-                      updateActiveProfile((prev) => ({
-                        ...prev,
-                        fondoPensioneAzienda: { ...prev.fondoPensioneAzienda, value: val },
-                      }))
-                    }
-                  />
-                </div>
-              </div>
-
-              {/* Versamento volontario FP */}
               <div className="finanze-input-row">
                 <div className="finanze-input-info">
                   <strong>Versamento volontario extra nel Fondo Pensione</strong>
@@ -1377,7 +1492,6 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
                 />
               </div>
 
-              {/* Riscatto Laurea */}
               <div className="finanze-input-row">
                 <div className="finanze-input-info">
                   <strong>Riscatto laurea</strong>
@@ -1411,22 +1525,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
                   />
                 </div>
               </div>
-            </div>
-          </section>
 
-          {/* SEZIONE 3: Spese e Detrazioni 730 */}
-          <section className="finanze-card">
-            <div className="finanze-card-head">
-              <div className="finanze-card-title">
-                <span className="finanze-step-badge">3</span>
-                <div>
-                  <h3>Spese detraibili e detrazioni 730</h3>
-                  <p>Inserisci gli importi pagati nell&apos;anno {activeProfile.anno}.</p>
-                </div>
-              </div>
-            </div>
-
-            <div className="finanze-inputs-list">
               <div className="finanze-input-row">
                 <div className="finanze-input-info">
                   <strong>Spese sanitarie</strong>
@@ -1446,7 +1545,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
               <div className="finanze-input-row">
                 <div className="finanze-input-info">
                   <strong>Altre spese detraibili al 19%</strong>
-                  <span>Interessi mutuo, assicurazioni vita/infortuni, abbonamento trasporto pubblico, sport figli, veterinario, ecc.</span>
+                  <span>Interessi mutuo, assicurazioni vita/infortuni, trasporto pubblico, sport figli, veterinario, ecc.</span>
                 </div>
                 <NumericInput
                   value={activeProfile.altreSpeseDetraibili19}
@@ -1474,39 +1573,38 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
                   }
                 />
               </div>
+
+              <div className="finanze-input-row">
+                <div className="finanze-input-info">
+                  <strong>Altri redditi imponibili IRPEF</strong>
+                  <span>Affitti non in cedolare secca, prestazioni occasionali o altri redditi extra lavoro dipendente.</span>
+                </div>
+                <NumericInput
+                  value={activeProfile.altriRedditiImponibiliIrpef}
+                  suffix="€"
+                  min={0}
+                  ariaLabel="Altri redditi imponibili IRPEF"
+                  onCommit={(val) =>
+                    updateActiveProfile((prev) => ({ ...prev, altriRedditiImponibiliIrpef: val }))
+                  }
+                />
+              </div>
             </div>
 
-            {/* Opzioni avanzate pieghevoli (pulizia massima!) */}
+            {/* Opzioni facoltative (prima occupazione post-2007 e note extra per l'AI) */}
             <div className="finanze-advanced-wrap">
               <button
                 type="button"
                 className="finanze-advanced-toggle"
-                aria-expanded={showAdvanced}
-                onClick={() => setShowAdvanced((v) => !v)}
+                aria-expanded={showExtraAdvanced}
+                onClick={() => setShowExtraAdvanced((v) => !v)}
               >
-                <span>Opzioni avanzate (INPS, addizionali, contesto extra per l&apos;AI)</span>
-                {showAdvanced ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                <span>Opzioni aggiuntive (extra plafond giovani, note di contesto per l&apos;AI)</span>
+                {showExtraAdvanced ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
               </button>
 
-              {showAdvanced && (
+              {showExtraAdvanced && (
                 <div className="finanze-advanced-body">
-                  <div className="finanze-input-row">
-                    <div className="finanze-input-info">
-                      <strong>Aliquota contributi INPS dipendente</strong>
-                      <span>Standard settore privato: 9,19% (usata per passare dalla RAL al reddito complessivo IRPEF).</span>
-                    </div>
-                    <NumericInput
-                      value={activeProfile.aliquotaInpsDipendente}
-                      suffix="%"
-                      min={0}
-                      max={35}
-                      ariaLabel="Aliquota contributi INPS dipendente"
-                      onCommit={(val) =>
-                        updateActiveProfile((prev) => ({ ...prev, aliquotaInpsDipendente: val }))
-                      }
-                    />
-                  </div>
-
                   <div className="finanze-input-row">
                     <div className="finanze-input-info">
                       <strong>Prima occupazione post-2007 (extra plafond giovani FP)</strong>
@@ -1566,52 +1664,24 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
           {/* BARRA AZIONE PRINCIPALE: GENERA CALCOLO CON AI */}
           <section ref={generateBarRef} className="finanze-generate-bar">
             <div className="finanze-generate-meta">
-              <div className="finanze-ai-controls">
-                <span className="finanze-ai-badge">
-                  <Sparkles size={14} />
-                  <span>{lastPdfExtraction ? 'Passaggio 2/2 · Calcolo AI' : 'Motore AI'}</span>
-                </span>
-                <div className="finanze-segmented-bool compact" role="radiogroup" aria-label="Provider AI">
-                  {(['gemini', 'groq'] as AiProvider[]).map((prov) => (
-                    <button
-                      key={prov}
-                      type="button"
-                      className={`finanze-seg-opt ${activeProvider === prov ? 'active' : ''}`}
-                      onClick={() => handleSwitchProvider(prov)}
-                    >
-                      {prov === 'gemini' ? 'Gemini' : 'Groq'}
-                    </button>
-                  ))}
-                </div>
-                <AiModelPickerPill
-                  value={activeModelValue}
-                  options={activeModelOptions}
-                  loading={activeModelLoading}
-                  disabled={generating || auditLoading || pdfExtracting}
-                  ariaLabel="Modello AI per Finanze"
-                  title="Scegli il modello AI da usare per i calcoli fiscali"
-                  onSelect={handleSelectModel}
-                />
-                {!aiReady && (
-                  <button
-                    type="button"
-                    className="finanze-inline-chip"
-                    onClick={() => window.dispatchEvent(new CustomEvent('giorno:open-ai-settings'))}
-                  >
-                    <Settings size={12} />
-                    <span>Configura AI</span>
-                  </button>
-                )}
-              </div>
+              {renderAiControls('calcolo fiscale')}
 
-              <button
-                type="button"
-                className="finanze-prompt-toggle"
-                onClick={() => setShowPromptPreview((v) => !v)}
-              >
-                <Eye size={13} />
-                <span>{showPromptPreview ? 'Nascondi prompt' : 'Ispeziona prompt'}</span>
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                {isPdfMode && (
+                  <span className="finanze-step-flow-pill">
+                    <Calculator size={12} />
+                    <span>Passaggio 2/2 · Calcolo AI</span>
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="finanze-prompt-toggle"
+                  onClick={() => setShowPromptPreview((v) => !v)}
+                >
+                  <Eye size={13} />
+                  <span>{showPromptPreview ? 'Nascondi prompt' : 'Ispeziona prompt'}</span>
+                </button>
+              </div>
             </div>
 
             {showPromptPreview && (
@@ -1620,20 +1690,63 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
 
             <div className="finanze-generate-cta-row">
               <div className="finanze-live-chips">
-                <span>
-                  RAL {activeProfile.anno}: <strong>{formatEuro(inputSummary.ralAnnuaEffettiva)}</strong>
-                </span>
-                <span>·</span>
-                <span>
-                  Fondo Pensione: <strong>{formatEuro(inputSummary.fpTotaleVersatoEuro)}</strong>
-                </span>
-                {activeProfile.riscattoLaureaImporto > 0 && (
+                {isPdfMode ? (
+                  pdfData ? (
+                    <>
+                      <span>
+                        Fonte: <strong>Cedolini PDF ({pdfData.fileNames.length})</strong>
+                      </span>
+                      {pdfData.imponibileFiscaleDipendente !== null ? (
+                        <>
+                          <span>·</span>
+                          <span>
+                            Imponibile reale: <strong>{formatEuro(pdfData.imponibileFiscaleDipendente)}</strong>
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <span>·</span>
+                          <span>
+                            RAL {activeProfile.anno}: <strong>{formatEuro(inputSummary.ralAnnuaEffettiva)}</strong>
+                          </span>
+                        </>
+                      )}
+                      <span>·</span>
+                      <span>
+                        Fondo Pensione totale: <strong>{formatEuro(inputSummary.fpTotaleVersatoEuro)}</strong>
+                      </span>
+                    </>
+                  ) : (
+                    <span>
+                      Carica ed estrai prima i cedolini PDF nella sezione 1, oppure passa a{' '}
+                      <button
+                        type="button"
+                        className="finanze-link-inline"
+                        onClick={() => handleSetEmploymentMode('manual')}
+                      >
+                        Inserimento manuale
+                      </button>
+                      .
+                    </span>
+                  )
+                ) : (
                   <>
+                    <span>
+                      RAL {activeProfile.anno}: <strong>{formatEuro(inputSummary.ralAnnuaEffettiva)}</strong>
+                    </span>
                     <span>·</span>
                     <span>
-                      Riscatto ({activeProfile.riscattoLaureaTipo}):{' '}
-                      <strong>{formatEuro(activeProfile.riscattoLaureaImporto)}</strong>
+                      Fondo Pensione: <strong>{formatEuro(inputSummary.fpTotaleVersatoEuro)}</strong>
                     </span>
+                    {activeProfile.riscattoLaureaImporto > 0 && (
+                      <>
+                        <span>·</span>
+                        <span>
+                          Riscatto ({activeProfile.riscattoLaureaTipo}):{' '}
+                          <strong>{formatEuro(activeProfile.riscattoLaureaImporto)}</strong>
+                        </span>
+                      </>
+                    )}
                   </>
                 )}
               </div>
@@ -1641,7 +1754,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
               <button
                 type="button"
                 className="finanze-generate-btn"
-                disabled={generating || pdfExtracting}
+                disabled={generating || pdfExtracting || !canGenerate}
                 onClick={() => void handleGenerateCalculation()}
               >
                 {generating ? (
@@ -1815,7 +1928,6 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
                         )}
                       </div>
 
-                      {/* Barra saturazione Plafond FP */}
                       {calc.ottimizzazione.plafondFondoPensioneAnno > 0 && (
                         <div className="finanze-fp-meter">
                           <div className="finanze-fp-meter-labels">

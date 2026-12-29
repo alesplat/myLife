@@ -170,36 +170,37 @@ describe('finanzeEngine (simplified multi-year AI model)', () => {
     expect(bytes.length).toBeGreaterThan(2000);
   });
 
-  it('builds PDF payslip extraction prompt, parses AI JSON, and preserves manual fields not in PDF', () => {
+  it('builds PDF payslip extraction prompt, extracts full employee figures, and keeps non-employee extras manual', () => {
     const prompt = buildFinanzePdfExtractionPrompt({
-      extractedPdfText: '=== FILE 1/1: cedolini_2026.pdf ===\nGennaio 2026 | Retribuzione fissa 2.500,00 | CRAIPI dip 28,50 | CRAIPI az 54,25',
+      extractedPdfText: '=== FILE 1/1: cedolini_2026.pdf ===\nDicembre 2026 | Imponibile fiscale annuo 33.591,93 | CRAIPI dip 342,53 | CRAIPI az 650,96 | IRPEF trattenuta 5.721,40',
       fileNames: ['cedolini_2026.pdf'],
       currentYear: 2026,
     });
-    expect(prompt.systemPrompt).toContain('ralMensili');
+    expect(prompt.systemPrompt).toContain('imponibileFiscaleDipendente');
     expect(prompt.userMessage).toContain('cedolini_2026.pdf');
 
     const rawAiJson = `\`\`\`json
 {
   "anno": 2026,
   "giorniLavoroDipendente": 365,
+  "imponibileFiscaleDipendente": 33591.93,
+  "ralAnnuaLorda": 37000,
+  "mensilitaRilevate": 14,
   "ralMensili": [35000, 35000, 35000, 35000, 35000, 35000, 39000, 39000, 39000, 39000, 39000, 39000],
+  "contributiInpsDipendente": 3408.07,
+  "aliquotaInpsDipendente": 9.19,
   "fondoPensioneDipendente": { "mode": "amount", "value": 342.53 },
   "fondoPensioneAzienda": { "mode": "amount", "value": 650.96 },
-  "fondoPensioneVolontario": null,
-  "riscattoLaureaImporto": null,
-  "riscattoLaureaTipo": null,
-  "speseSanitarie": null,
-  "altreSpeseDetraibili19": null,
-  "detrazioniDirette730": null,
-  "altriRedditiImponibiliIrpef": null,
-  "aliquotaInpsDipendente": 9.19,
+  "irpefTrattenutaCedolini": 5721.4,
+  "detrazioniApplicateCedolini": 2110.5,
+  "addizionaleRegionaleTrattenuta": 520,
+  "addizionaleComunaleTrattenuta": 240,
   "mesiRilevati": ["Gennaio", "Luglio", "Dicembre"],
-  "sintesiEstrazione": "Letti 12 cedolini 2026 con scatto RAL a Luglio.",
+  "sintesiEstrazione": "Letti 12 cedolini 2026 con conguaglio Dicembre.",
   "campiEstratti": [
-    { "campo": "Fondo Pensione dipendente", "valore": "342,53 €", "fonte": "Progressivo CRAIPI Dicembre" }
+    { "campo": "Imponibile fiscale annuo", "valore": "33.591,93 €", "fonte": "Conguaglio Dicembre" }
   ],
-  "noteVerifica": ["Inserisci manualmente eventuali spese sanitarie."]
+  "noteVerifica": []
 }
 \`\`\``;
 
@@ -209,21 +210,39 @@ describe('finanzeEngine (simplified multi-year AI model)', () => {
       fileNames: ['cedolini_2026.pdf'],
     });
     expect(extracted.anno).toBe(2026);
-    expect(extracted.ralMensili[0]).toBe(35000);
-    expect(extracted.ralMensili[6]).toBe(39000);
+    expect(extracted.imponibileFiscaleDipendente).toBeCloseTo(33591.93, 2);
+    expect(extracted.irpefTrattenutaCedolini).toBeCloseTo(5721.4, 2);
     expect(extracted.fondoPensioneDipendente).toEqual({ mode: 'amount', value: 342.53 });
     expect(extracted.fondoPensioneAzienda).toEqual({ mode: 'amount', value: 650.96 });
 
     const existing = createDefaultYearProfile(2026);
-    existing.speseSanitarie = 800; // manual value must be preserved when PDF returns null
-    existing.fondoPensioneVolontario = 1200;
+    existing.speseSanitarie = 800; // always manual
+    existing.fondoPensioneVolontario = 1200; // always manual
+    existing.riscattoLaureaImporto = 2500; // always manual
 
     const merged = applyPdfExtractionToProfile(existing, extracted);
-    expect(merged.ralMensili[0]).toBe(35000);
-    expect(merged.ralMensili[6]).toBe(39000);
-    expect(merged.fondoPensioneDipendente).toEqual({ mode: 'amount', value: 342.53 });
-    expect(merged.fondoPensioneAzienda).toEqual({ mode: 'amount', value: 650.96 });
+    expect(merged.employmentInputMode).toBe('pdf');
+    expect(merged.pdfEmploymentData?.imponibileFiscaleDipendente).toBeCloseTo(33591.93, 2);
     expect(merged.speseSanitarie).toBe(800);
     expect(merged.fondoPensioneVolontario).toBe(1200);
+    expect(merged.riscattoLaureaImporto).toBe(2500);
+
+    // Calculation prompt in PDF mode must pass the real payslip figures + manual extras
+    const calcPrompt = buildFinanzeCalculationPrompt(merged);
+    expect(calcPrompt.userMessage).toContain('33.591,93 €');
+    expect(calcPrompt.userMessage).toContain('5.721,40 €');
+    expect(calcPrompt.userMessage).toContain('800,00 €');
+    expect(calcPrompt.userMessage).toContain('1.200,00 €');
+    expect(calcPrompt.userMessage).toContain('2.500,00 €');
+
+    // Persistence normalization preserves pdfEmploymentData and mode
+    const rehydrated = normalizeFinanzeData({
+      version: 2,
+      updatedAt: '2026-12-29T10:00:00Z',
+      activeYear: 2026,
+      years: { '2026': merged },
+    });
+    expect(rehydrated.years['2026'].employmentInputMode).toBe('pdf');
+    expect(rehydrated.years['2026'].pdfEmploymentData?.irpefTrattenutaCedolini).toBeCloseTo(5721.4, 2);
   });
 });
