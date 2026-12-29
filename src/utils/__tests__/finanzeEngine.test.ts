@@ -462,4 +462,24 @@ describe('finanzeEngine (simplified multi-year AI model)', () => {
     expect(Object.keys(guardLastYear.years)).toEqual(['2026']);
     expect(guardLastYear.activeYear).toBe(2026);
   });
+
+  it('builds native PDF attachment prompts for payslips and CU without text reconstruction', () => {
+    const payslipPrompt = buildFinanzePdfExtractionPrompt({
+      extractedPdfText: '',
+      fileNames: ['cedolini_2026.pdf'],
+      currentYear: 2026,
+      hasBinaryAttachments: true,
+    });
+    expect(payslipPrompt.userMessage).toContain('documenti PDF nativi');
+    expect(payslipPrompt.userMessage).not.toContain('Contenuto testuale estratto');
+
+    const cuPrompt = buildExtraIncomeCuExtractionPrompt({
+      extractedPdfText: '',
+      fileName: 'CU_2026.pdf',
+      currentYear: 2026,
+      hasMultimodalAttachment: true,
+    });
+    expect(cuPrompt.userMessage).toContain('documento PDF nativo');
+    expect(cuPrompt.userMessage).not.toContain('TESTO ESTRATTO DAL PDF');
+  });
 });

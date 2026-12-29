@@ -295,6 +295,9 @@ export default {
             groq: Boolean(env.GROQ_API_KEY),
             gemini: Boolean(env.GEMINI_API_KEY),
           },
+          capabilities: {
+            geminiPdfAttachments: Boolean(env.GEMINI_API_KEY),
+          },
         },
         200,
         request,
@@ -397,6 +400,52 @@ export default {
         const thinkingLevel = String(body.thinkingLevel || 'low').toLowerCase();
         const systemPrompt = String(body.systemPrompt || '').trim();
         const userMessage = String(body.userMessage || '').trim();
+        const rawTemperature = Number(body.temperature);
+        const temperature = Number.isFinite(rawTemperature)
+          ? Math.max(0, Math.min(1, rawTemperature))
+          : 0.35;
+
+        const rawAttachments = Array.isArray(body.attachments) ? body.attachments : [];
+        const attachments = [];
+        let totalAttachmentBase64Len = 0;
+        const ALLOWED_ATTACHMENT_MIMES = new Set([
+          'application/pdf',
+          'image/png',
+          'image/jpeg',
+          'image/webp',
+        ]);
+        if (rawAttachments.length > 15) {
+          return jsonResponse(
+            { error: 'Troppi allegati in una singola richiesta (massimo 15 file).' },
+            400,
+            request,
+            env
+          );
+        }
+        for (const item of rawAttachments) {
+          if (!item || typeof item !== 'object') continue;
+          const mimeType = String(item.mimeType || '').trim().toLowerCase();
+          const dataBase64 = String(item.dataBase64 || '').trim();
+          if (!ALLOWED_ATTACHMENT_MIMES.has(mimeType)) {
+            return jsonResponse(
+              { error: `Tipo di allegato non supportato (${mimeType || 'sconosciuto'}).` },
+              400,
+              request,
+              env
+            );
+          }
+          if (!dataBase64) continue;
+          totalAttachmentBase64Len += dataBase64.length;
+          if (totalAttachmentBase64Len > 22_000_000) {
+            return jsonResponse(
+              { error: 'Allegati PDF troppo grandi per una singola richiesta (massimo ~15 MB complessivi).' },
+              413,
+              request,
+              env
+            );
+          }
+          attachments.push({ mimeType, dataBase64 });
+        }
 
         if (!userMessage) {
           return jsonResponse({ error: 'Testo richiesta mancante.' }, 400, request, env);
@@ -414,6 +463,14 @@ export default {
         }
 
         if (provider === 'groq') {
+          if (attachments.length > 0) {
+            return jsonResponse(
+              { error: 'Groq non supporta allegati PDF nativi. Passa a Gemini oppure usa l’estrazione testo.' },
+              400,
+              request,
+              env
+            );
+          }
           if (!env.GROQ_API_KEY) {
             return jsonResponse(
               { error: 'Groq condiviso non configurato sul Worker. Inserisci la tua Groq API Key nelle Impostazioni.' },
@@ -436,7 +493,7 @@ export default {
               },
               body: JSON.stringify({
                 model: targetGroqModel,
-                temperature: 0.35,
+                temperature,
                 ...(withEffort && groqEffort ? { reasoning_effort: groqEffort } : {}),
                 messages: [
                   ...(systemPrompt ? [{ role: 'system', content: systemPrompt }] : []),
@@ -479,6 +536,14 @@ export default {
           const targetModelRaw = model || 'gemini-2.5-flash';
           const targetModel = encodeURIComponent(targetModelRaw);
           const isGemma = targetModelRaw.toLowerCase().startsWith('gemma-');
+          if (isGemma && attachments.length > 0) {
+            return jsonResponse(
+              { error: 'I modelli Gemma non supportano allegati PDF nativi. Seleziona un modello Gemini (es. gemini-2.5-flash).' },
+              400,
+              request,
+              env
+            );
+          }
           let thinkingConfig;
           if (!isGemma && (thinkingLevel === 'low' || thinkingLevel === 'medium' || thinkingLevel === 'high')) {
             if (targetModelRaw.toLowerCase().includes('gemini-2.5')) {
@@ -488,6 +553,13 @@ export default {
               thinkingConfig = { thinkingLevel: thinkingLevel.toUpperCase() };
             }
           }
+
+          const attachmentParts = attachments.map((att) => ({
+            inlineData: {
+              mimeType: att.mimeType,
+              data: att.dataBase64,
+            },
+          }));
 
           const sendGemini = (withThinking, inlineSystem = false) => {
             const mergedUserMessage =
@@ -504,9 +576,11 @@ export default {
                   ...(!inlineSystem && systemPrompt
                     ? { systemInstruction: { parts: [{ text: systemPrompt }] } }
                     : {}),
-                  contents: [{ role: 'user', parts: [{ text: mergedUserMessage }] }],
+                  contents: [
+                    { role: 'user', parts: [...attachmentParts, { text: mergedUserMessage }] },
+                  ],
                   generationConfig: {
-                    temperature: 0.35,
+                    temperature,
                     ...(withThinking && thinkingConfig ? { thinkingConfig } : {}),
                   },
                 }),

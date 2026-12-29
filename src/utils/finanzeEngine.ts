@@ -1587,7 +1587,7 @@ export function buildFinanzePdfExtractionPrompt(opts: {
 
   const filesHeader = `File PDF cedolini caricati (${opts.fileNames.length}): ${opts.fileNames.join(', ')}`;
   const bodyContent = opts.hasBinaryAttachments
-    ? `I PDF allegati sono forniti direttamente come documenti allegati (PDF scansionati/immagine). Leggi tutte le pagine di ciascun allegato.`
+    ? `I file PDF originali dei cedolini sono allegati direttamente a questa richiesta come documenti PDF nativi. Leggi tutte le pagine, tabelle, colonne e progressivi direttamente dai PDF allegati senza tralasciare alcun cedolino.`
     : `Contenuto testuale estratto dai PDF (righe e colonne separate da " | "):\n\n${opts.extractedPdfText}`;
 
   const userMessage = [
@@ -1782,10 +1782,10 @@ export function buildExtraIncomeCuExtractionPrompt(params: {
   ].join('\n');
 
   const trimmedText = params.extractedPdfText.trim();
-  const body = trimmedText
-    ? `TESTO ESTRATTO DAL PDF (${params.fileName}):\n\n${trimmedText}`
-    : params.hasMultimodalAttachment
-      ? `Il PDF "${params.fileName}" è stato allegato direttamente come file multimodale (scansione/immagine). Leggi tutti i dati fiscali dal documento allegato.`
+  const body = params.hasMultimodalAttachment
+    ? `Il file PDF originale "${params.fileName}" è allegato direttamente a questa richiesta come documento PDF nativo. Leggi tutte le pagine, caselle e punti CU direttamente dal PDF allegato.`
+    : trimmedText
+      ? `TESTO ESTRATTO DAL PDF (${params.fileName}):\n\n${trimmedText}`
       : `Nessun testo leggibile estratto dal PDF "${params.fileName}".`;
 
   const userMessage = [

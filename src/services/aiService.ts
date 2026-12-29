@@ -255,11 +255,34 @@ const LS_OAUTH_CFG_KEY = 'giorno_oauth_cfg_v1';
 export interface WorkerAiStatus {
   groq: boolean;
   gemini: boolean;
+  geminiPdfAttachments?: boolean;
 }
 
-const EMPTY_WORKER_AI_STATUS: WorkerAiStatus = { groq: false, gemini: false };
+const EMPTY_WORKER_AI_STATUS: WorkerAiStatus = {
+  groq: false,
+  gemini: false,
+  geminiPdfAttachments: false,
+};
 let cachedWorkerAiStatus: { url: string; status: WorkerAiStatus; ts: number } | null = null;
 let inFlightWorkerAiStatus: { url: string; promise: Promise<WorkerAiStatus> } | null = null;
+
+/**
+ * Restituisce true quando il provider/modello attivo supporta l'invio diretto di file PDF nativi
+ * (inlineData application/pdf) senza dover ricostruire il testo lato client con pdf.js.
+ */
+export function canSendNativePdfAttachments(params: {
+  config: AiConfig;
+  provider: AiProvider;
+  model: string;
+  workerStatus: WorkerAiStatus;
+}): boolean {
+  if (params.provider !== 'gemini') return false;
+  const modelLower = (params.model || '').trim().toLowerCase();
+  if (modelLower.startsWith('gemma-')) return false;
+  const hasPersonalGeminiKey = Boolean(params.config.geminiApiKey.trim());
+  if (hasPersonalGeminiKey) return true;
+  return Boolean(params.workerStatus.geminiPdfAttachments);
+}
 
 export function resolveAiWorkerUrl(): string {
   if (typeof window !== 'undefined') {
@@ -311,10 +334,12 @@ export async function fetchWorkerAiStatus(forceRefresh = false): Promise<WorkerA
       }
       const data = (await res.json()) as {
         providers?: { groq?: boolean; gemini?: boolean };
+        capabilities?: { geminiPdfAttachments?: boolean };
       };
       const status: WorkerAiStatus = {
         groq: Boolean(data?.providers?.groq),
         gemini: Boolean(data?.providers?.gemini),
+        geminiPdfAttachments: Boolean(data?.capabilities?.geminiPdfAttachments),
       };
       cachedWorkerAiStatus = { url: workerUrl, status, ts: Date.now() };
       return status;
@@ -773,9 +798,9 @@ export async function runAiPrompt(params: RunAiPromptParams): Promise<string> {
 
   // Fallback to shared Cloudflare Worker proxy when no personal API key is configured
   if (!personalKey) {
-    if (hasAttachments) {
+    if (hasAttachments && provider !== 'gemini') {
       throw new Error(
-        'Questo PDF sembra una scansione immagine senza testo selezionabile. Per leggere PDF scansionati inserisci una Gemini API Key nelle Impostazioni → AI oppure carica il PDF digitale originale.'
+        'Groq non supporta allegati PDF nativi. Passa a Gemini oppure usa l’estrazione testo.'
       );
     }
     const workerUrl = resolveAiWorkerUrl();
@@ -791,8 +816,10 @@ export async function runAiPrompt(params: RunAiPromptParams): Promise<string> {
         provider,
         model: resolvedModel,
         thinkingLevel: supportsThinking ? thinkingLevel : 'auto',
+        temperature,
         systemPrompt,
         userMessage,
+        ...(hasAttachments ? { attachments } : {}),
       }),
     });
     const data = (await res.json().catch(() => null)) as {

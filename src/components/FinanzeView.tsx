@@ -69,6 +69,7 @@ import { downloadFinanzeXlsx } from '../utils/finanzeXlsxExport';
 import { extractTextFromPdfFiles, fileToBase64 } from '../utils/pdfTextExtractor';
 import { AI_CONFIG_UPDATED_EVENT } from '../services/aiPreferences';
 import {
+  canSendNativePdfAttachments,
   fetchWorkerAiStatus,
   getActiveModelName,
   getProviderDisplayName,
@@ -406,6 +407,12 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
   const activeModelValue = getActiveModelName(effective, activeProvider);
   const activeModelLoading = activeProvider === 'groq' ? loadingGroqModels : loadingGeminiModels;
   const aiReady = isAiProviderReady(effective, activeProvider, workerStatus);
+  const canUseNativePdf = canSendNativePdfAttachments({
+    config: effective,
+    provider: activeProvider,
+    model: activeModelValue,
+    workerStatus,
+  });
 
   const isPdfMode = activeProfile.employmentInputMode === 'pdf';
   const pdfData = activeProfile.pdfEmploymentData;
@@ -657,40 +664,67 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
     if (pdfFiles.length === 0) return;
     setPdfError(null);
     setPdfExtracting(true);
-    setPdfProgressText('Lettura dei PDF in corso…');
+    setPdfProgressText('Preparazione dei PDF in corso…');
     try {
-      const bundle = await extractTextFromPdfFiles(pdfFiles, (info) => {
-        setPdfProgressText(
-          `Lettura PDF ${info.fileIndex + 1}/${info.totalFiles} · ${info.fileName} (pag. ${info.page}/${info.pages})…`
-        );
-      });
+      const MAX_NATIVE_PDF_BYTES = 14 * 1024 * 1024;
+      const totalBytes = pdfFiles.reduce((sum, f) => sum + f.size, 0);
+      const sendNativeDirectly =
+        canUseNativePdf && totalBytes <= MAX_NATIVE_PDF_BYTES && pdfFiles.length <= 15;
 
       let attachments: AiInlineAttachment[] | undefined;
-      if (bundle.appearsScanned) {
-        const totalBytes = pdfFiles.reduce((sum, f) => sum + f.size, 0);
-        if (totalBytes > 15 * 1024 * 1024) {
-          throw new Error(
-            'I PDF scansionati superano i 15 MB complessivi. Riduci la dimensione o carica il PDF digitale originale.'
-          );
-        }
-        setPdfProgressText('PDF scansionato rilevato: preparazione allegati per Gemini…');
+      let extractedPdfText = '';
+      let progressContextLabel = `${pdfFiles.length} PDF nativi`;
+
+      if (sendNativeDirectly) {
+        setPdfProgressText(
+          `Preparazione invio diretto di ${pdfFiles.length} PDF a ${getProviderDisplayName(activeProvider)}…`
+        );
         attachments = await Promise.all(
           pdfFiles.map(async (file) => ({
             mimeType: 'application/pdf',
             dataBase64: await fileToBase64(file),
           }))
         );
+      } else {
+        const bundle = await extractTextFromPdfFiles(pdfFiles, (info) => {
+          setPdfProgressText(
+            `Lettura PDF ${info.fileIndex + 1}/${info.totalFiles} · ${info.fileName} (pag. ${info.page}/${info.pages})…`
+          );
+        });
+        extractedPdfText = bundle.combinedText;
+        progressContextLabel = `${bundle.totalPages} pag.`;
+
+        if (bundle.appearsScanned) {
+          if (activeProvider !== 'gemini') {
+            throw new Error(
+              'I PDF caricati sembrano scansioni immagine senza testo selezionabile. Passa al motore Gemini per inviare i PDF direttamente al modello.'
+            );
+          }
+          if (activeModelValue.toLowerCase().startsWith('gemma-')) {
+            throw new Error(
+              'I modelli Gemma non supportano PDF nativi/scansionati. Seleziona un modello Gemini (es. gemini-2.5-flash).'
+            );
+          }
+          if (totalBytes > MAX_NATIVE_PDF_BYTES || pdfFiles.length > 15) {
+            throw new Error(
+              'I PDF scansionati superano il limite di 14 MB (o 15 file) per una singola chiamata. Riduci la dimensione o carica il PDF digitale originale.'
+            );
+          }
+          throw new Error(
+            'Il Worker condiviso non è ancora aggiornato per gli allegati PDF nativi. Aggiorna cloudflare-worker/worker.js su Cloudflare oppure inserisci una Gemini API Key nelle Impostazioni → AI.'
+          );
+        }
       }
 
       const { systemPrompt, userMessage } = buildFinanzePdfExtractionPrompt({
-        extractedPdfText: bundle.combinedText,
+        extractedPdfText,
         fileNames: pdfFiles.map((f) => f.name),
         currentYear: activeProfile.anno,
         hasBinaryAttachments: Boolean(attachments && attachments.length > 0),
       });
 
       setPdfProgressText(
-        `Analisi AI dei cedolini (${bundle.totalPages} pag.) con ${getProviderDisplayName(activeProvider)}…`
+        `Analisi AI dei cedolini (${progressContextLabel}) con ${getProviderDisplayName(activeProvider)}…`
       );
       const rawResponse = await runAiPrompt({
         config: effective,
@@ -815,21 +849,36 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
     setExtraCuErrors((prev) => ({ ...prev, [itemId]: null }));
     setExtraCuExtractingId(itemId);
     try {
-      const extracted = await extractTextFromPdfFiles([file]);
+      const MAX_NATIVE_PDF_BYTES = 14 * 1024 * 1024;
+      const sendNativeDirectly = canUseNativePdf && file.size <= MAX_NATIVE_PDF_BYTES;
       const attachments: AiInlineAttachment[] = [];
-      if (extracted.appearsScanned) {
-        const hasPersonalGeminiKey = Boolean(effective.geminiApiKey.trim());
-        if (activeProvider !== 'gemini' || !hasPersonalGeminiKey) {
-          throw new Error(
-            'Questo PDF sembra una scansione senza testo selezionabile. Per leggere PDF scansionati configura una chiave personale Gemini nelle Impostazioni AI oppure usa la configurazione manuale.'
-          );
-        }
+      let extractedPdfText = '';
+
+      if (sendNativeDirectly) {
         const b64 = await fileToBase64(file);
         attachments.push({ mimeType: 'application/pdf', dataBase64: b64 });
+      } else {
+        const extracted = await extractTextFromPdfFiles([file]);
+        extractedPdfText = extracted.combinedText;
+        if (extracted.appearsScanned) {
+          if (activeProvider !== 'gemini') {
+            throw new Error(
+              'Questo PDF sembra una scansione senza testo selezionabile. Passa a Gemini per inviare il PDF direttamente al modello oppure usa la configurazione manuale.'
+            );
+          }
+          if (activeModelValue.toLowerCase().startsWith('gemma-')) {
+            throw new Error(
+              'I modelli Gemma non supportano allegati PDF nativi. Seleziona un modello Gemini (es. gemini-2.5-flash).'
+            );
+          }
+          throw new Error(
+            'Il Worker condiviso non è ancora aggiornato per gli allegati PDF nativi (o il file supera 14 MB). Aggiorna cloudflare-worker/worker.js su Cloudflare, inserisci una Gemini API Key oppure usa la configurazione manuale.'
+          );
+        }
       }
 
       const { systemPrompt, userMessage } = buildExtraIncomeCuExtractionPrompt({
-        extractedPdfText: extracted.combinedText,
+        extractedPdfText,
         fileName: file.name,
         currentYear: activeProfile.anno,
         hasMultimodalAttachment: attachments.length > 0,
@@ -1539,7 +1588,9 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
                             : 'Carica i tuoi cedolini (o CU) in PDF'}
                       </strong>
                       <span>
-                        Trascina qui uno o più file PDF (anche un PDF unico con tutti i mesi) · Tutti i dati da lavoro dipendente verranno estratti automaticamente
+                        {canUseNativePdf
+                          ? 'Trascina qui uno o più file PDF (anche un PDF unico con tutti i mesi) · Invio diretto del PDF originale a Gemini senza ricostruzione testo'
+                          : 'Trascina qui uno o più file PDF (anche un PDF unico con tutti i mesi) · Estrazione testo automatica (seleziona Gemini per l’invio diretto del PDF nativo)'}
                       </span>
                     </div>
                   </div>
