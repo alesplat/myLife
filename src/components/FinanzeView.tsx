@@ -35,6 +35,9 @@ import {
   computeInputSummary,
   createDefaultYearProfile,
   createEmptyExtraIncomeItem,
+  createSimulationInProfile,
+  deleteSimulationFromProfile,
+  deleteYearFromWorkbook,
   EXTRA_INCOME_CATEGORY_LABELS,
   FINANZE_MONTH_NAMES,
   FINANZE_MONTH_SHORT,
@@ -45,7 +48,10 @@ import {
   parseFinanzeAiResponse,
   parseFinanzePdfExtractionResponse,
   parseItalianNumber,
+  renameSimulationInProfile,
+  selectSimulationInProfile,
   sumExtraIncomes,
+  syncActiveSimulationInProfile,
   type ContributionMode,
   type EmploymentInputMode,
   type ExtraIncomeAmountKind,
@@ -290,6 +296,16 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
   const [customPromptOverride, setCustomPromptOverride] = useState<string | null>(null);
   const [addingYear, setAddingYear] = useState(false);
   const [newYearDraft, setNewYearDraft] = useState<string>(() => String(data.activeYear + 1));
+  const [confirmDeleteYear, setConfirmDeleteYear] = useState<number | null>(null);
+
+  // Stato multi-simulazione per anno
+  const [addingSim, setAddingSim] = useState(false);
+  const [newSimName, setNewSimName] = useState('');
+  const [newSimMode, setNewSimMode] = useState<'clone' | 'empty'>('clone');
+  const [renamingSimId, setRenamingSimId] = useState<string | null>(null);
+  const [renameSimDraft, setRenameSimDraft] = useState('');
+  const [confirmDeleteSimId, setConfirmDeleteSimId] = useState<string | null>(null);
+
   const [quickRalValue, setQuickRalValue] = useState<number>(() => {
     const cur = data.years[String(data.activeYear)];
     return cur?.ralMensili?.[0] ?? 36000;
@@ -342,13 +358,43 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
     return data.years[String(data.activeYear)] ?? createDefaultYearProfile(data.activeYear);
   }, [data.years, data.activeYear]);
 
+  const activeSimulations = useMemo(
+    () =>
+      Array.isArray(activeProfile.simulations) && activeProfile.simulations.length > 0
+        ? activeProfile.simulations
+        : [
+            {
+              id: activeProfile.activeSimulationId || 'sim_default',
+              name: 'Simulazione 1',
+              updatedAt: activeProfile.lastCalculation?.generatedAt ?? '',
+              snapshot: activeProfile,
+            },
+          ],
+    [activeProfile]
+  );
+
+  const activeSimulation = useMemo(
+    () =>
+      activeSimulations.find((s) => s.id === activeProfile.activeSimulationId) ??
+      activeSimulations[0],
+    [activeSimulations, activeProfile.activeSimulationId]
+  );
+
   useEffect(() => {
     setQuickRalValue(activeProfile.ralMensili[0] ?? 36000);
     setGenError(null);
     setAuditError(null);
     setPdfError(null);
+    setPdfFiles([]);
+    setExtraCuFiles({});
+    setExtraCuErrors({});
     setCustomPromptOverride(null);
-  }, [activeProfile.anno]); // eslint-disable-line react-hooks/exhaustive-deps
+    setConfirmDeleteYear(null);
+    setConfirmDeleteSimId(null);
+    setRenamingSimId(null);
+    setAddingSim(false);
+    setConfirmReset(false);
+  }, [activeProfile.anno, activeProfile.activeSimulationId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const inputSummary = useMemo(() => computeInputSummary(activeProfile), [activeProfile]);
 
@@ -366,14 +412,16 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
   const canGenerate = !isPdfMode || Boolean(pdfData);
 
   const updateActiveProfile = (updater: (prev: FinanzeYearProfile) => FinanzeYearProfile) => {
-    const nextProfile = updater(activeProfile);
-    onChangeData({
+    const nextProfile = syncActiveSimulationInProfile(updater(activeProfile));
+    const nextData: FinanzeWorkbookData = {
       ...data,
       years: {
         ...data.years,
         [String(activeProfile.anno)]: nextProfile,
       },
-    });
+    };
+    dataRef.current = nextData;
+    onChangeData(nextData);
   };
 
   const handleSetEmploymentMode = (mode: EmploymentInputMode) => {
@@ -388,10 +436,23 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
 
   const handleSelectYear = (year: number) => {
     if (!data.years[String(year)]) return;
+    setConfirmDeleteYear(null);
     onChangeData({
       ...data,
       activeYear: year,
     });
+  };
+
+  const handleDeleteYear = (year: number) => {
+    if (availableYears.length <= 1) {
+      onNotify?.('Deve rimanere almeno un anno attivo.');
+      return;
+    }
+    const nextData = deleteYearFromWorkbook(data, year);
+    dataRef.current = nextData;
+    onChangeData(nextData);
+    setConfirmDeleteYear(null);
+    onNotify?.(`Anno ${year} eliminato.`);
   };
 
   const handleCreateYear = () => {
@@ -407,7 +468,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
       return;
     }
     const baseNext = createDefaultYearProfile(parsed);
-    const cloned: FinanzeYearProfile = {
+    const cloned: FinanzeYearProfile = syncActiveSimulationInProfile({
       ...baseNext,
       employmentInputMode: activeProfile.employmentInputMode,
       ralMensili: [...activeProfile.ralMensili],
@@ -418,18 +479,102 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
       addizionaleRegionalePct: activeProfile.addizionaleRegionalePct,
       addizionaleComunalePct: activeProfile.addizionaleComunalePct,
       noteAggiuntive: activeProfile.noteAggiuntive,
-    };
-    onChangeData({
+    });
+    const nextData: FinanzeWorkbookData = {
       ...data,
       activeYear: parsed,
       years: {
         ...data.years,
         [key]: cloned,
       },
-    });
+    };
+    dataRef.current = nextData;
+    onChangeData(nextData);
     setAddingYear(false);
     setNewYearDraft(String(parsed + 1));
     onNotify?.(`Anno ${parsed} creato (precompilato dai tuoi dati base).`);
+  };
+
+  const handleSelectSimulation = (simId: string) => {
+    if (simId === activeProfile.activeSimulationId) return;
+    setConfirmDeleteSimId(null);
+    setRenamingSimId(null);
+    const nextProfile = selectSimulationInProfile(activeProfile, simId);
+    const nextData: FinanzeWorkbookData = {
+      ...data,
+      years: {
+        ...data.years,
+        [String(activeProfile.anno)]: nextProfile,
+      },
+    };
+    dataRef.current = nextData;
+    onChangeData(nextData);
+  };
+
+  const handleCreateSimulation = () => {
+    const nextProfile = createSimulationInProfile(activeProfile, {
+      name: newSimName,
+      mode: newSimMode,
+    });
+    const createdSim = nextProfile.simulations.find(
+      (s) => s.id === nextProfile.activeSimulationId
+    );
+    const nextData: FinanzeWorkbookData = {
+      ...data,
+      years: {
+        ...data.years,
+        [String(activeProfile.anno)]: nextProfile,
+      },
+    };
+    dataRef.current = nextData;
+    onChangeData(nextData);
+    setAddingSim(false);
+    setNewSimName('');
+    setNewSimMode('clone');
+    onNotify?.(
+      `Simulazione «${createdSim?.name ?? 'Nuova'}» creata per il ${activeProfile.anno}.`
+    );
+  };
+
+  const handleConfirmRenameSimulation = () => {
+    if (!renamingSimId) return;
+    const trimmed = renameSimDraft.trim();
+    if (!trimmed) {
+      setRenamingSimId(null);
+      return;
+    }
+    const nextProfile = renameSimulationInProfile(activeProfile, renamingSimId, trimmed);
+    const nextData: FinanzeWorkbookData = {
+      ...data,
+      years: {
+        ...data.years,
+        [String(activeProfile.anno)]: nextProfile,
+      },
+    };
+    dataRef.current = nextData;
+    onChangeData(nextData);
+    setRenamingSimId(null);
+    onNotify?.(`Simulazione rinominata in «${trimmed}».`);
+  };
+
+  const handleDeleteSimulation = (simId: string) => {
+    if (activeSimulations.length <= 1) {
+      onNotify?.('Ogni anno deve avere almeno una simulazione.');
+      return;
+    }
+    const targetName = activeSimulations.find((s) => s.id === simId)?.name ?? 'Simulazione';
+    const nextProfile = deleteSimulationFromProfile(activeProfile, simId);
+    const nextData: FinanzeWorkbookData = {
+      ...data,
+      years: {
+        ...data.years,
+        [String(activeProfile.anno)]: nextProfile,
+      },
+    };
+    dataRef.current = nextData;
+    onChangeData(nextData);
+    setConfirmDeleteSimId(null);
+    onNotify?.(`Simulazione «${targetName}» eliminata.`);
   };
 
   const handleSwitchProvider = (provider: AiProvider) => {
@@ -607,15 +752,16 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
     const latestData = dataRef.current;
     const latestProfile = latestData.years[yearKey] ?? activeProfile;
     const nextItems = updater(latestProfile.altriRedditiItems ?? []);
+    const nextYearProfile = syncActiveSimulationInProfile({
+      ...latestProfile,
+      altriRedditiItems: nextItems,
+      altriRedditiImponibiliIrpef: sumExtraIncomes(nextItems),
+    });
     const nextData: FinanzeWorkbookData = {
       ...latestData,
       years: {
         ...latestData.years,
-        [yearKey]: {
-          ...latestProfile,
-          altriRedditiItems: nextItems,
-          altriRedditiImponibiliIrpef: sumExtraIncomes(nextItems),
-        },
+        [yearKey]: nextYearProfile,
       },
     };
     dataRef.current = nextData;
@@ -743,14 +889,15 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
 
     // Cancella immediatamente l'output precedente così l'utente non vede dati vecchi durante il nuovo calcolo
     if (profileSnapshot.lastCalculation !== null) {
+      const baseCur = dataRef.current.years[yearKey] ?? profileSnapshot;
       const nextClearedData: FinanzeWorkbookData = {
         ...dataRef.current,
         years: {
           ...dataRef.current.years,
-          [yearKey]: {
-            ...(dataRef.current.years[yearKey] ?? profileSnapshot),
+          [yearKey]: syncActiveSimulationInProfile({
+            ...baseCur,
             lastCalculation: null,
-          },
+          }),
         },
       };
       dataRef.current = nextClearedData;
@@ -784,15 +931,17 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
         ...latestData,
         years: {
           ...latestData.years,
-          [yearKey]: {
+          [yearKey]: syncActiveSimulationInProfile({
             ...latestProfile,
             lastCalculation: parsed,
-          },
+          }),
         },
       };
       dataRef.current = nextFinalData;
       onChangeData(nextFinalData);
-      onNotify?.(`Calcolo fiscale ${profileSnapshot.anno} generato con successo.`);
+      onNotify?.(
+        `Calcolo fiscale ${profileSnapshot.anno} (${activeSimulation?.name ?? 'Simulazione'}) generato con successo.`
+      );
       window.setTimeout(() => {
         resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }, 80);
@@ -856,9 +1005,17 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
 
   const handleResetYear = () => {
     setPdfFiles([]);
-    updateActiveProfile(() => createDefaultYearProfile(activeProfile.anno));
+    setExtraCuFiles({});
+    updateActiveProfile((prev) => {
+      const fresh = createDefaultYearProfile(prev.anno);
+      return {
+        ...fresh,
+        activeSimulationId: prev.activeSimulationId,
+        simulations: prev.simulations,
+      };
+    });
     setConfirmReset(false);
-    onNotify?.(`Dati dell'anno ${activeProfile.anno} ripristinati.`);
+    onNotify?.(`Simulazione «${activeSimulation?.name ?? 'corrente'}» ripristinata.`);
   };
 
   const handleExportExcel = () => {
@@ -951,7 +1108,11 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
           <div className="finanze-header-actions">
             {confirmReset ? (
               <div className="finanze-reset-confirm">
-                <span>Azzera {activeProfile.anno}?</span>
+                <span>
+                  {activeSimulations.length > 1
+                    ? `Azzera «${activeSimulation?.name ?? 'simulazione'}»?`
+                    : `Azzera ${activeProfile.anno}?`}
+                </span>
                 <button type="button" className="finanze-pill-btn danger" onClick={handleResetYear}>
                   Conferma
                 </button>
@@ -968,7 +1129,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
                 type="button"
                 className="finanze-pill-btn tonal"
                 onClick={() => setConfirmReset(true)}
-                title={`Ripristina i dati dell'anno ${activeProfile.anno}`}
+                title={`Ripristina i dati della simulazione attiva (${activeSimulation?.name ?? activeProfile.anno})`}
               >
                 <RotateCcw size={14} />
                 <span>Ripristina</span>
@@ -987,23 +1148,68 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
           </div>
         </div>
 
-        {/* Barra selezione Anno (multi-anno future-proof) */}
+        {/* Barra selezione Anno (multi-anno con eliminazione) */}
         <div className="finanze-year-strip" role="tablist" aria-label="Anno fiscale">
-          {availableYears.map((yr) => (
-            <button
-              key={yr}
-              type="button"
-              role="tab"
-              aria-selected={yr === activeProfile.anno}
-              className={`finanze-year-pill ${yr === activeProfile.anno ? 'active' : ''}`}
-              onClick={() => handleSelectYear(yr)}
-            >
-              <span>Anno {yr}</span>
-              {data.years[String(yr)]?.lastCalculation && (
-                <CheckCircle2 size={13} aria-label="Calcolo generato" />
-              )}
-            </button>
-          ))}
+          {availableYears.map((yr) => {
+            const isSelected = yr === activeProfile.anno;
+            const yearData = data.years[String(yr)];
+            const hasCalc = Boolean(
+              yearData?.lastCalculation ||
+                yearData?.simulations?.some((s) => Boolean(s.snapshot?.lastCalculation))
+            );
+            const isConfirmingDel = confirmDeleteYear === yr;
+
+            if (isConfirmingDel) {
+              return (
+                <div key={yr} className="finanze-reset-confirm" role="alert">
+                  <span>Elimina {yr}?</span>
+                  <button
+                    type="button"
+                    className="finanze-pill-btn danger"
+                    onClick={() => handleDeleteYear(yr)}
+                  >
+                    Elimina
+                  </button>
+                  <button
+                    type="button"
+                    className="finanze-inline-chip subtle"
+                    onClick={() => setConfirmDeleteYear(null)}
+                  >
+                    Annulla
+                  </button>
+                </div>
+              );
+            }
+
+            return (
+              <div
+                key={yr}
+                className={`finanze-pill-group ${isSelected ? 'active' : ''}`}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  className="finanze-pill-group-main"
+                  onClick={() => handleSelectYear(yr)}
+                >
+                  <span>Anno {yr}</span>
+                  {hasCalc && <CheckCircle2 size={13} aria-label="Calcolo generato" />}
+                </button>
+                {availableYears.length > 1 && (
+                  <button
+                    type="button"
+                    className="finanze-pill-group-action danger"
+                    title={`Elimina anno ${yr}`}
+                    aria-label={`Elimina anno ${yr}`}
+                    onClick={() => setConfirmDeleteYear(yr)}
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+            );
+          })}
 
           {addingYear ? (
             <div className="finanze-add-year-inline">
@@ -1042,6 +1248,191 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
             >
               <Plus size={14} />
               <span>Nuovo anno</span>
+            </button>
+          )}
+        </div>
+
+        {/* Barra Simulazioni salvate per l'anno attivo */}
+        <div className="finanze-sim-strip" role="tablist" aria-label={`Simulazioni anno ${activeProfile.anno}`}>
+          <span className="finanze-sim-strip-label">Simulazioni {activeProfile.anno}:</span>
+
+          {activeSimulations.map((sim) => {
+            const isSimActive = sim.id === activeSimulation?.id;
+            const simHasCalc = Boolean(
+              isSimActive ? activeProfile.lastCalculation : sim.snapshot?.lastCalculation
+            );
+
+            if (confirmDeleteSimId === sim.id) {
+              return (
+                <div key={sim.id} className="finanze-reset-confirm" role="alert">
+                  <span>Elimina «{sim.name}»?</span>
+                  <button
+                    type="button"
+                    className="finanze-pill-btn danger"
+                    onClick={() => handleDeleteSimulation(sim.id)}
+                  >
+                    Elimina
+                  </button>
+                  <button
+                    type="button"
+                    className="finanze-inline-chip subtle"
+                    onClick={() => setConfirmDeleteSimId(null)}
+                  >
+                    Annulla
+                  </button>
+                </div>
+              );
+            }
+
+            if (renamingSimId === sim.id) {
+              return (
+                <div key={sim.id} className="finanze-add-year-inline">
+                  <input
+                    type="text"
+                    className="finanze-sim-name-input"
+                    aria-label="Rinomina simulazione"
+                    value={renameSimDraft}
+                    maxLength={60}
+                    autoFocus
+                    onChange={(e) => setRenameSimDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleConfirmRenameSimulation();
+                      if (e.key === 'Escape') setRenamingSimId(null);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="finanze-inline-chip"
+                    onClick={handleConfirmRenameSimulation}
+                  >
+                    Salva
+                  </button>
+                  <button
+                    type="button"
+                    className="finanze-inline-chip subtle"
+                    onClick={() => setRenamingSimId(null)}
+                  >
+                    Annulla
+                  </button>
+                </div>
+              );
+            }
+
+            return (
+              <div
+                key={sim.id}
+                className={`finanze-pill-group sim ${isSimActive ? 'active' : ''}`}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isSimActive}
+                  className="finanze-pill-group-main"
+                  onClick={() => handleSelectSimulation(sim.id)}
+                  title={
+                    simHasCalc
+                      ? `${sim.name} — Calcolo salvato`
+                      : `${sim.name} — Salvata automaticamente`
+                  }
+                >
+                  <span>{sim.name}</span>
+                  {simHasCalc && <CheckCircle2 size={12} aria-label="Calcolo salvato" />}
+                </button>
+                {isSimActive && (
+                  <button
+                    type="button"
+                    className="finanze-pill-group-action"
+                    title={`Rinomina «${sim.name}»`}
+                    aria-label={`Rinomina simulazione ${sim.name}`}
+                    onClick={() => {
+                      setRenameSimDraft(sim.name);
+                      setRenamingSimId(sim.id);
+                    }}
+                  >
+                    <Pencil size={11} />
+                  </button>
+                )}
+                {activeSimulations.length > 1 && (
+                  <button
+                    type="button"
+                    className="finanze-pill-group-action danger"
+                    title={`Elimina «${sim.name}»`}
+                    aria-label={`Elimina simulazione ${sim.name}`}
+                    onClick={() => setConfirmDeleteSimId(sim.id)}
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+
+          {addingSim ? (
+            <div className="finanze-add-sim-inline">
+              <input
+                type="text"
+                className="finanze-sim-name-input"
+                aria-label="Nome nuova simulazione"
+                placeholder={`Es. Saturazione FP, Riscatto…`}
+                value={newSimName}
+                maxLength={60}
+                autoFocus
+                onChange={(e) => setNewSimName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleCreateSimulation();
+                  if (e.key === 'Escape') setAddingSim(false);
+                }}
+              />
+              <div
+                className="finanze-segmented-bool compact"
+                role="radiogroup"
+                aria-label="Origine nuova simulazione"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={newSimMode === 'clone'}
+                  className={`finanze-seg-opt ${newSimMode === 'clone' ? 'active' : ''}`}
+                  onClick={() => setNewSimMode('clone')}
+                >
+                  Copia attuale
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={newSimMode === 'empty'}
+                  className={`finanze-seg-opt ${newSimMode === 'empty' ? 'active' : ''}`}
+                  onClick={() => setNewSimMode('empty')}
+                >
+                  Vuota
+                </button>
+              </div>
+              <button type="button" className="finanze-inline-chip" onClick={handleCreateSimulation}>
+                Crea e salva
+              </button>
+              <button
+                type="button"
+                className="finanze-inline-chip subtle"
+                onClick={() => {
+                  setAddingSim(false);
+                  setNewSimName('');
+                }}
+              >
+                Annulla
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="finanze-year-pill add sim"
+              onClick={() => {
+                setNewSimName(`Simulazione ${activeSimulations.length + 1}`);
+                setNewSimMode('clone');
+                setAddingSim(true);
+              }}
+            >
+              <Plus size={13} />
+              <span>Nuova simulazione</span>
             </button>
           )}
         </div>

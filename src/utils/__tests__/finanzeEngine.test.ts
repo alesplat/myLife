@@ -8,12 +8,18 @@ import {
   computeInputSummary,
   createDefaultFinanzeData,
   createDefaultYearProfile,
+  createSimulationInProfile,
+  deleteSimulationFromProfile,
+  deleteYearFromWorkbook,
   normalizeFinanzeData,
   parseExtraIncomeCuExtractionResponse,
   parseFinanzeAiResponse,
   parseFinanzePdfExtractionResponse,
   parseItalianNumber,
+  renameSimulationInProfile,
+  selectSimulationInProfile,
   sumExtraIncomes,
+  syncActiveSimulationInProfile,
 } from '../finanzeEngine';
 import { buildFinanzeXlsxBytes } from '../finanzeXlsxExport';
 
@@ -362,5 +368,98 @@ describe('finanzeEngine (simplified multi-year AI model)', () => {
     expect(jsonIdx).toBeGreaterThan(checklistIdx);
     expect(promptText).toContain('DIVIETO DI DOPPIA DEDUZIONE');
     expect(promptText).toContain('COERENZA ARITMETICA DEL JSON');
+  });
+
+  it('supports multiple saved simulations per year (clone, empty, switch, rename, delete) and deleting years', () => {
+    const data = createDefaultFinanzeData();
+    const base2026 = data.years['2026'];
+    expect(base2026.simulations).toHaveLength(1);
+    expect(base2026.activeSimulationId).toBe(base2026.simulations[0].id);
+
+    // Edit active simulation 1 and sync
+    const editedSim1 = syncActiveSimulationInProfile({
+      ...base2026,
+      fondoPensioneVolontario: 1000,
+      speseSanitarie: 450,
+    });
+    expect(editedSim1.simulations[0].snapshot.fondoPensioneVolontario).toBe(1000);
+
+    // Create a 2nd simulation cloned from current
+    const withClone = createSimulationInProfile(editedSim1, {
+      name: 'Saturazione FP',
+      mode: 'clone',
+    });
+    expect(withClone.simulations).toHaveLength(2);
+    expect(withClone.fondoPensioneVolontario).toBe(1000);
+    expect(withClone.speseSanitarie).toBe(450);
+    const sim2Id = withClone.activeSimulationId;
+    const sim1Id = withClone.simulations[0].id;
+    expect(sim2Id).not.toBe(sim1Id);
+
+    // Modify simulation 2 independently
+    const editedSim2 = syncActiveSimulationInProfile({
+      ...withClone,
+      fondoPensioneVolontario: 4200,
+    });
+
+    // Create a 3rd empty simulation
+    const withEmpty = createSimulationInProfile(editedSim2, {
+      name: 'Scenario base vuoto',
+      mode: 'empty',
+    });
+    expect(withEmpty.simulations).toHaveLength(3);
+    expect(withEmpty.fondoPensioneVolontario).toBe(0);
+    expect(withEmpty.speseSanitarie).toBe(0);
+    const sim3Id = withEmpty.activeSimulationId;
+
+    // Switch back to simulation 1 -> original values preserved
+    const backTo1 = selectSimulationInProfile(withEmpty, sim1Id);
+    expect(backTo1.activeSimulationId).toBe(sim1Id);
+    expect(backTo1.fondoPensioneVolontario).toBe(1000);
+    expect(backTo1.speseSanitarie).toBe(450);
+
+    // Switch to simulation 2 -> independent values preserved
+    const backTo2 = selectSimulationInProfile(backTo1, sim2Id);
+    expect(backTo2.fondoPensioneVolontario).toBe(4200);
+
+    // Rename simulation 2
+    const renamed = renameSimulationInProfile(backTo2, sim2Id, 'FP Max 5.300 €');
+    expect(renamed.simulations.find((s) => s.id === sim2Id)?.name).toBe('FP Max 5.300 €');
+
+    // Persistence round-trip keeps all simulations and active selection
+    const workbookWith2027 = {
+      ...data,
+      activeYear: 2027,
+      years: {
+        '2026': renamed,
+        '2027': createDefaultYearProfile(2027),
+      },
+    };
+    const rehydrated = normalizeFinanzeData(workbookWith2027);
+    expect(rehydrated.years['2026'].simulations).toHaveLength(3);
+    expect(rehydrated.years['2026'].activeSimulationId).toBe(sim2Id);
+    expect(rehydrated.years['2026'].fondoPensioneVolontario).toBe(4200);
+
+    // Delete simulation 2 (active) -> switches cleanly to remaining simulation
+    const afterDelSim2 = deleteSimulationFromProfile(rehydrated.years['2026'], sim2Id);
+    expect(afterDelSim2.simulations).toHaveLength(2);
+    expect(afterDelSim2.activeSimulationId).toBe(sim1Id);
+    expect(afterDelSim2.fondoPensioneVolontario).toBe(1000);
+
+    // Delete simulation 3, then guard against deleting the last remaining simulation
+    const afterDelSim3 = deleteSimulationFromProfile(afterDelSim2, sim3Id);
+    expect(afterDelSim3.simulations).toHaveLength(1);
+    const guardLastSim = deleteSimulationFromProfile(afterDelSim3, sim1Id);
+    expect(guardLastSim.simulations).toHaveLength(1);
+
+    // Delete active year 2027 -> switches activeYear cleanly to 2026
+    const afterDelYear = deleteYearFromWorkbook(rehydrated, 2027);
+    expect(Object.keys(afterDelYear.years)).toEqual(['2026']);
+    expect(afterDelYear.activeYear).toBe(2026);
+
+    // Guard against deleting the last remaining year
+    const guardLastYear = deleteYearFromWorkbook(afterDelYear, 2026);
+    expect(Object.keys(guardLastYear.years)).toEqual(['2026']);
+    expect(guardLastYear.activeYear).toBe(2026);
   });
 });

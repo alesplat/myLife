@@ -170,8 +170,24 @@ export function sumExtraIncomesIrpef(items: ExtraIncomeItem[]): number {
   );
 }
 
+export type FinanzeSimulationSnapshot = Omit<
+  FinanzeYearProfile,
+  'activeSimulationId' | 'simulations'
+>;
+
+export interface FinanzeSavedSimulation {
+  id: string;
+  name: string;
+  updatedAt: string;
+  snapshot: FinanzeSimulationSnapshot;
+}
+
 export interface FinanzeYearProfile {
   anno: number;
+  /** ID della simulazione attualmente attiva per questo anno. */
+  activeSimulationId: string;
+  /** Elenco delle simulazioni salvate per questo anno (almeno 1 sempre presente). */
+  simulations: FinanzeSavedSimulation[];
   /** Modalità di inserimento per la parte lavoro dipendente: lettura cedolini PDF oppure manuale. */
   employmentInputMode: EmploymentInputMode;
   /** Dati reali del lavoro dipendente estratti dai cedolini PDF (salvati e sincronizzati). */
@@ -237,8 +253,9 @@ export interface FinanzeInputSummary {
 
 const DEFAULT_YEAR = 2026;
 const DEFAULT_RAL = 36000;
+const DEFAULT_SIM_ID = 'sim_default';
 
-export function createDefaultYearProfile(anno: number = DEFAULT_YEAR): FinanzeYearProfile {
+function createDefaultSimulationSnapshot(anno: number = DEFAULT_YEAR): FinanzeSimulationSnapshot {
   return {
     anno,
     employmentInputMode: 'manual',
@@ -262,6 +279,38 @@ export function createDefaultYearProfile(anno: number = DEFAULT_YEAR): FinanzeYe
     noteAggiuntive: '',
     lastCalculation: null,
     auditMessages: [],
+  };
+}
+
+export function extractSimulationSnapshot(
+  profile: FinanzeYearProfile | FinanzeSimulationSnapshot
+): FinanzeSimulationSnapshot {
+  const { activeSimulationId: _a, simulations: _s, ...rest } = profile as FinanzeYearProfile;
+  void _a;
+  void _s;
+  return {
+    ...rest,
+    ralMensili: [...rest.ralMensili],
+    fondoPensioneDipendente: { ...rest.fondoPensioneDipendente },
+    fondoPensioneAzienda: { ...rest.fondoPensioneAzienda },
+    altriRedditiItems: (rest.altriRedditiItems ?? []).map((it) => ({ ...it })),
+    auditMessages: [...(rest.auditMessages ?? [])],
+  };
+}
+
+export function createDefaultYearProfile(anno: number = DEFAULT_YEAR): FinanzeYearProfile {
+  const snap = createDefaultSimulationSnapshot(anno);
+  return {
+    ...snap,
+    activeSimulationId: DEFAULT_SIM_ID,
+    simulations: [
+      {
+        id: DEFAULT_SIM_ID,
+        name: 'Simulazione 1',
+        updatedAt: '',
+        snapshot: extractSimulationSnapshot(snap),
+      },
+    ],
   };
 }
 
@@ -438,10 +487,13 @@ function normalizeAiCalculation(raw: unknown): FinanzeAiCalculation | null {
   };
 }
 
-function normalizeYearProfile(raw: unknown, fallbackYear: number): FinanzeYearProfile {
-  const base = createDefaultYearProfile(fallbackYear);
+function normalizeSimulationSnapshot(
+  raw: unknown,
+  fallbackYear: number
+): FinanzeSimulationSnapshot {
+  const base = createDefaultSimulationSnapshot(fallbackYear);
   if (!raw || typeof raw !== 'object') return base;
-  const obj = raw as Partial<FinanzeYearProfile>;
+  const obj = raw as Partial<FinanzeSimulationSnapshot>;
   const anno = Math.round(finiteNumber(obj.anno, fallbackYear, 2000, 2100));
   const ralMensili = Array.from({ length: 12 }, (_, idx) =>
     finiteNumber(
@@ -555,6 +607,216 @@ function normalizeYearProfile(raw: unknown, fallbackYear: number): FinanzeYearPr
     noteAggiuntive: typeof obj.noteAggiuntive === 'string' ? obj.noteAggiuntive.slice(0, 1000) : '',
     lastCalculation: normalizeAiCalculation(obj.lastCalculation),
     auditMessages,
+  };
+}
+
+function normalizeYearProfile(raw: unknown, fallbackYear: number): FinanzeYearProfile {
+  const base = createDefaultYearProfile(fallbackYear);
+  if (!raw || typeof raw !== 'object') return base;
+  const obj = raw as Partial<FinanzeYearProfile>;
+  const topSnap = normalizeSimulationSnapshot(obj, fallbackYear);
+  const anno = topSnap.anno;
+
+  let simulations: FinanzeSavedSimulation[] = [];
+  if (Array.isArray(obj.simulations) && obj.simulations.length > 0) {
+    const seenIds = new Set<string>();
+    simulations = (obj.simulations as unknown[])
+      .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+      .slice(0, 30)
+      .map((s, idx) => {
+        const rawId = typeof s.id === 'string' && s.id.trim() ? s.id.trim() : `sim_${idx + 1}`;
+        const id = seenIds.has(rawId) ? `${rawId}_${idx + 1}` : rawId;
+        seenIds.add(id);
+        const name =
+          typeof s.name === 'string' && s.name.trim()
+            ? s.name.trim().slice(0, 60)
+            : `Simulazione ${idx + 1}`;
+        const updatedAt = typeof s.updatedAt === 'string' ? s.updatedAt : '';
+        const snap = normalizeSimulationSnapshot(s.snapshot ?? s, anno);
+        snap.anno = anno;
+        return { id, name, updatedAt, snapshot: snap };
+      });
+  }
+
+  if (simulations.length === 0) {
+    simulations = [
+      {
+        id: DEFAULT_SIM_ID,
+        name: 'Simulazione 1',
+        updatedAt: topSnap.lastCalculation?.generatedAt ?? '',
+        snapshot: extractSimulationSnapshot(topSnap),
+      },
+    ];
+  }
+
+  const requestedActiveId =
+    typeof obj.activeSimulationId === 'string' && obj.activeSimulationId.trim()
+      ? obj.activeSimulationId.trim()
+      : simulations[0].id;
+  const activeSim = simulations.find((s) => s.id === requestedActiveId) ?? simulations[0];
+
+  // Mantieni sincronizzata la simulazione attiva con i campi di primo livello
+  const syncedSims = simulations.map((s) =>
+    s.id === activeSim.id
+      ? { ...s, snapshot: extractSimulationSnapshot(topSnap) }
+      : s
+  );
+
+  return {
+    ...topSnap,
+    activeSimulationId: activeSim.id,
+    simulations: syncedSims,
+  };
+}
+
+/** Mantiene aggiornato lo snapshot della simulazione attiva dentro `profile.simulations`. */
+export function syncActiveSimulationInProfile(profile: FinanzeYearProfile): FinanzeYearProfile {
+  const snap = extractSimulationSnapshot(profile);
+  const now = new Date().toISOString();
+  const list = Array.isArray(profile.simulations) && profile.simulations.length > 0
+    ? profile.simulations
+    : [
+        {
+          id: profile.activeSimulationId || DEFAULT_SIM_ID,
+          name: 'Simulazione 1',
+          updatedAt: now,
+          snapshot: snap,
+        },
+      ];
+  const hasActive = list.some((s) => s.id === profile.activeSimulationId);
+  const activeId = hasActive ? profile.activeSimulationId : list[0].id;
+  const nextSims = list.map((s) =>
+    s.id === activeId ? { ...s, updatedAt: now, snapshot: snap } : s
+  );
+  return {
+    ...profile,
+    activeSimulationId: activeId,
+    simulations: nextSims,
+  };
+}
+
+/** Crea una nuova simulazione (copiando l'attuale oppure vuota) per l'anno e la attiva subito. */
+export function createSimulationInProfile(
+  profile: FinanzeYearProfile,
+  opts: { name?: string; mode: 'clone' | 'empty' }
+): FinanzeYearProfile {
+  const synced = syncActiveSimulationInProfile(profile);
+  const now = new Date().toISOString();
+  const nextIndex = synced.simulations.length + 1;
+  const cleanName = (opts.name ?? '').trim().slice(0, 60) || `Simulazione ${nextIndex}`;
+  const newId = `sim_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+  const newSnapshot: FinanzeSimulationSnapshot =
+    opts.mode === 'empty'
+      ? createDefaultSimulationSnapshot(synced.anno)
+      : {
+          ...extractSimulationSnapshot(synced),
+          // Nella copia manteniamo tutti gli input (PDF inclusi!) ma azzeriamo l'output AI precedente per evitare confusione
+          lastCalculation: null,
+          auditMessages: [],
+        };
+
+  const newSim: FinanzeSavedSimulation = {
+    id: newId,
+    name: cleanName,
+    updatedAt: now,
+    snapshot: extractSimulationSnapshot(newSnapshot),
+  };
+
+  return {
+    ...newSnapshot,
+    activeSimulationId: newId,
+    simulations: [...synced.simulations, newSim],
+  };
+}
+
+/** Seleziona una simulazione salvata per l'anno corrente, salvando prima lo stato della precedente. */
+export function selectSimulationInProfile(
+  profile: FinanzeYearProfile,
+  simId: string
+): FinanzeYearProfile {
+  if (profile.activeSimulationId === simId) return profile;
+  const synced = syncActiveSimulationInProfile(profile);
+  const target = synced.simulations.find((s) => s.id === simId);
+  if (!target) return synced;
+  const loadedSnap = extractSimulationSnapshot(target.snapshot);
+  loadedSnap.anno = synced.anno;
+  return {
+    ...loadedSnap,
+    activeSimulationId: target.id,
+    simulations: synced.simulations,
+  };
+}
+
+/** Rinomina una simulazione salvata. */
+export function renameSimulationInProfile(
+  profile: FinanzeYearProfile,
+  simId: string,
+  newName: string
+): FinanzeYearProfile {
+  const trimmed = newName.trim().slice(0, 60);
+  if (!trimmed) return profile;
+  const synced = syncActiveSimulationInProfile(profile);
+  return {
+    ...synced,
+    simulations: synced.simulations.map((s) =>
+      s.id === simId ? { ...s, name: trimmed, updatedAt: new Date().toISOString() } : s
+    ),
+  };
+}
+
+/** Elimina una simulazione dall'anno (mantenendone sempre almeno una). */
+export function deleteSimulationFromProfile(
+  profile: FinanzeYearProfile,
+  simId: string
+): FinanzeYearProfile {
+  const synced = syncActiveSimulationInProfile(profile);
+  if (synced.simulations.length <= 1) return synced;
+  const remaining = synced.simulations.filter((s) => s.id !== simId);
+  if (remaining.length === synced.simulations.length) return synced;
+
+  if (synced.activeSimulationId === simId) {
+    const nextActive = remaining[0];
+    const loadedSnap = extractSimulationSnapshot(nextActive.snapshot);
+    loadedSnap.anno = synced.anno;
+    return {
+      ...loadedSnap,
+      activeSimulationId: nextActive.id,
+      simulations: remaining,
+    };
+  }
+
+  return {
+    ...synced,
+    simulations: remaining,
+  };
+}
+
+/** Elimina un anno dal workbook (mantenendo sempre almeno un anno attivo). */
+export function deleteYearFromWorkbook(
+  data: FinanzeWorkbookData,
+  yearToDelete: number
+): FinanzeWorkbookData {
+  const yearKeys = Object.keys(data.years);
+  if (yearKeys.length <= 1) return data;
+  const delKey = String(yearToDelete);
+  if (!data.years[delKey]) return data;
+
+  const nextYears: Record<string, FinanzeYearProfile> = {};
+  for (const [k, v] of Object.entries(data.years)) {
+    if (k !== delKey) nextYears[k] = v;
+  }
+  const remainingNums = Object.keys(nextYears)
+    .map(Number)
+    .filter((n) => Number.isFinite(n))
+    .sort((a, b) => b - a);
+  const nextActiveYear =
+    data.activeYear === yearToDelete ? (remainingNums[0] ?? DEFAULT_YEAR) : data.activeYear;
+
+  return {
+    ...data,
+    activeYear: nextActiveYear,
+    years: nextYears,
   };
 }
 
@@ -1455,7 +1717,7 @@ export function applyPdfExtractionToProfile(
     return extractedVal !== null && extractedVal !== undefined ? extractedVal : existing;
   });
 
-  return {
+  return syncActiveSimulationInProfile({
     ...profile,
     anno: extraction.anno ?? profile.anno,
     employmentInputMode: 'pdf',
@@ -1469,7 +1731,7 @@ export function applyPdfExtractionToProfile(
       extraction.fondoPensioneAzienda ?? profile.fondoPensioneAzienda,
     aliquotaInpsDipendente:
       extraction.aliquotaInpsDipendente ?? profile.aliquotaInpsDipendente,
-  };
+  });
 }
 
 /* ==================== ESTRAZIONE AI DA CU / RICEVUTA PDF PER ALTRI REDDITI ==================== */
