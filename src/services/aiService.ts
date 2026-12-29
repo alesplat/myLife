@@ -738,6 +738,11 @@ export interface RunAiTransformParams {
   contextTitle?: string;
 }
 
+export interface AiInlineAttachment {
+  mimeType: string;
+  dataBase64: string;
+}
+
 export interface RunAiPromptParams {
   config: AiConfig;
   providerOverride?: AiProvider;
@@ -745,12 +750,15 @@ export interface RunAiPromptParams {
   systemPrompt: string;
   userMessage: string;
   temperature?: number;
+  /** Allegati binari opzionali (es. PDF scansionati su Gemini diretto). */
+  attachments?: AiInlineAttachment[];
 }
 
 export async function runAiPrompt(params: RunAiPromptParams): Promise<string> {
-  const { config, systemPrompt, userMessage, temperature = 0.35 } = params;
+  const { config, systemPrompt, userMessage, temperature = 0.35, attachments } = params;
   const provider = params.providerOverride || config.provider;
   const model = (params.modelOverride || getActiveModelName(config, provider)).trim();
+  const hasAttachments = Boolean(attachments && attachments.length > 0);
 
   const personalKey =
     provider === 'groq' ? config.groqApiKey.trim() : config.geminiApiKey.trim();
@@ -765,6 +773,11 @@ export async function runAiPrompt(params: RunAiPromptParams): Promise<string> {
 
   // Fallback to shared Cloudflare Worker proxy when no personal API key is configured
   if (!personalKey) {
+    if (hasAttachments) {
+      throw new Error(
+        'Questo PDF sembra una scansione immagine senza testo selezionabile. Per leggere PDF scansionati inserisci una Gemini API Key nelle Impostazioni → AI oppure carica il PDF digitale originale.'
+      );
+    }
     const workerUrl = resolveAiWorkerUrl();
     const authHeaders = await resolveWorkerAiAuthHeaders();
     const res = await fetch(`${workerUrl}/ai/generate`, {
@@ -800,6 +813,11 @@ export async function runAiPrompt(params: RunAiPromptParams): Promise<string> {
   }
 
   if (provider === 'groq') {
+    if (hasAttachments) {
+      throw new Error(
+        'Groq non supporta allegati PDF scansionati senza testo selezionabile. Passa a Gemini con la tua API Key oppure carica il PDF digitale originale.'
+      );
+    }
     const groqEffort =
       supportsThinking && thinkingLevel !== 'auto' ? thinkingLevel : undefined;
     const sendGroq = (withEffort: boolean) =>
@@ -855,6 +873,12 @@ export async function runAiPrompt(params: RunAiPromptParams): Promise<string> {
   const sendGeminiRequest = (withThinking: boolean, inlineSystem = false) => {
     const mergedUserMessage =
       inlineSystem && systemPrompt ? `${systemPrompt}\n\n${userMessage}` : userMessage;
+    const attachmentParts = (attachments || []).map((att) => ({
+      inlineData: {
+        mimeType: att.mimeType,
+        data: att.dataBase64,
+      },
+    }));
     return fetch(url, {
       method: 'POST',
       headers: {
@@ -872,7 +896,7 @@ export async function runAiPrompt(params: RunAiPromptParams): Promise<string> {
         contents: [
           {
             role: 'user',
-            parts: [{ text: mergedUserMessage }],
+            parts: [...attachmentParts, { text: mergedUserMessage }],
           },
         ],
         generationConfig: {

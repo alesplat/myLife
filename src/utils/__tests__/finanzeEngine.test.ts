@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyPdfExtractionToProfile,
   buildFinanzeAuditPrompt,
   buildFinanzeCalculationPrompt,
+  buildFinanzePdfExtractionPrompt,
   computeInputSummary,
   createDefaultFinanzeData,
   createDefaultYearProfile,
   normalizeFinanzeData,
   parseFinanzeAiResponse,
+  parseFinanzePdfExtractionResponse,
   parseItalianNumber,
 } from '../finanzeEngine';
 import { buildFinanzeXlsxBytes } from '../finanzeXlsxExport';
@@ -165,5 +168,62 @@ describe('finanzeEngine (simplified multi-year AI model)', () => {
     expect(bytes[0]).toBe(0x50); // 'P'
     expect(bytes[1]).toBe(0x4b); // 'K'
     expect(bytes.length).toBeGreaterThan(2000);
+  });
+
+  it('builds PDF payslip extraction prompt, parses AI JSON, and preserves manual fields not in PDF', () => {
+    const prompt = buildFinanzePdfExtractionPrompt({
+      extractedPdfText: '=== FILE 1/1: cedolini_2026.pdf ===\nGennaio 2026 | Retribuzione fissa 2.500,00 | CRAIPI dip 28,50 | CRAIPI az 54,25',
+      fileNames: ['cedolini_2026.pdf'],
+      currentYear: 2026,
+    });
+    expect(prompt.systemPrompt).toContain('ralMensili');
+    expect(prompt.userMessage).toContain('cedolini_2026.pdf');
+
+    const rawAiJson = `\`\`\`json
+{
+  "anno": 2026,
+  "giorniLavoroDipendente": 365,
+  "ralMensili": [35000, 35000, 35000, 35000, 35000, 35000, 39000, 39000, 39000, 39000, 39000, 39000],
+  "fondoPensioneDipendente": { "mode": "amount", "value": 342.53 },
+  "fondoPensioneAzienda": { "mode": "amount", "value": 650.96 },
+  "fondoPensioneVolontario": null,
+  "riscattoLaureaImporto": null,
+  "riscattoLaureaTipo": null,
+  "speseSanitarie": null,
+  "altreSpeseDetraibili19": null,
+  "detrazioniDirette730": null,
+  "altriRedditiImponibiliIrpef": null,
+  "aliquotaInpsDipendente": 9.19,
+  "mesiRilevati": ["Gennaio", "Luglio", "Dicembre"],
+  "sintesiEstrazione": "Letti 12 cedolini 2026 con scatto RAL a Luglio.",
+  "campiEstratti": [
+    { "campo": "Fondo Pensione dipendente", "valore": "342,53 €", "fonte": "Progressivo CRAIPI Dicembre" }
+  ],
+  "noteVerifica": ["Inserisci manualmente eventuali spese sanitarie."]
+}
+\`\`\``;
+
+    const extracted = parseFinanzePdfExtractionResponse(rawAiJson, {
+      provider: 'Gemini',
+      model: 'gemini-3.8-flash',
+      fileNames: ['cedolini_2026.pdf'],
+    });
+    expect(extracted.anno).toBe(2026);
+    expect(extracted.ralMensili[0]).toBe(35000);
+    expect(extracted.ralMensili[6]).toBe(39000);
+    expect(extracted.fondoPensioneDipendente).toEqual({ mode: 'amount', value: 342.53 });
+    expect(extracted.fondoPensioneAzienda).toEqual({ mode: 'amount', value: 650.96 });
+
+    const existing = createDefaultYearProfile(2026);
+    existing.speseSanitarie = 800; // manual value must be preserved when PDF returns null
+    existing.fondoPensioneVolontario = 1200;
+
+    const merged = applyPdfExtractionToProfile(existing, extracted);
+    expect(merged.ralMensili[0]).toBe(35000);
+    expect(merged.ralMensili[6]).toBe(39000);
+    expect(merged.fondoPensioneDipendente).toEqual({ mode: 'amount', value: 342.53 });
+    expect(merged.fondoPensioneAzienda).toEqual({ mode: 'amount', value: 650.96 });
+    expect(merged.speseSanitarie).toBe(800);
+    expect(merged.fondoPensioneVolontario).toBe(1200);
   });
 });

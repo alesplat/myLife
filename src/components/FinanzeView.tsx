@@ -9,6 +9,7 @@ import {
   ChevronUp,
   Download,
   Eye,
+  FileText,
   HelpCircle,
   Landmark,
   Loader2,
@@ -21,10 +22,15 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Undo2,
+  Upload,
+  X,
 } from 'lucide-react';
 import {
+  applyPdfExtractionToProfile,
   buildFinanzeAuditPrompt,
   buildFinanzeCalculationPrompt,
+  buildFinanzePdfExtractionPrompt,
   computeInputSummary,
   createDefaultYearProfile,
   FINANZE_MONTH_NAMES,
@@ -32,16 +38,19 @@ import {
   formatEuro,
   formatPercent,
   parseFinanzeAiResponse,
+  parseFinanzePdfExtractionResponse,
   parseItalianNumber,
   type ContributionMode,
   type FinanzeAiAuditMessage,
   type FinanzeAuditPreset,
+  type FinanzePdfExtractionResult,
   type FinanzeTotalSection,
   type FinanzeWorkbookData,
   type FinanzeYearProfile,
   type RiscattoLaureaTipo,
 } from '../utils/finanzeEngine';
 import { downloadFinanzeXlsx } from '../utils/finanzeXlsxExport';
+import { extractTextFromPdfFiles, fileToBase64 } from '../utils/pdfTextExtractor';
 import { AI_CONFIG_UPDATED_EVENT } from '../services/aiPreferences';
 import {
   fetchWorkerAiStatus,
@@ -52,6 +61,7 @@ import {
   runAiPrompt,
   saveAiConfig,
   type AiConfig,
+  type AiInlineAttachment,
   type AiProvider,
   type WorkerAiStatus,
 } from '../services/aiService';
@@ -279,6 +289,19 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditError, setAuditError] = useState<string | null>(null);
 
+  // Stato Passaggio 1 AI: lettura cedolini PDF
+  const [pdfFiles, setPdfFiles] = useState<File[]>([]);
+  const [pdfDragging, setPdfDragging] = useState(false);
+  const [pdfExtracting, setPdfExtracting] = useState(false);
+  const [pdfProgressText, setPdfProgressText] = useState<string | null>(null);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [lastPdfExtraction, setLastPdfExtraction] = useState<FinanzePdfExtractionResult | null>(
+    null
+  );
+  const [prePdfSnapshot, setPrePdfSnapshot] = useState<FinanzeWorkbookData | null>(null);
+
+  const pdfInputRef = useRef<HTMLInputElement | null>(null);
+  const generateBarRef = useRef<HTMLElement | null>(null);
   const resultsRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -500,6 +523,136 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
     }
   };
 
+  const formatFileSize = (bytes: number): string => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
+  const handleAddPdfFiles = (incoming: FileList | File[] | null) => {
+    if (!incoming || incoming.length === 0) return;
+    const list = Array.from(incoming).filter(
+      (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
+    );
+    if (list.length === 0) {
+      setPdfError('Seleziona uno o più file in formato PDF (.pdf).');
+      return;
+    }
+    setPdfError(null);
+    setPdfFiles((prev) => {
+      const seen = new Set(prev.map((f) => `${f.name}:${f.size}`));
+      const merged = [...prev];
+      for (const f of list) {
+        const key = `${f.name}:${f.size}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          merged.push(f);
+        }
+      }
+      return merged;
+    });
+  };
+
+  const handleRemovePdfFile = (index: number) => {
+    setPdfFiles((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  const handleExtractFromPdfs = async () => {
+    if (pdfFiles.length === 0) return;
+    setPdfError(null);
+    setPdfExtracting(true);
+    setPdfProgressText('Lettura dei PDF in corso…');
+    try {
+      const bundle = await extractTextFromPdfFiles(pdfFiles, (info) => {
+        setPdfProgressText(
+          `Lettura PDF ${info.fileIndex + 1}/${info.totalFiles} · ${info.fileName} (pag. ${info.page}/${info.pages})…`
+        );
+      });
+
+      let attachments: AiInlineAttachment[] | undefined;
+      if (bundle.appearsScanned) {
+        const totalBytes = pdfFiles.reduce((sum, f) => sum + f.size, 0);
+        if (totalBytes > 15 * 1024 * 1024) {
+          throw new Error(
+            'I PDF scansionati superano i 15 MB complessivi. Riduci la dimensione o carica il PDF digitale originale.'
+          );
+        }
+        setPdfProgressText('PDF scansionato rilevato: preparazione allegati per Gemini…');
+        attachments = await Promise.all(
+          pdfFiles.map(async (file) => ({
+            mimeType: 'application/pdf',
+            dataBase64: await fileToBase64(file),
+          }))
+        );
+      }
+
+      const { systemPrompt, userMessage } = buildFinanzePdfExtractionPrompt({
+        extractedPdfText: bundle.combinedText,
+        fileNames: pdfFiles.map((f) => f.name),
+        currentYear: activeProfile.anno,
+        hasBinaryAttachments: Boolean(attachments && attachments.length > 0),
+      });
+
+      setPdfProgressText(
+        `Analisi AI dei cedolini (${bundle.totalPages} pag.) con ${getProviderDisplayName(activeProvider)}…`
+      );
+      const rawResponse = await runAiPrompt({
+        config: effective,
+        providerOverride: activeProvider,
+        modelOverride: activeModelValue,
+        systemPrompt,
+        userMessage,
+        temperature: 0.1,
+        ...(attachments ? { attachments } : {}),
+      });
+
+      const extraction = parseFinanzePdfExtractionResponse(rawResponse, {
+        provider: getProviderDisplayName(activeProvider),
+        model: activeModelValue,
+        fileNames: pdfFiles.map((f) => f.name),
+      });
+
+      // Salva snapshot per eventuale annullamento a 1 clic
+      setPrePdfSnapshot(data);
+
+      const targetYear = extraction.anno ?? activeProfile.anno;
+      const targetKey = String(targetYear);
+      const baseTarget =
+        data.years[targetKey] ?? createDefaultYearProfile(targetYear);
+      const updatedProfile = applyPdfExtractionToProfile(baseTarget, extraction);
+
+      onChangeData({
+        ...data,
+        activeYear: targetYear,
+        years: {
+          ...data.years,
+          [targetKey]: updatedProfile,
+        },
+      });
+      setLastPdfExtraction(extraction);
+      onNotify?.(
+        `Cedolini letti (${extraction.mesiRilevati.length || pdfFiles.length} mesi) e campi compilati per il ${targetYear}. Ora verifica i valori e clicca «Genera calcolo».`
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Errore durante la lettura dei cedolini PDF con l’AI.';
+      setPdfError(msg);
+    } finally {
+      setPdfExtracting(false);
+      setPdfProgressText(null);
+    }
+  };
+
+  const handleUndoPdfImport = () => {
+    if (!prePdfSnapshot) return;
+    onChangeData(prePdfSnapshot);
+    setPrePdfSnapshot(null);
+    setLastPdfExtraction(null);
+    onNotify?.('Valori precedenti ripristinati.');
+  };
+
   const handleResetYear = () => {
     updateActiveProfile(() => createDefaultYearProfile(activeProfile.anno));
     setConfirmReset(false);
@@ -653,6 +806,242 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
 
       <div className="finanze-scroll-body">
         <div className="finanze-sheet-container">
+          {/* PASSAGGIO 1 AI (OPZIONALE): CARICA CEDOLINI IN PDF */}
+          <section className="finanze-card finanze-pdf-card" aria-label="Importa cedolini PDF">
+            <div className="finanze-card-head">
+              <div className="finanze-card-title">
+                <FileText size={20} className="finanze-card-icon" />
+                <div>
+                  <h3>Importa da cedolini PDF (opzionale)</h3>
+                  <p>
+                    Carica uno o più cedolini in PDF (anche un unico PDF con tutti i mesi): l&apos;AI legge i documenti e compila automaticamente i campi qui sotto, poi clicchi <strong>Genera calcolo</strong>.
+                  </p>
+                </div>
+              </div>
+              <span className="finanze-step-flow-pill">
+                <Sparkles size={12} />
+                <span>Passaggio 1/2 · Lettura AI</span>
+              </span>
+            </div>
+
+            <input
+              ref={pdfInputRef}
+              type="file"
+              accept="application/pdf,.pdf"
+              multiple
+              style={{ display: 'none' }}
+              aria-label="Seleziona file PDF cedolini"
+              onChange={(e) => {
+                handleAddPdfFiles(e.target.files);
+                e.currentTarget.value = '';
+              }}
+            />
+
+            <div
+              role="button"
+              tabIndex={0}
+              className={`finanze-pdf-dropzone ${pdfDragging ? 'dragging' : ''}`}
+              onClick={() => pdfInputRef.current?.click()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  pdfInputRef.current?.click();
+                }
+              }}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setPdfDragging(true);
+              }}
+              onDragLeave={() => setPdfDragging(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setPdfDragging(false);
+                handleAddPdfFiles(e.dataTransfer.files);
+              }}
+            >
+              <div className="finanze-pdf-dropzone-info">
+                <span className="finanze-pdf-dropzone-icon" aria-hidden="true">
+                  <Upload size={18} />
+                </span>
+                <div className="finanze-pdf-dropzone-text">
+                  <strong>
+                    {pdfFiles.length > 0
+                      ? 'Aggiungi altri cedolini PDF'
+                      : 'Carica cedolini o CU in PDF'}
+                  </strong>
+                  <span>
+                    Trascina qui i file oppure clicca per sceglierli · Puoi selezionare 1 PDF unico o più cedolini mensili
+                  </span>
+                </div>
+              </div>
+              <span className="finanze-pill-btn tonal" aria-hidden="true">
+                <Upload size={13} />
+                <span>Scegli PDF</span>
+              </span>
+            </div>
+
+            {pdfFiles.length > 0 && (
+              <>
+                <div className="finanze-pdf-file-list">
+                  {pdfFiles.map((file, idx) => (
+                    <span key={`${file.name}-${file.size}`} className="finanze-pdf-file-chip">
+                      <FileText size={13} />
+                      <span className="finanze-pdf-file-name" title={file.name}>
+                        {file.name}
+                      </span>
+                      <span className="finanze-pdf-file-size">{formatFileSize(file.size)}</span>
+                      <button
+                        type="button"
+                        className="finanze-pdf-file-remove"
+                        aria-label={`Rimuovi ${file.name}`}
+                        disabled={pdfExtracting}
+                        onClick={() => handleRemovePdfFile(idx)}
+                      >
+                        <X size={12} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+
+                <div className="finanze-pdf-actions-row">
+                  {pdfExtracting ? (
+                    <span className="finanze-pdf-progress">
+                      <Loader2 size={15} className="spin" />
+                      <span>{pdfProgressText || 'Analisi PDF in corso…'}</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="finanze-pill-btn tonal"
+                      onClick={() => {
+                        setPdfFiles([]);
+                        setPdfError(null);
+                      }}
+                    >
+                      <Trash2 size={13} />
+                      <span>Svuota elenco</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    className="finanze-pill-btn primary"
+                    disabled={pdfExtracting || generating}
+                    onClick={() => void handleExtractFromPdfs()}
+                  >
+                    {pdfExtracting ? (
+                      <>
+                        <Loader2 size={14} className="spin" />
+                        <span>Lettura cedolini in corso…</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles size={14} />
+                        <span>
+                          Estrai dati da {pdfFiles.length} PDF con AI
+                        </span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {pdfError && (
+              <div className="finanze-error-banner" role="alert">
+                <AlertCircle size={16} />
+                <div>
+                  <strong>Lettura PDF non riuscita</strong>
+                  <p>{pdfError}</p>
+                </div>
+                <button
+                  type="button"
+                  className="finanze-pill-btn tonal"
+                  onClick={() => window.dispatchEvent(new CustomEvent('giorno:open-ai-settings'))}
+                >
+                  Impostazioni AI
+                </button>
+              </div>
+            )}
+
+            {lastPdfExtraction && (
+              <div className="finanze-pdf-result-box">
+                <div className="finanze-pdf-result-head">
+                  <div className="finanze-pdf-result-title">
+                    <CheckCircle2 size={17} style={{ flexShrink: 0, marginTop: 2 }} />
+                    <div>
+                      <strong>
+                        Campi compilati automaticamente da {lastPdfExtraction.fileNames.length} PDF ({lastPdfExtraction.provider} · {lastPdfExtraction.model})
+                      </strong>
+                      <p>{lastPdfExtraction.sintesiEstrazione}</p>
+                    </div>
+                  </div>
+                </div>
+
+                {lastPdfExtraction.mesiRilevati.length > 0 && (
+                  <div className="finanze-pdf-months-strip">
+                    <span className="finanze-ral-quick-label">Mesi rilevati:</span>
+                    {lastPdfExtraction.mesiRilevati.map((m, i) => (
+                      <span key={i} className="finanze-period-chip">
+                        {m}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {lastPdfExtraction.campiEstratti.length > 0 && (
+                  <div className="finanze-pdf-fields-grid">
+                    {lastPdfExtraction.campiEstratti.map((f, i) => (
+                      <div key={i} className="finanze-pdf-field-pill">
+                        <div className="finanze-pdf-field-pill-top">
+                          <span>{f.campo}</span>
+                          <strong>{f.valore}</strong>
+                        </div>
+                        {f.fonte && <small>{f.fonte}</small>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {lastPdfExtraction.noteVerifica.length > 0 && (
+                  <div className="finanze-checklist-box">
+                    <strong>Controlla prima di generare il calcolo</strong>
+                    <ul>
+                      {lastPdfExtraction.noteVerifica.map((n, i) => (
+                        <li key={i}>{n}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="finanze-pdf-result-footer">
+                  {prePdfSnapshot && (
+                    <button
+                      type="button"
+                      className="finanze-pill-btn tonal"
+                      onClick={handleUndoPdfImport}
+                    >
+                      <Undo2 size={13} />
+                      <span>Annulla compilazione</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    className="finanze-pill-btn primary"
+                    onClick={() =>
+                      generateBarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+                    }
+                  >
+                    <Calculator size={14} />
+                    <span>Vai a «Genera calcolo» (Passaggio 2/2)</span>
+                    <ArrowRight size={14} />
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+
           {/* SEZIONE 1: Lavoro e RAL Mensile */}
           <section className="finanze-card">
             <div className="finanze-card-head">
@@ -1136,12 +1525,12 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
           </section>
 
           {/* BARRA AZIONE PRINCIPALE: GENERA CALCOLO CON AI */}
-          <section className="finanze-generate-bar">
+          <section ref={generateBarRef} className="finanze-generate-bar">
             <div className="finanze-generate-meta">
               <div className="finanze-ai-controls">
                 <span className="finanze-ai-badge">
                   <Sparkles size={14} />
-                  <span>Motore AI</span>
+                  <span>{lastPdfExtraction ? 'Passaggio 2/2 · Calcolo AI' : 'Motore AI'}</span>
                 </span>
                 <div className="finanze-segmented-bool compact" role="radiogroup" aria-label="Provider AI">
                   {(['gemini', 'groq'] as AiProvider[]).map((prov) => (
@@ -1159,7 +1548,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
                   value={activeModelValue}
                   options={activeModelOptions}
                   loading={activeModelLoading}
-                  disabled={generating || auditLoading}
+                  disabled={generating || auditLoading || pdfExtracting}
                   ariaLabel="Modello AI per Finanze"
                   title="Scegli il modello AI da usare per i calcoli fiscali"
                   onSelect={handleSelectModel}
@@ -1213,7 +1602,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
               <button
                 type="button"
                 className="finanze-generate-btn"
-                disabled={generating}
+                disabled={generating || pdfExtracting}
                 onClick={() => void handleGenerateCalculation()}
               >
                 {generating ? (
