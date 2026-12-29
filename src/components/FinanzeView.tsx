@@ -302,6 +302,9 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const generateBarRef = useRef<HTMLElement | null>(null);
   const resultsRef = useRef<HTMLDivElement | null>(null);
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  const genRequestIdRef = useRef(0);
 
   useEffect(() => {
     const refresh = () => setAiConfig(loadAiConfig());
@@ -582,12 +585,41 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
     onNotify?.('Dati estratti dai PDF rimossi.');
   };
 
+  const handleClearCalculation = () => {
+    setGenError(null);
+    updateActiveProfile((prev) => ({
+      ...prev,
+      lastCalculation: null,
+    }));
+  };
+
   const handleGenerateCalculation = async () => {
     if (!canGenerate) return;
+    const reqId = ++genRequestIdRef.current;
+    const yearKey = String(activeProfile.anno);
+    const profileSnapshot = activeProfile;
+
     setGenError(null);
     setGenerating(true);
+
+    // Cancella immediatamente l'output precedente così l'utente non vede dati vecchi durante il nuovo calcolo
+    if (profileSnapshot.lastCalculation !== null) {
+      const nextClearedData: FinanzeWorkbookData = {
+        ...dataRef.current,
+        years: {
+          ...dataRef.current.years,
+          [yearKey]: {
+            ...(dataRef.current.years[yearKey] ?? profileSnapshot),
+            lastCalculation: null,
+          },
+        },
+      };
+      dataRef.current = nextClearedData;
+      onChangeData(nextClearedData);
+    }
+
     try {
-      const { systemPrompt, userMessage } = buildFinanzeCalculationPrompt(activeProfile);
+      const { systemPrompt, userMessage } = buildFinanzeCalculationPrompt(profileSnapshot);
       const rawResponse = await runAiPrompt({
         config: effective,
         providerOverride: activeProvider,
@@ -596,25 +628,39 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
         userMessage,
         temperature: 0.12,
       });
+      if (genRequestIdRef.current !== reqId) return;
       const parsed = parseFinanzeAiResponse(rawResponse, {
-        anno: activeProfile.anno,
+        anno: profileSnapshot.anno,
         provider: getProviderDisplayName(activeProvider),
         model: activeModelValue,
         promptSnapshot: userMessage,
       });
-      updateActiveProfile((prev) => ({
-        ...prev,
-        lastCalculation: parsed,
-      }));
-      onNotify?.(`Calcolo fiscale ${activeProfile.anno} generato con successo.`);
+      const latestData = dataRef.current;
+      const latestProfile = latestData.years[yearKey] ?? profileSnapshot;
+      const nextFinalData: FinanzeWorkbookData = {
+        ...latestData,
+        years: {
+          ...latestData.years,
+          [yearKey]: {
+            ...latestProfile,
+            lastCalculation: parsed,
+          },
+        },
+      };
+      dataRef.current = nextFinalData;
+      onChangeData(nextFinalData);
+      onNotify?.(`Calcolo fiscale ${profileSnapshot.anno} generato con successo.`);
       window.setTimeout(() => {
         resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }, 80);
     } catch (err) {
+      if (genRequestIdRef.current !== reqId) return;
       const msg = err instanceof Error ? err.message : 'Errore durante la generazione del calcolo AI.';
       setGenError(msg);
     } finally {
-      setGenerating(false);
+      if (genRequestIdRef.current === reqId) {
+        setGenerating(false);
+      }
     }
   };
 
@@ -1790,29 +1836,62 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
             )}
           </section>
 
-          {/* RISULTATI GENERATI DALL'AI */}
-          {calc && (
-            <div ref={resultsRef} className="finanze-results-stack">
-              <div className="finanze-results-banner">
-                <div className="finanze-results-banner-left">
-                  <CheckCircle2 size={16} />
-                  <span>
-                    Calcolo generato per l&apos;anno <strong>{calc.anno}</strong> tramite{' '}
-                    <strong>{calc.provider}</strong> ({calc.model})
-                  </span>
-                </div>
-                <span className="finanze-results-time">
-                  {new Date(calc.generatedAt).toLocaleString('it-IT', {
-                    day: '2-digit',
-                    month: '2-digit',
-                    year: 'numeric',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
+          {/* RISULTATI GENERATI DALL'AI — SEZIONE OUTPUT CHIARAMENTE SEPARATA */}
+          {(generating || calc) && (
+            <div ref={resultsRef} className="finanze-output-section" aria-label="Output calcolo fiscale">
+              <div className="finanze-output-divider" role="separator">
+                <span className="finanze-output-divider-pill">
+                  <Sparkles size={13} />
+                  <span>Output calcolo fiscale · Anno {calc?.anno ?? activeProfile.anno}</span>
                 </span>
               </div>
 
-              {calc.rawMarkdownFallback ? (
+              <div className="finanze-output-zone">
+                {generating && !calc ? (
+                  <div className="finanze-output-loading" role="status" aria-live="polite">
+                    <Loader2 size={20} className="spin" />
+                    <div>
+                      <strong>Elaborazione del calcolo fiscale {activeProfile.anno} in corso…</strong>
+                      <p>
+                        L&apos;output precedente è stato rimosso. Attendi qualche secondo mentre{' '}
+                        <strong>{getProviderDisplayName(activeProvider)}</strong> ({activeModelValue}) genera il nuovo riepilogo.
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  calc && (
+                    <div className="finanze-results-stack">
+                      <div className="finanze-results-banner">
+                        <div className="finanze-results-banner-left">
+                          <CheckCircle2 size={15} />
+                          <span>
+                            Calcolo generato per l&apos;anno <strong>{calc.anno}</strong> tramite{' '}
+                            <strong>{calc.provider}</strong> ({calc.model})
+                          </span>
+                        </div>
+                        <div className="finanze-results-banner-right">
+                          <span className="finanze-results-time">
+                            {new Date(calc.generatedAt).toLocaleString('it-IT', {
+                              day: '2-digit',
+                              month: '2-digit',
+                              year: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                          <button
+                            type="button"
+                            className="finanze-inline-chip subtle"
+                            onClick={handleClearCalculation}
+                            title="Cancella questo output"
+                          >
+                            <Trash2 size={11} />
+                            <span>Cancella output</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {calc.rawMarkdownFallback ? (
                 <section className="finanze-card">
                   <div className="finanze-card-head">
                     <div className="finanze-card-title">
@@ -2055,6 +2134,10 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
                   </>
                 )
               )}
+                    </div>
+                  )
+                )}
+              </div>
             </div>
           )}
 

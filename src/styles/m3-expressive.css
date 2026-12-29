@@ -13320,6 +13320,84 @@ html[data-theme='dark'] .finanze-view {
   font-size: 0.75rem;
 }
 
+/* Separated AI Fiscal Output Section */
+.finanze-output-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 10px;
+  margin-bottom: 6px;
+}
+
+.finanze-output-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+
+.finanze-output-divider::before,
+.finanze-output-divider::after {
+  content: '';
+  flex: 1;
+  height: 1.5px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--accent) 34%, var(--outline-subtle)),
+    transparent
+  );
+}
+
+.finanze-output-divider-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 13px;
+  border-radius: 999px;
+  background: var(--accent-container);
+  color: var(--accent-on-container);
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+  font-family: var(--font-display);
+  font-size: 0.71875rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.finanze-output-zone {
+  padding: 16px;
+  border-radius: 22px;
+  background: var(--surface-container-low);
+  border: 1.5px solid color-mix(in srgb, var(--accent) 28%, var(--outline-subtle));
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--accent) 8%, rgba(0, 0, 0, 0.04));
+}
+
+.finanze-output-loading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: 16px;
+  background: var(--surface-sheet);
+  border: 1px dashed color-mix(in srgb, var(--accent) 42%, var(--outline-subtle));
+  color: var(--accent);
+}
+
+.finanze-output-loading strong {
+  display: block;
+  font-size: 0.84375rem;
+  color: var(--text-primary);
+}
+
+.finanze-output-loading p {
+  margin: 2px 0 0;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
 /* Results Stack */
 .finanze-results-stack {
   display: flex;
@@ -13333,9 +13411,9 @@ html[data-theme='dark'] .finanze-view {
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
-  padding: 8px 13px;
+  padding: 8px 12px;
   border-radius: 14px;
-  background: var(--fin-credit-bg);
+  background: var(--surface-sheet);
   border: 1px solid var(--fin-credit-border);
   color: var(--fin-credit);
   font-size: 0.75rem;
@@ -13347,9 +13425,16 @@ html[data-theme='dark'] .finanze-view {
   gap: 7px;
 }
 
+.finanze-results-banner-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .finanze-results-time {
   font-size: 0.6875rem;
-  opacity: 0.85;
+  color: var(--text-secondary);
 }
 
 /* 5 Hero KPI Cards */
@@ -13950,6 +14035,11 @@ html[data-theme='dark'] .finanze-view {
   .finanze-card,
   .finanze-generate-bar {
     padding: 13px 13px;
+    border-radius: 18px;
+  }
+
+  .finanze-output-zone {
+    padding: 12px;
     border-radius: 18px;
   }
 
