@@ -13324,9 +13324,9 @@ html[data-theme='dark'] .finanze-view {
 .finanze-output-section {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  margin-top: 10px;
-  margin-bottom: 6px;
+  gap: 0;
+  margin-top: 18px;
+  margin-bottom: 14px;
 }
 
 .finanze-output-divider {
@@ -13334,6 +13334,7 @@ html[data-theme='dark'] .finanze-view {
   align-items: center;
   gap: 12px;
   width: 100%;
+  margin: 0 0 32px;
 }
 
 .finanze-output-divider::before,
