@@ -367,6 +367,7 @@ describe('finanzeEngine (simplified multi-year AI model)', () => {
     expect(checklistIdx).toBeGreaterThan(-1);
     expect(jsonIdx).toBeGreaterThan(checklistIdx);
     expect(promptText).toContain('DIVIETO DI DOPPIA DEDUZIONE');
+    expect(promptText).toContain("confronta sempre l'IRPEF netta ricalcolata (già al netto di TUTTE le detrazioni, incluso il taglio del cuneo fiscale) con l'IRPEF netta EFFETTIVA già versata");
     expect(promptText).toContain('COERENZA ARITMETICA DEL JSON');
   });
 

@@ -1244,6 +1244,7 @@ export function buildFinanzeCalculationPrompt(profile: FinanzeYearProfile): {
     `5. RICONCILIAZIONE RITENUTE E ADDIZIONALI (STIMA SALDO DICHIARAZIONE):`,
     `   - In "controlliEMancanze", confronta sempre l'IRPEF netta ricalcolata con la somma di tutte le ritenute IRPEF già trattenute (da lavoro dipendente + da eventuali altri redditi) e indica il saldo stimato (a credito o a debito) in dichiarazione.`,
     `   - Se sono presenti addizionali regionali e comunali già trattenute, riportane il totale e segnala la necessità di conguaglio in base al domicilio fiscale effettivo (e l'eventuale mancanza delle aliquote comunali/regionali puntuali se non fornite in input).`,
+    `   - Per il saldo in dichiarazione (credito/debito), confronta sempre l'IRPEF netta ricalcolata (già al netto di TUTTE le detrazioni, incluso il taglio del cuneo fiscale) con l'IRPEF netta EFFETTIVA già versata (trattenuta nei cedolini meno l'eventuale ulteriore detrazione/bonus cuneo già erogato come competenza in busta paga).`,
     '',
     `6. COERENZA ARITMETICA DEL JSON:`,
     `   - In ogni oggetto riepilogativo del JSON ("redditoComplessivoBase", "redditoComplessivoImponibile", "irpefLorda", "totaleDetrazioni", "irpefNetta"), il campo numerico "totale" deve coincidere al centesimo con la somma algebrica esatta di "valore" (con relativo "segno": "+" o "-") di tutte le "voci" elencate in quel blocco, e "formulaTestuale" deve riflettere esattamente gli stessi numeri.`,
