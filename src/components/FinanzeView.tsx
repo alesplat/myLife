@@ -824,6 +824,45 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
               </span>
             </div>
 
+            <div className="finanze-ai-controls">
+              <span className="finanze-ai-badge">
+                <Sparkles size={14} />
+                <span>Motore AI</span>
+              </span>
+              <div className="finanze-segmented-bool compact" role="radiogroup" aria-label="Provider AI lettura PDF">
+                {(['gemini', 'groq'] as AiProvider[]).map((prov) => (
+                  <button
+                    key={prov}
+                    type="button"
+                    className={`finanze-seg-opt ${activeProvider === prov ? 'active' : ''}`}
+                    disabled={pdfExtracting || generating}
+                    onClick={() => handleSwitchProvider(prov)}
+                  >
+                    {prov === 'gemini' ? 'Gemini' : 'Groq'}
+                  </button>
+                ))}
+              </div>
+              <AiModelPickerPill
+                value={activeModelValue}
+                options={activeModelOptions}
+                loading={activeModelLoading}
+                disabled={pdfExtracting || generating || auditLoading}
+                ariaLabel="Modello AI per lettura cedolini PDF"
+                title="Scegli il modello AI da usare per leggere i cedolini PDF"
+                onSelect={handleSelectModel}
+              />
+              {!aiReady && (
+                <button
+                  type="button"
+                  className="finanze-inline-chip"
+                  onClick={() => window.dispatchEvent(new CustomEvent('giorno:open-ai-settings'))}
+                >
+                  <Settings size={12} />
+                  <span>Configura AI</span>
+                </button>
+              )}
+            </div>
+
             <input
               ref={pdfInputRef}
               type="file"
