@@ -40,6 +40,7 @@ import {
   FINANZE_MONTH_SHORT,
   formatEuro,
   formatPercent,
+  formatSignedEuro,
   parseExtraIncomeCuExtractionResponse,
   parseFinanzeAiResponse,
   parseFinanzePdfExtractionResponse,
@@ -2413,13 +2414,101 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
                       </article>
 
                       <article className="finanze-kpi-card accent">
-                        <span className="finanze-kpi-label">IRPEF netta</span>
+                        <span className="finanze-kpi-label">IRPEF netta dovuta</span>
                         <strong className="finanze-kpi-value">
                           {formatEuro(calc.irpefNetta.totale)}
                         </strong>
-                        <span className="finanze-kpi-meta">IRPEF lorda − Totale detrazioni</span>
+                        <span className="finanze-kpi-meta">Dovuta su tutti i redditi (Lorda − Detrazioni)</span>
                       </article>
                     </div>
+
+                    {/* CONGUAGLIO STIMATO 730: DOVUTA vs GIÀ VERSATA AD OGGI */}
+                    {(() => {
+                      const hasDipIrpef =
+                        isPdfMode &&
+                        pdfData?.irpefTrattenutaCedolini !== null &&
+                        pdfData?.irpefTrattenutaCedolini !== undefined;
+                      const dipIrpefVersata = hasDipIrpef ? pdfData!.irpefTrattenutaCedolini! : 0;
+                      const extraIrpefVersata = inputSummary.altriRedditiRitenuteIrpefEuro;
+                      const totaleIrpefVersata = dipIrpefVersata + extraIrpefVersata;
+                      const hasAnyTrattenuta = hasDipIrpef || extraIrpefVersata > 0;
+                      const saldo730 = totaleIrpefVersata - calc.irpefNetta.totale;
+                      const isCredit = saldo730 > 0.005;
+                      const isDebit = saldo730 < -0.005;
+
+                      let versataDetail =
+                        'Non rilevata: carica i cedolini PDF o inserisci le ritenute sugli altri redditi.';
+                      if (hasDipIrpef && extraIrpefVersata > 0) {
+                        versataDetail = `Cedolini: ${formatEuro(dipIrpefVersata)} + Altri redditi: ${formatEuro(extraIrpefVersata)}`;
+                      } else if (hasDipIrpef) {
+                        versataDetail =
+                          activeProfile.altriRedditiItems.length > 0
+                            ? `Solo cedolini PDF (${formatEuro(dipIrpefVersata)}) — nessuna ritenuta indicata sugli altri redditi`
+                            : `Da cedolini PDF (${formatEuro(dipIrpefVersata)})`;
+                      } else if (extraIrpefVersata > 0) {
+                        versataDetail = `Solo ritenute altri redditi (${formatEuro(extraIrpefVersata)}) — in modalità manuale manca l'IRPEF da busta paga`;
+                      }
+
+                      const saldoToneClass = !hasAnyTrattenuta
+                        ? ''
+                        : isCredit
+                          ? 'credit'
+                          : isDebit
+                            ? 'debit'
+                            : '';
+
+                      return (
+                        <section className="finanze-conguaglio-card" aria-label="Conguaglio stimato 730">
+                          <div className="finanze-conguaglio-head">
+                            <Scale size={15} className="finanze-card-icon" />
+                            <strong>Conguaglio stimato in 730 (IRPEF dovuta vs già versata ad oggi)</strong>
+                          </div>
+                          <div className="finanze-conguaglio-grid">
+                            <article className="finanze-conguaglio-tile">
+                              <span className="finanze-kpi-label">IRPEF netta dovuta ({calc.anno})</span>
+                              <strong className="finanze-conguaglio-val">
+                                {formatEuro(calc.irpefNetta.totale)}
+                              </strong>
+                              <span className="finanze-kpi-meta">
+                                Imposta annua ricalcolata sommando tutte le fonti di reddito
+                              </span>
+                            </article>
+
+                            <article className="finanze-conguaglio-tile">
+                              <span className="finanze-kpi-label">IRPEF già versata ad oggi</span>
+                              <strong className="finanze-conguaglio-val">
+                                {hasAnyTrattenuta ? formatEuro(totaleIrpefVersata) : '—'}
+                              </strong>
+                              <span className="finanze-kpi-meta">{versataDetail}</span>
+                            </article>
+
+                            <article className={`finanze-conguaglio-tile saldo ${saldoToneClass}`}>
+                              <span className="finanze-kpi-label">
+                                {!hasAnyTrattenuta
+                                  ? 'Saldo stimato 730'
+                                  : isCredit
+                                    ? 'Saldo stimato 730 · A credito'
+                                    : isDebit
+                                      ? 'Saldo stimato 730 · A debito'
+                                      : 'Saldo stimato 730 · In pareggio'}
+                              </span>
+                              <strong className="finanze-conguaglio-val">
+                                {!hasAnyTrattenuta ? '—' : formatSignedEuro(saldo730)}
+                              </strong>
+                              <span className="finanze-kpi-meta">
+                                {!hasAnyTrattenuta
+                                  ? 'Serve almeno l’IRPEF trattenuta da cedolini o CU per stimare credito/debito'
+                                  : isCredit
+                                    ? 'Rimborso IRPEF stimato (hai versato più del dovuto)'
+                                    : isDebit
+                                      ? 'Differenza IRPEF da versare a conguaglio (escluse addizionali locali)'
+                                      : 'Le ritenute già versate coprono esattamente l’IRPEF dovuta'}
+                              </span>
+                            </article>
+                          </div>
+                        </section>
+                      );
+                    })()}
 
                     {/* DETTAGLIO PASSO-PASSO DI OGNI TOTALE */}
                     <section className="finanze-card">
@@ -2510,16 +2599,22 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
                               </strong>
                             </div>
                             <div className="finanze-detr-pill">
-                              <span>Risparmio fiscale attuale</span>
+                              <span>Risparmio IRPEF già ottenuto</span>
                               <strong className="txt-credit">
                                 {formatEuro(calc.ottimizzazione.risparmioFiscaleAttuale)}
                               </strong>
+                              <small className="finanze-pill-subnote">
+                                Grazie a FP/Riscatto già versati (non è il saldo 730)
+                              </small>
                             </div>
                             <div className="finanze-detr-pill">
                               <span>Recupero extra saturando il FP</span>
                               <strong className="txt-credit">
                                 +{formatEuro(calc.ottimizzazione.risparmioPotenzialeSaturandoFp)}
                               </strong>
+                              <small className="finanze-pill-subnote">
+                                Ulteriore IRPEF risparmiata versando il residuo
+                              </small>
                             </div>
                           </div>
                         </div>

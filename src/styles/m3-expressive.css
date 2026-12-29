@@ -14729,6 +14729,83 @@ html[data-theme='dark'] .finanze-view {
   }
 }
 
+/* Conguaglio stimato 730 (IRPEF dovuta vs già versata ad oggi) */
+.finanze-conguaglio-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 15px;
+  border-radius: 18px;
+  background: var(--surface-sheet);
+  border: 1px solid var(--outline-subtle);
+}
+
+.finanze-conguaglio-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-display);
+  font-size: 0.8125rem;
+  color: var(--text-primary);
+}
+
+.finanze-conguaglio-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.finanze-conguaglio-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 11px 13px;
+  border-radius: 14px;
+  background: var(--surface-container-low);
+  border: 1px solid var(--outline-subtle);
+}
+
+.finanze-conguaglio-val {
+  font-family: var(--font-display);
+  font-size: 1.0625rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  line-height: 1.15;
+}
+
+.finanze-conguaglio-tile.saldo.credit {
+  background: color-mix(in srgb, var(--fin-credit-bg) 72%, var(--surface-sheet));
+  border-color: var(--fin-credit-border);
+}
+
+.finanze-conguaglio-tile.saldo.credit .finanze-conguaglio-val {
+  color: var(--fin-credit);
+}
+
+.finanze-conguaglio-tile.saldo.debit {
+  background: color-mix(in srgb, var(--fin-debit-bg) 72%, var(--surface-sheet));
+  border-color: var(--fin-debit-border);
+}
+
+.finanze-conguaglio-tile.saldo.debit .finanze-conguaglio-val {
+  color: var(--fin-debit);
+}
+
+.finanze-pill-subnote {
+  font-size: 0.625rem;
+  line-height: 1.3;
+  color: var(--text-secondary);
+  opacity: 0.9;
+}
+
+@media (max-width: 768px) {
+  .finanze-conguaglio-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 
 
 
