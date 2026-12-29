@@ -354,5 +354,13 @@ describe('finanzeEngine (simplified multi-year AI model)', () => {
     expect(promptText).toContain('CU_Borsa_Master_2026.pdf');
     expect(promptText).toContain('Consulenza occasionale');
     expect(promptText).toContain('1.153,92 €');
+
+    // 4. Mandatory universal tax checklist sits right before the JSON schema instructions
+    const checklistIdx = promptText.indexOf('CHECKLIST OBBLIGATORIA DI CONTROLLO UNIVERSALE');
+    const jsonIdx = promptText.indexOf('Restituisci ESCLUSIVAMENTE un JSON con questa struttura esatta:');
+    expect(checklistIdx).toBeGreaterThan(-1);
+    expect(jsonIdx).toBeGreaterThan(checklistIdx);
+    expect(promptText).toContain('DIVIETO DI DOPPIA DEDUZIONE');
+    expect(promptText).toContain('COERENZA ARITMETICA DEL JSON');
   });
 });

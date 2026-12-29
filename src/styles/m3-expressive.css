@@ -14636,6 +14636,99 @@ html[data-theme='dark'] .finanze-view {
   }
 }
 
+/* Guide Note inside Extra Incomes List */
+.finanze-extra-income-guide {
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent-subtle) 55%, var(--surface-sheet));
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--outline-subtle));
+  font-size: 0.71875rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.finanze-extra-income-guide > strong {
+  display: block;
+  color: var(--text-primary);
+  margin-bottom: 4px;
+  font-size: 0.71875rem;
+}
+
+.finanze-extra-income-guide ul {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.finanze-extra-income-guide strong {
+  color: var(--text-primary);
+}
+
+/* Editable Calculation Prompt Panel */
+.finanze-prompt-toggle.modified {
+  background: var(--accent-container);
+  color: var(--accent-on-container);
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+.finanze-prompt-editor-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--surface-container-low);
+  border: 1px solid var(--outline-subtle);
+}
+
+.finanze-prompt-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.finanze-prompt-editor-status {
+  font-size: 0.71875rem;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+
+.finanze-prompt-editor-status strong {
+  color: var(--text-primary);
+}
+
+.finanze-prompt-editor {
+  width: 100%;
+  min-height: 220px;
+  max-height: 460px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1.5px solid color-mix(in srgb, var(--accent) 26%, var(--outline));
+  background: var(--surface-sheet);
+  color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.71875rem;
+  line-height: 1.5;
+  resize: vertical;
+  outline: none;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.finanze-prompt-editor:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+@media (max-width: 768px) {
+  .finanze-prompt-editor {
+    font-size: 14px;
+  }
+}
+
 
 
 

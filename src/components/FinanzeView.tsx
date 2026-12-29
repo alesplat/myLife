@@ -286,6 +286,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
   const [showManualInps, setShowManualInps] = useState(false);
   const [showExtraAdvanced, setShowExtraAdvanced] = useState(false);
   const [showPromptPreview, setShowPromptPreview] = useState(false);
+  const [customPromptOverride, setCustomPromptOverride] = useState<string | null>(null);
   const [addingYear, setAddingYear] = useState(false);
   const [newYearDraft, setNewYearDraft] = useState<string>(() => String(data.activeYear + 1));
   const [quickRalValue, setQuickRalValue] = useState<number>(() => {
@@ -345,6 +346,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
     setGenError(null);
     setAuditError(null);
     setPdfError(null);
+    setCustomPromptOverride(null);
   }, [activeProfile.anno]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const inputSummary = useMemo(() => computeInputSummary(activeProfile), [activeProfile]);
@@ -756,12 +758,16 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
 
     try {
       const { systemPrompt, userMessage } = buildFinanzeCalculationPrompt(profileSnapshot);
+      const effectiveUserMessage =
+        customPromptOverride !== null && customPromptOverride.trim()
+          ? customPromptOverride
+          : userMessage;
       const rawResponse = await runAiPrompt({
         config: effective,
         providerOverride: activeProvider,
         modelOverride: activeModelValue,
         systemPrompt,
-        userMessage,
+        userMessage: effectiveUserMessage,
         temperature: 0.12,
       });
       if (genRequestIdRef.current !== reqId) return;
@@ -769,7 +775,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
         anno: profileSnapshot.anno,
         provider: getProviderDisplayName(activeProvider),
         model: activeModelValue,
-        promptSnapshot: userMessage,
+        promptSnapshot: effectiveUserMessage,
       });
       const latestData = dataRef.current;
       const latestProfile = latestData.years[yearKey] ?? profileSnapshot;
@@ -2031,6 +2037,18 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
                         </article>
                       );
                     })}
+
+                    <div className="finanze-extra-income-guide" role="note">
+                      <strong>Come compilare questi campi:</strong>
+                      <ul>
+                        <li>
+                          <strong>Hai solo il bonifico netto</strong> (non conosci le ritenute esatte): scegli <strong>Netto</strong>, inserisci l&apos;importo ricevuto, lascia <strong>IRPEF già trattenuta = 0 €</strong> e <strong>Addizionali = 0 €</strong>, e scrivi nella nota breve <em>&ldquo;già tassato alla fonte, ritenute esatte non note&rdquo;</em>.
+                        </li>
+                        <li>
+                          <strong>Conosci IRPEF e addizionali già trattenute (o hai la CU):</strong> scegli <strong>Lordo CU</strong> (esclusa eventuale IRAP ente) e compila le due quote trattenute — oppure lascia <strong>Netto</strong> con le ritenute compilate (l&apos;AI ricostruirà il lordo sommandoli), oppure carica direttamente il <strong>PDF della CU</strong>.
+                        </li>
+                      </ul>
+                    </div>
                   </div>
                 )}
               </div>
@@ -2120,17 +2138,55 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
                 )}
                 <button
                   type="button"
-                  className="finanze-prompt-toggle"
+                  className={`finanze-prompt-toggle ${customPromptOverride !== null ? 'modified' : ''}`}
                   onClick={() => setShowPromptPreview((v) => !v)}
                 >
                   <Eye size={13} />
-                  <span>{showPromptPreview ? 'Nascondi prompt' : 'Ispeziona prompt'}</span>
+                  <span>
+                    {showPromptPreview
+                      ? 'Nascondi prompt'
+                      : customPromptOverride !== null
+                        ? 'Ispeziona prompt (modificato)'
+                        : 'Ispeziona prompt'}
+                  </span>
                 </button>
               </div>
             </div>
 
             {showPromptPreview && (
-              <pre className="finanze-prompt-preview">{promptPreviewText}</pre>
+              <div className="finanze-prompt-editor-box">
+                <div className="finanze-prompt-editor-head">
+                  <span className="finanze-prompt-editor-status">
+                    {customPromptOverride !== null ? (
+                      <>
+                        <strong>Prompt personalizzato attivo</strong> — verrà inviato esattamente il testo qui sotto al clic su «Genera calcolo».
+                      </>
+                    ) : (
+                      <>
+                        <strong>Prompt modificabile</strong> — si aggiorna in automatico dai tuoi dati; modifica qui sotto per personalizzarlo prima del calcolo.
+                      </>
+                    )}
+                  </span>
+                  {customPromptOverride !== null && (
+                    <button
+                      type="button"
+                      className="finanze-inline-chip subtle"
+                      onClick={() => setCustomPromptOverride(null)}
+                    >
+                      <RotateCcw size={11} />
+                      <span>Ripristina prompt automatico</span>
+                    </button>
+                  )}
+                </div>
+                <textarea
+                  className="finanze-prompt-editor"
+                  aria-label="Prompt calcolo fiscale modificabile"
+                  rows={14}
+                  spellCheck={false}
+                  value={customPromptOverride ?? promptPreviewText}
+                  onChange={(e) => setCustomPromptOverride(e.target.value)}
+                />
+              </div>
             )}
 
             <div className="finanze-generate-cta-row">
