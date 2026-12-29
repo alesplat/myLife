@@ -1,33 +1,62 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
+  AlertCircle,
+  ArrowRight,
+  Bot,
   Calculator,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
+  Eye,
+  HelpCircle,
   Landmark,
-  Pencil,
+  Loader2,
   PiggyBank,
-  ReceiptText,
+  Plus,
   RotateCcw,
+  Scale,
+  Send,
+  Settings,
+  ShieldCheck,
   Sparkles,
-  TrendingUp,
+  Trash2,
 } from 'lucide-react';
 import {
-  computeFinanze,
-  createDefaultFinanzeData,
+  buildFinanzeAuditPrompt,
+  buildFinanzeCalculationPrompt,
+  computeInputSummary,
+  createDefaultYearProfile,
+  FINANZE_MONTH_NAMES,
+  FINANZE_MONTH_SHORT,
   formatEuro,
   formatPercent,
-  formatSignedEuro,
-  type FinanzeCedolinoRow,
-  type FinanzeConguaglio,
-  type FinanzeInputs,
+  parseFinanzeAiResponse,
+  parseItalianNumber,
+  type ContributionMode,
+  type FinanzeAiAuditMessage,
+  type FinanzeAuditPreset,
+  type FinanzeTotalSection,
   type FinanzeWorkbookData,
-  type SiNoChoice,
-  type TipologiaRiscattoLaurea,
+  type FinanzeYearProfile,
+  type RiscattoLaureaTipo,
 } from '../utils/finanzeEngine';
 import { downloadFinanzeXlsx } from '../utils/finanzeXlsxExport';
-
-type FinanzeSheetTab = 'riepilogo' | 'cedolini' | 'fondo';
+import { AI_CONFIG_UPDATED_EVENT } from '../services/aiPreferences';
+import {
+  fetchWorkerAiStatus,
+  getActiveModelName,
+  getProviderDisplayName,
+  isAiProviderReady,
+  loadAiConfig,
+  runAiPrompt,
+  saveAiConfig,
+  type AiConfig,
+  type AiProvider,
+  type WorkerAiStatus,
+} from '../services/aiService';
+import { AiModelPickerPill } from './AiModelPickerPill';
+import { useAiModels } from './useAiModels';
 
 interface FinanzeViewProps {
   data: FinanzeWorkbookData;
@@ -35,187 +64,499 @@ interface FinanzeViewProps {
   onNotify?: (message: string) => void;
 }
 
-/** Numeric input accepting both Italian comma and dot decimals, committing cleanly on change/blur. */
-const NumericCellInput: React.FC<{
+/** Input numerico con supporto virgola/punto italiano, sincronizzato con il valore esterno. */
+const NumericInput: React.FC<{
   value: number;
-  suffix?: '€' | '%';
-  isPercentDecimal?: boolean;
+  suffix?: string;
   min?: number;
   max?: number;
-  ariaLabel: string;
+  integer?: boolean;
   compact?: boolean;
+  ariaLabel: string;
+  placeholder?: string;
   onCommit: (next: number) => void;
 }> = ({
   value,
-  suffix = '€',
-  isPercentDecimal = false,
+  suffix,
   min = 0,
   max,
-  ariaLabel,
+  integer = false,
   compact = false,
+  ariaLabel,
+  placeholder = '0',
   onCommit,
 }) => {
-  const displayVal = isPercentDecimal ? +(value * 100).toFixed(4) : +value.toFixed(4);
-  const [draft, setDraft] = useState<string>(() =>
-    Number.isFinite(displayVal) ? String(displayVal).replace('.', ',') : '0'
-  );
-  const [focused, setFocused] = useState(false);
-
-  const shown = focused
-    ? draft
-    : Number.isFinite(displayVal)
-      ? displayVal.toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-      : '0,00';
-
-  const parseValue = (raw: string): number | null => {
-    const cleaned = raw.trim().replace(/\s+/g, '').replace(/\./g, '').replace(',', '.');
-    if (cleaned === '' || cleaned === '-' || cleaned === '.') return 0;
-    const n = Number(cleaned);
-    if (!Number.isFinite(n)) return null;
-    const converted = isPercentDecimal ? n / 100 : n;
-    let clamped = converted;
-    if (typeof min === 'number') clamped = Math.max(min, clamped);
-    if (typeof max === 'number') clamped = Math.min(max, clamped);
-    return clamped;
+  const formatDraft = (n: number) => {
+    if (!Number.isFinite(n)) return '0';
+    const clean = integer ? Math.round(n) : +n.toFixed(4);
+    return String(clean).replace('.', ',');
   };
 
-  const handleChange = (raw: string) => {
-    setDraft(raw);
-    const parsed = parseValue(raw);
-    if (parsed !== null) {
-      onCommit(parsed);
+  const [draft, setDraft] = useState<string>(() => formatDraft(value));
+  const [focused, setFocused] = useState(false);
+
+  const displayed = focused ? draft : formatDraft(value);
+
+  const commit = (rawText: string) => {
+    const trimmed = rawText.trim();
+    if (!trimmed) {
+      const zero = Math.max(min, 0);
+      onCommit(zero);
+      return;
     }
+    const parsed = parseItalianNumber(trimmed);
+    if (!Number.isFinite(parsed)) return;
+    let clamped = integer ? Math.round(parsed) : parsed;
+    if (clamped < min) clamped = min;
+    if (max !== undefined && clamped > max) clamped = max;
+    onCommit(clamped);
   };
 
   return (
-    <div className={`finanze-num-input-wrap ${compact ? 'compact' : ''}`}>
+    <span className={`finanze-num-input-wrap ${compact ? 'compact' : ''}`}>
       <input
         type="text"
-        inputMode="decimal"
-        aria-label={ariaLabel}
+        inputMode={integer ? 'numeric' : 'decimal'}
         className="finanze-num-input"
-        value={shown}
+        aria-label={ariaLabel}
+        placeholder={placeholder}
+        value={displayed}
         onFocus={(e) => {
           setFocused(true);
-          const rawStr = Number.isFinite(displayVal) ? String(displayVal).replace('.', ',') : '0';
-          setDraft(rawStr);
-          requestAnimationFrame(() => e.target.select());
+          setDraft(formatDraft(value));
+          e.currentTarget.select();
+        }}
+        onChange={(e) => {
+          setDraft(e.target.value);
+          commit(e.target.value);
         }}
         onBlur={() => {
+          commit(draft);
           setFocused(false);
-          const parsed = parseValue(draft);
-          if (parsed !== null) onCommit(parsed);
         }}
-        onChange={(e) => handleChange(e.target.value)}
       />
       {suffix && <span className="finanze-num-suffix">{suffix}</span>}
+    </span>
+  );
+};
+
+/** Rendering Markdown sicuro (senza dangerouslySetInnerHTML) per le risposte dell'assistente AI. */
+const SimpleMarkdownBlock: React.FC<{ text: string }> = ({ text }) => {
+  const renderInline = (line: string): React.ReactNode[] => {
+    const parts: React.ReactNode[] = [];
+    const regex = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+    let lastIndex = 0;
+    let match: RegExpExecArray | null;
+    let key = 0;
+    while ((match = regex.exec(line)) !== null) {
+      if (match.index > lastIndex) {
+        parts.push(line.slice(lastIndex, match.index));
+      }
+      const token = match[0];
+      if (token.startsWith('**') && token.endsWith('**')) {
+        parts.push(<strong key={key++}>{token.slice(2, -2)}</strong>);
+      } else if (token.startsWith('`') && token.endsWith('`')) {
+        parts.push(<code key={key++}>{token.slice(1, -1)}</code>);
+      }
+      lastIndex = regex.lastIndex;
+    }
+    if (lastIndex < line.length) {
+      parts.push(line.slice(lastIndex));
+    }
+    return parts;
+  };
+
+  const lines = text.split(/\r?\n/);
+  const blocks: React.ReactNode[] = [];
+  let listItems: string[] = [];
+  let bKey = 0;
+
+  const flushList = () => {
+    if (listItems.length === 0) return;
+    blocks.push(
+      <ul key={bKey++} className="finanze-md-list">
+        {listItems.map((item, idx) => (
+          <li key={idx}>{renderInline(item)}</li>
+        ))}
+      </ul>
+    );
+    listItems = [];
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      flushList();
+      continue;
+    }
+    if (/^[-*•]\s+/.test(line)) {
+      listItems.push(line.replace(/^[-*•]\s+/, ''));
+      continue;
+    }
+    if (/^\d+\.\s+/.test(line)) {
+      listItems.push(line.replace(/^\d+\.\s+/, ''));
+      continue;
+    }
+    flushList();
+    if (line.startsWith('### ')) {
+      blocks.push(<h5 key={bKey++} className="finanze-md-h">{renderInline(line.slice(4))}</h5>);
+    } else if (line.startsWith('## ')) {
+      blocks.push(<h4 key={bKey++} className="finanze-md-h">{renderInline(line.slice(3))}</h4>);
+    } else if (line.startsWith('# ')) {
+      blocks.push(<h4 key={bKey++} className="finanze-md-h">{renderInline(line.slice(2))}</h4>);
+    } else {
+      blocks.push(<p key={bKey++} className="finanze-md-p">{renderInline(line)}</p>);
+    }
+  }
+  flushList();
+
+  return <div className="finanze-md-body">{blocks}</div>;
+};
+
+/** Card espandibile con il dettaglio trasparente del calcolo di un totale (voci + valori + formula). */
+const TotalBreakdownCard: React.FC<{
+  section: FinanzeTotalSection;
+  stepLabel: string;
+  accent?: boolean;
+}> = ({ section, stepLabel, accent = false }) => {
+  return (
+    <div className={`finanze-breakdown-card ${accent ? 'accent' : ''}`}>
+      <div className="finanze-breakdown-head">
+        <div className="finanze-breakdown-title">
+          <span className="finanze-step-badge">{stepLabel}</span>
+          <div>
+            <h4>{section.titolo}</h4>
+            {section.formulaTestuale && (
+              <p className="finanze-formula-line">{section.formulaTestuale}</p>
+            )}
+          </div>
+        </div>
+        <div className="finanze-breakdown-total">{formatEuro(section.totale)}</div>
+      </div>
+
+      {section.voci.length > 0 && (
+        <div className="finanze-breakdown-rows">
+          {section.voci.map((voce, idx) => (
+            <div key={idx} className={`finanze-breakdown-row sign-${voce.segno === '-' ? 'minus' : voce.segno === '=' ? 'eq' : voce.segno === 'info' ? 'info' : 'plus'}`}>
+              <span className="finanze-sign-chip" aria-hidden="true">
+                {voce.segno === '-' ? '−' : voce.segno === 'info' ? 'i' : voce.segno}
+              </span>
+              <div className="finanze-breakdown-row-info">
+                <span className="finanze-breakdown-row-name">{voce.nome}</span>
+                {voce.dettaglio && (
+                  <span className="finanze-breakdown-row-detail">{voce.dettaglio}</span>
+                )}
+              </div>
+              <span className="finanze-breakdown-row-val">
+                {voce.segno === '-' ? '−' : ''}
+                {formatEuro(Math.abs(voce.valore))}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 };
 
 export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, onNotify }) => {
-  const [activeSheet, setActiveSheet] = useState<FinanzeSheetTab>('riepilogo');
-  const [editingCedolini, setEditingCedolini] = useState(false);
+  const [aiConfig, setAiConfig] = useState<AiConfig>(() => loadAiConfig());
+  const [workerStatus, setWorkerStatus] = useState<WorkerAiStatus>({ groq: false, gemini: false });
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showPromptPreview, setShowPromptPreview] = useState(false);
+  const [addingYear, setAddingYear] = useState(false);
+  const [newYearDraft, setNewYearDraft] = useState<string>(() => String(data.activeYear + 1));
+  const [quickRalValue, setQuickRalValue] = useState<number>(() => {
+    const cur = data.years[String(data.activeYear)];
+    return cur?.ralMensili?.[0] ?? 36000;
+  });
   const [confirmReset, setConfirmReset] = useState(false);
 
-  const computed = useMemo(() => computeFinanze(data), [data]);
-  const { inputs, cedolini, conguaglio } = data;
-  const { cedoliniTotals, fondoPensione } = computed;
+  const [generating, setGenerating] = useState(false);
+  const [genError, setGenError] = useState<string | null>(null);
 
-  const updateInput = <K extends keyof FinanzeInputs>(key: K, value: FinanzeInputs[K]) => {
+  const [auditQuestion, setAuditQuestion] = useState('');
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
+
+  const resultsRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const refresh = () => setAiConfig(loadAiConfig());
+    window.addEventListener(AI_CONFIG_UPDATED_EVENT, refresh);
+    void fetchWorkerAiStatus().then(setWorkerStatus);
+    return () => window.removeEventListener(AI_CONFIG_UPDATED_EVENT, refresh);
+  }, []);
+
+  const availableYears = useMemo(
+    () =>
+      Object.keys(data.years)
+        .map(Number)
+        .filter((y) => Number.isFinite(y))
+        .sort((a, b) => b - a),
+    [data.years]
+  );
+
+  const activeProfile: FinanzeYearProfile = useMemo(() => {
+    return data.years[String(data.activeYear)] ?? createDefaultYearProfile(data.activeYear);
+  }, [data.years, data.activeYear]);
+
+  // Keep quickRalValue synced when switching year
+  useEffect(() => {
+    setQuickRalValue(activeProfile.ralMensili[0] ?? 36000);
+    setGenError(null);
+    setAuditError(null);
+  }, [activeProfile.anno]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const inputSummary = useMemo(() => computeInputSummary(activeProfile), [activeProfile]);
+
+  const { effective, groqModels, geminiModels, loadingGroqModels, loadingGeminiModels } =
+    useAiModels(aiConfig, workerStatus, true);
+
+  const activeProvider: AiProvider = effective.provider;
+  const activeModelOptions = activeProvider === 'groq' ? groqModels : geminiModels;
+  const activeModelValue = getActiveModelName(effective, activeProvider);
+  const activeModelLoading = activeProvider === 'groq' ? loadingGroqModels : loadingGeminiModels;
+  const aiReady = isAiProviderReady(effective, activeProvider, workerStatus);
+
+  const updateActiveProfile = (updater: (prev: FinanzeYearProfile) => FinanzeYearProfile) => {
+    const nextProfile = updater(activeProfile);
     onChangeData({
       ...data,
-      inputs: {
-        ...data.inputs,
-        [key]: value,
+      years: {
+        ...data.years,
+        [String(activeProfile.anno)]: nextProfile,
       },
     });
   };
 
-  const updateCedolino = <K extends keyof FinanzeCedolinoRow>(
-    rowIndex: number,
-    key: K,
-    value: FinanzeCedolinoRow[K]
-  ) => {
-    const nextRows = data.cedolini.map((row, i) =>
-      i === rowIndex ? { ...row, [key]: value } : row
+  const handleSelectYear = (year: number) => {
+    if (!data.years[String(year)]) return;
+    onChangeData({
+      ...data,
+      activeYear: year,
+    });
+  };
+
+  const handleCreateYear = () => {
+    const parsed = Math.round(Number(newYearDraft));
+    if (!Number.isFinite(parsed) || parsed < 2000 || parsed > 2100) {
+      onNotify?.('Inserisci un anno valido (es. 2027).');
+      return;
+    }
+    const key = String(parsed);
+    if (data.years[key]) {
+      onChangeData({ ...data, activeYear: parsed });
+      setAddingYear(false);
+      return;
+    }
+    // Copia la configurazione base (RAL e % FP) dall'anno corrente per partire subito pronti
+    const baseNext = createDefaultYearProfile(parsed);
+    const cloned: FinanzeYearProfile = {
+      ...baseNext,
+      ralMensili: [...activeProfile.ralMensili],
+      fondoPensioneDipendente: { ...activeProfile.fondoPensioneDipendente },
+      fondoPensioneAzienda: { ...activeProfile.fondoPensioneAzienda },
+      aliquotaInpsDipendente: activeProfile.aliquotaInpsDipendente,
+      primaOccupazionePost2007: activeProfile.primaOccupazionePost2007,
+      addizionaleRegionalePct: activeProfile.addizionaleRegionalePct,
+      addizionaleComunalePct: activeProfile.addizionaleComunalePct,
+      noteAggiuntive: activeProfile.noteAggiuntive,
+    };
+    onChangeData({
+      ...data,
+      activeYear: parsed,
+      years: {
+        ...data.years,
+        [key]: cloned,
+      },
+    });
+    setAddingYear(false);
+    setNewYearDraft(String(parsed + 1));
+    onNotify?.(`Anno ${parsed} creato (precompilato dai tuoi dati base).`);
+  };
+
+  const handleSwitchProvider = (provider: AiProvider) => {
+    const nextCfg: AiConfig = { ...aiConfig, provider };
+    saveAiConfig(nextCfg);
+    setAiConfig(nextCfg);
+  };
+
+  const handleSelectModel = (model: string) => {
+    const nextCfg: AiConfig =
+      activeProvider === 'groq'
+        ? { ...aiConfig, groqModel: model }
+        : { ...aiConfig, geminiModel: model };
+    saveAiConfig(nextCfg);
+    setAiConfig(nextCfg);
+  };
+
+  const handleApplyQuickRal = () => {
+    updateActiveProfile((prev) => ({
+      ...prev,
+      ralMensili: Array.from({ length: 12 }, () => quickRalValue),
+    }));
+    onNotify?.(`RAL ${formatEuro(quickRalValue)} applicata a tutti i 12 mesi.`);
+  };
+
+  const handlePropagateMonthRal = (startIndex: number) => {
+    const val = activeProfile.ralMensili[startIndex] ?? 0;
+    updateActiveProfile((prev) => ({
+      ...prev,
+      ralMensili: prev.ralMensili.map((cur, idx) => (idx >= startIndex ? val : cur)),
+    }));
+    onNotify?.(
+      `RAL ${formatEuro(val)} applicata da ${FINANZE_MONTH_NAMES[startIndex]} a Dicembre.`
     );
-    onChangeData({
-      ...data,
-      cedolini: nextRows,
+  };
+
+  const handleSetMonthRal = (monthIdx: number, nextVal: number) => {
+    updateActiveProfile((prev) => {
+      const nextMonths = [...prev.ralMensili];
+      nextMonths[monthIdx] = nextVal;
+      return { ...prev, ralMensili: nextMonths };
     });
   };
 
-  const updateConguaglio = <K extends keyof FinanzeConguaglio>(
-    key: K,
-    value: FinanzeConguaglio[K]
-  ) => {
-    onChangeData({
-      ...data,
-      conguaglio: {
-        ...data.conguaglio,
-        [key]: value,
-      },
-    });
+  const handleGenerateCalculation = async () => {
+    setGenError(null);
+    setGenerating(true);
+    try {
+      const { systemPrompt, userMessage } = buildFinanzeCalculationPrompt(activeProfile);
+      const rawResponse = await runAiPrompt({
+        config: effective,
+        providerOverride: activeProvider,
+        modelOverride: activeModelValue,
+        systemPrompt,
+        userMessage,
+        temperature: 0.12,
+      });
+      const parsed = parseFinanzeAiResponse(rawResponse, {
+        anno: activeProfile.anno,
+        provider: getProviderDisplayName(activeProvider),
+        model: activeModelValue,
+        promptSnapshot: userMessage,
+      });
+      updateActiveProfile((prev) => ({
+        ...prev,
+        lastCalculation: parsed,
+      }));
+      onNotify?.(`Calcolo fiscale ${activeProfile.anno} generato con successo.`);
+      window.setTimeout(() => {
+        resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 80);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Errore durante la generazione del calcolo AI.';
+      setGenError(msg);
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const handleRunAudit = async (preset?: FinanzeAuditPreset, customQ?: string) => {
+    const questionText = preset
+      ? preset === 'verifica_regole'
+        ? `Verifica tutte le regole fiscali usate per il ${activeProfile.anno}`
+        : preset === 'controlla_mancanze'
+          ? `Controlla se nel calcolo ${activeProfile.anno} manca qualcosa di importante`
+          : `Confronta convenienza Fondo Pensione vs Riscatto Laurea (${activeProfile.anno})`
+      : (customQ ?? auditQuestion).trim();
+
+    if (!questionText) return;
+    setAuditError(null);
+    setAuditLoading(true);
+    try {
+      const { systemPrompt, userMessage } = buildFinanzeAuditPrompt(
+        activeProfile,
+        questionText,
+        preset
+      );
+      const answer = await runAiPrompt({
+        config: effective,
+        providerOverride: activeProvider,
+        modelOverride: activeModelValue,
+        systemPrompt,
+        userMessage,
+        temperature: 0.2,
+      });
+      const newMsg: FinanzeAiAuditMessage = {
+        id: `audit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        createdAt: new Date().toISOString(),
+        question: questionText,
+        answer,
+        provider: getProviderDisplayName(activeProvider),
+        model: activeModelValue,
+      };
+      updateActiveProfile((prev) => ({
+        ...prev,
+        auditMessages: [...prev.auditMessages.slice(-14), newMsg],
+      }));
+      if (!preset) setAuditQuestion('');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Errore durante la verifica AI.';
+      setAuditError(msg);
+    } finally {
+      setAuditLoading(false);
+    }
+  };
+
+  const handleResetYear = () => {
+    updateActiveProfile(() => createDefaultYearProfile(activeProfile.anno));
+    setConfirmReset(false);
+    onNotify?.(`Dati dell'anno ${activeProfile.anno} ripristinati.`);
   };
 
   const handleExportExcel = () => {
     try {
-      downloadFinanzeXlsx(data);
-      onNotify?.('File Excel (.xlsx) esportato con tutte le formule');
-    } catch {
-      onNotify?.('Errore durante l’esportazione Excel');
+      downloadFinanzeXlsx(activeProfile);
+      onNotify?.(`File Excel Finanze_${activeProfile.anno}.xlsx scaricato.`);
+    } catch (err) {
+      onNotify?.(
+        `Errore esportazione Excel: ${err instanceof Error ? err.message : 'errore sconosciuto'}`
+      );
     }
   };
 
-  const handleResetDefaults = () => {
-    const fresh = createDefaultFinanzeData();
-    onChangeData({
-      ...fresh,
-      updatedAt: new Date().toISOString(),
-    });
-    setConfirmReset(false);
-    setEditingCedolini(false);
-    onNotify?.('Valori predefiniti 2026 ripristinati');
-  };
+  const promptPreviewText = useMemo(
+    () => buildFinanzeCalculationPrompt(activeProfile).userMessage,
+    [activeProfile]
+  );
 
-  // Plafond visual saturation percentages for Fondo Pensione progress bar
-  const plafondDenom = Math.max(1, fondoPensione.plafondMassimoTotale);
-  const dipPct = Math.min(100, (fondoPensione.quotaDipendente / plafondDenom) * 100);
-  const azPct = Math.min(100 - dipPct, (fondoPensione.quotaAzienda / plafondDenom) * 100);
-  const volPct = Math.min(100 - dipPct - azPct, (fondoPensione.deduzioneEffettivaFP / plafondDenom) * 100);
-  const usedTotalPct = Math.min(100, dipPct + azPct + volPct);
+  const calc = activeProfile.lastCalculation;
+  const hasStructuredCalc = Boolean(calc && !calc.rawMarkdownFallback);
 
-  const isRimborso = computed.totaleSaldo730 >= 0;
+  const fpSaturationPct = useMemo(() => {
+    if (!calc || calc.ottimizzazione.plafondFondoPensioneAnno <= 0) return 0;
+    return Math.min(
+      100,
+      (calc.ottimizzazione.versatoFondoPensioneTotale /
+        calc.ottimizzazione.plafondFondoPensioneAnno) *
+        100
+    );
+  }, [calc]);
 
   return (
-    <main className="editor-sheet finanze-view" style={{ flex: 1 }}>
-      {/* Material 3 Expressive Header + Sheet Switcher */}
-      <div className="finanze-header">
+    <section className="editor-sheet finanze-view" aria-label="Finanze">
+      {/* Header Material 3 Expressive */}
+      <header className="finanze-header">
         <div className="finanze-header-top">
           <div className="finanze-title-block">
             <div className="finanze-title-row">
-              <div className="finanze-title-icon">
+              <span className="finanze-title-icon" aria-hidden="true">
                 <Landmark size={20} />
-              </div>
-              <div>
-                <h2>Finanze</h2>
-                <p className="finanze-subtitle">
-                  Ottimizzatore Fiscale 2026 · Cedolini, Modello 730, Fondo Pensione CRAIPI e Riscatto Laurea
-                </p>
-              </div>
+              </span>
+              <h2>Finanze</h2>
             </div>
+            <p className="finanze-subtitle">
+              Inserisci i tuoi dati dell&apos;anno, genera il calcolo fiscale con l&apos;AI e scopri come ottimizzare Fondo Pensione e Riscatto Laurea.
+            </p>
           </div>
 
           <div className="finanze-header-actions">
             {confirmReset ? (
               <div className="finanze-reset-confirm">
-                <span>Ripristinare i dati 2026?</span>
-                <button
-                  type="button"
-                  className="finanze-pill-btn danger"
-                  onClick={handleResetDefaults}
-                >
+                <span>Azzera {activeProfile.anno}?</span>
+                <button type="button" className="finanze-pill-btn danger" onClick={handleResetYear}>
                   Conferma
                 </button>
                 <button
@@ -231,7 +572,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
                 type="button"
                 className="finanze-pill-btn tonal"
                 onClick={() => setConfirmReset(true)}
-                title="Ripristina valori originali del file Excel 2026"
+                title={`Ripristina i dati dell'anno ${activeProfile.anno}`}
               >
                 <RotateCcw size={14} />
                 <span>Ripristina</span>
@@ -242,7 +583,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
               type="button"
               className="finanze-pill-btn primary"
               onClick={handleExportExcel}
-              title="Esporta tutti e 3 i fogli in formato Excel (.xlsx) con formule attive"
+              title="Esporta dati, calcoli e regole in Excel (.xlsx)"
             >
               <Download size={15} />
               <span>Esporta Excel (.xlsx)</span>
@@ -250,955 +591,1040 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
           </div>
         </div>
 
-        {/* Expressive 3-Sheet Segmented Bar */}
-        <div className="finanze-sheet-tabs" role="tablist" aria-label="Fogli Finanze">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeSheet === 'riepilogo'}
-            className={`finanze-sheet-tab ${activeSheet === 'riepilogo' ? 'active' : ''}`}
-            onClick={() => setActiveSheet('riepilogo')}
-          >
-            <Calculator size={15} />
-            <span>Riepilogo e 730</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeSheet === 'cedolini'}
-            className={`finanze-sheet-tab ${activeSheet === 'cedolini' ? 'active' : ''}`}
-            onClick={() => setActiveSheet('cedolini')}
-          >
-            <ReceiptText size={15} />
-            <span>Dettaglio Cedolini</span>
-            <span className="finanze-tab-badge">12</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeSheet === 'fondo'}
-            className={`finanze-sheet-tab ${activeSheet === 'fondo' ? 'active' : ''}`}
-            onClick={() => setActiveSheet('fondo')}
-          >
-            <PiggyBank size={15} />
-            <span>Fondo Pensione</span>
-          </button>
+        {/* Barra selezione Anno (multi-anno future-proof) */}
+        <div className="finanze-year-strip" role="tablist" aria-label="Anno fiscale">
+          {availableYears.map((yr) => (
+            <button
+              key={yr}
+              type="button"
+              role="tab"
+              aria-selected={yr === activeProfile.anno}
+              className={`finanze-year-pill ${yr === activeProfile.anno ? 'active' : ''}`}
+              onClick={() => handleSelectYear(yr)}
+            >
+              <span>Anno {yr}</span>
+              {data.years[String(yr)]?.lastCalculation && (
+                <CheckCircle2 size={13} aria-label="Calcolo generato" />
+              )}
+            </button>
+          ))}
+
+          {addingYear ? (
+            <div className="finanze-add-year-inline">
+              <input
+                type="number"
+                min={2000}
+                max={2100}
+                value={newYearDraft}
+                aria-label="Nuovo anno fiscale"
+                className="finanze-add-year-input"
+                onChange={(e) => setNewYearDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleCreateYear();
+                  if (e.key === 'Escape') setAddingYear(false);
+                }}
+              />
+              <button type="button" className="finanze-inline-chip" onClick={handleCreateYear}>
+                Aggiungi
+              </button>
+              <button
+                type="button"
+                className="finanze-inline-chip subtle"
+                onClick={() => setAddingYear(false)}
+              >
+                Annulla
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="finanze-year-pill add"
+              onClick={() => {
+                setNewYearDraft(String((availableYears[0] ?? 2026) + 1));
+                setAddingYear(true);
+              }}
+            >
+              <Plus size={14} />
+              <span>Nuovo anno</span>
+            </button>
+          )}
         </div>
-      </div>
+      </header>
 
-      {/* Scrollable Sheet Content */}
       <div className="finanze-scroll-body">
-        {/* ==================== SHEET 1: RIEPILOGO E 730 ==================== */}
-        {activeSheet === 'riepilogo' && (
-          <div className="finanze-sheet-container">
-            {/* Hero KPI Strip */}
-            <div className="finanze-kpi-grid">
-              <div className="finanze-kpi-card">
-                <span className="finanze-kpi-label">Reddito Complessivo (incl. altri)</span>
-                <strong className="finanze-kpi-value">{formatEuro(computed.redditoComplessivo)}</strong>
-                <span className="finanze-kpi-meta">
-                  Aliquota marginale: {formatPercent(computed.aliquotaMarginale)}
-                </span>
+        <div className="finanze-sheet-container">
+          {/* SEZIONE 1: Lavoro e RAL Mensile */}
+          <section className="finanze-card">
+            <div className="finanze-card-head">
+              <div className="finanze-card-title">
+                <span className="finanze-step-badge">1</span>
+                <div>
+                  <h3>Anno, giorni lavorati e RAL mese per mese</h3>
+                  <p>
+                    Inserisci la RAL annualizzata attiva in ogni mese: se hai avuto promozioni, scatti o mesi non lavorati (0 €), modifichi solo i mesi interessati.
+                  </p>
+                </div>
               </div>
+              <div className="finanze-summary-pill">
+                RAL effettiva {activeProfile.anno}:{' '}
+                <strong>{formatEuro(inputSummary.ralAnnuaEffettiva)}</strong>
+              </div>
+            </div>
 
-              <div className="finanze-kpi-card">
-                <span className="finanze-kpi-label">Deducibile Residuo FP (Max)</span>
-                <strong className="finanze-kpi-value">{formatEuro(fondoPensione.bonificoMaxResiduo)}</strong>
-                <div className="finanze-kpi-meta-row">
-                  <span className="finanze-kpi-meta">
-                    Plafond: {formatEuro(fondoPensione.plafondMassimoTotale)}
-                  </span>
-                  {fondoPensione.bonificoMaxResiduo > 0 &&
-                    Math.abs(inputs.versamentoVolontarioFP - fondoPensione.bonificoMaxResiduo) > 0.01 && (
+            <div className="finanze-two-col-inputs">
+              <label className="finanze-field-box">
+                <span className="finanze-field-label">Anno fiscale</span>
+                <span className="finanze-field-hint">Normativa IRPEF e detrazioni applicate</span>
+                <NumericInput
+                  value={activeProfile.anno}
+                  min={2000}
+                  max={2100}
+                  integer
+                  ariaLabel="Anno fiscale"
+                  onCommit={(nextYear) => {
+                    if (nextYear === activeProfile.anno) return;
+                    const key = String(nextYear);
+                    if (data.years[key]) {
+                      onChangeData({ ...data, activeYear: nextYear });
+                    } else {
+                      const moved: FinanzeYearProfile = { ...activeProfile, anno: nextYear };
+                      const nextYears = { ...data.years };
+                      delete nextYears[String(activeProfile.anno)];
+                      nextYears[key] = moved;
+                      onChangeData({ ...data, activeYear: nextYear, years: nextYears });
+                    }
+                  }}
+                />
+              </label>
+
+              <div className="finanze-field-box">
+                <span className="finanze-field-label">Giorni di lavoro da dipendente</span>
+                <div className="finanze-field-inline-row">
+                  <NumericInput
+                    value={activeProfile.giorniLavoroDipendente}
+                    min={0}
+                    max={366}
+                    integer
+                    suffix="gg"
+                    ariaLabel="Giorni di lavoro da dipendente"
+                    onCommit={(val) =>
+                      updateActiveProfile((prev) => ({ ...prev, giorniLavoroDipendente: val }))
+                    }
+                  />
+                  <div className="finanze-quick-chips">
+                    {[365, 366, 180].map((d) => (
                       <button
+                        key={d}
                         type="button"
-                        className="finanze-inline-chip"
+                        className={`finanze-inline-chip ${activeProfile.giorniLavoroDipendente === d ? 'active' : 'subtle'}`}
                         onClick={() =>
-                          updateInput(
-                            'versamentoVolontarioFP',
-                            Math.round(fondoPensione.bonificoMaxResiduo * 100) / 100
-                          )
+                          updateActiveProfile((prev) => ({ ...prev, giorniLavoroDipendente: d }))
                         }
                       >
-                        Satura
+                        {d} gg
                       </button>
-                    )}
+                    ))}
+                  </div>
                 </div>
-              </div>
-
-              <div className="finanze-kpi-card accent">
-                <span className="finanze-kpi-label">Risparmio Fiscale (FP + Riscatto)</span>
-                <strong className="finanze-kpi-value">{formatEuro(computed.risparmioFiscaleTotale)}</strong>
-                <span className="finanze-kpi-meta">
-                  Recupero effettivo: {formatPercent(computed.recuperoPercentuale)}
-                </span>
-              </div>
-
-              <div className={`finanze-kpi-card ${isRimborso ? 'positive' : 'negative'}`}>
-                <span className="finanze-kpi-label">Esito Stimato 730</span>
-                <strong className="finanze-kpi-value">{formatSignedEuro(computed.totaleSaldo730)}</strong>
-                <span className={`finanze-esito-pill ${isRimborso ? 'credit' : 'debit'}`}>
-                  {isRimborso ? <CheckCircle2 size={12} /> : <AlertTriangle size={12} />}
-                  {computed.esitoFinale730}
-                </span>
               </div>
             </div>
 
-            {/* Section 1: Editable Input Fields (D9..D22) */}
-            <section className="finanze-card">
-              <div className="finanze-card-head">
-                <div className="finanze-card-title">
-                  <span className="finanze-step-badge">1</span>
-                  <div>
-                    <h3>Campi di Input Modificabili</h3>
-                    <p>Modifica qualsiasi importo o opzione: tutte le formule e i fogli si aggiornano in tempo reale.</p>
+            {/* Impostazione rapida RAL uguale per tutti i 12 mesi */}
+            <div className="finanze-ral-toolbar">
+              <div className="finanze-ral-quick">
+                <span className="finanze-ral-quick-label">Compilazione rapida:</span>
+                <NumericInput
+                  value={quickRalValue}
+                  suffix="€"
+                  min={0}
+                  ariaLabel="RAL base da applicare a tutti i mesi"
+                  onCommit={setQuickRalValue}
+                />
+                <button
+                  type="button"
+                  className="finanze-pill-btn tonal"
+                  onClick={handleApplyQuickRal}
+                >
+                  Applica a tutti i 12 mesi
+                </button>
+              </div>
+              <div className="finanze-ral-periods">
+                {inputSummary.ralPeriodi.map((p, idx) => (
+                  <span key={idx} className="finanze-period-chip">
+                    {p.fromMonth === p.toMonth ? p.fromMonth : `${p.fromMonth}–${p.toMonth}`}:{' '}
+                    <strong>{formatEuro(p.ral)}</strong>
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {/* Griglia 12 mesi RAL */}
+            <div className="finanze-months-grid">
+              {FINANZE_MONTH_SHORT.map((shortName, idx) => {
+                const monthVal = activeProfile.ralMensili[idx] ?? 0;
+                const differsFromNext =
+                  idx < 11 && Math.abs((activeProfile.ralMensili[idx + 1] ?? 0) - monthVal) > 0.01;
+                return (
+                  <div key={shortName} className="finanze-month-cell">
+                    <div className="finanze-month-cell-head">
+                      <span className="finanze-month-name">{FINANZE_MONTH_NAMES[idx]}</span>
+                      {idx < 11 && (
+                        <button
+                          type="button"
+                          className={`finanze-propagate-btn ${differsFromNext ? 'highlight' : ''}`}
+                          title={`Copia ${formatEuro(monthVal)} da ${FINANZE_MONTH_NAMES[idx]} fino a Dicembre`}
+                          onClick={() => handlePropagateMonthRal(idx)}
+                        >
+                          <span>→ Dic</span>
+                        </button>
+                      )}
+                    </div>
+                    <NumericInput
+                      value={monthVal}
+                      suffix="€"
+                      min={0}
+                      compact
+                      ariaLabel={`RAL ${FINANZE_MONTH_NAMES[idx]}`}
+                      onCommit={(val) => handleSetMonthRal(idx, val)}
+                    />
                   </div>
+                );
+              })}
+            </div>
+
+            <div className="finanze-input-row">
+              <div className="finanze-input-info">
+                <strong>Altri redditi imponibili IRPEF</strong>
+                <span>Affitti non in cedolare secca, prestazioni occasionali, altri redditi da lavoro o assimilati.</span>
+              </div>
+              <NumericInput
+                value={activeProfile.altriRedditiImponibiliIrpef}
+                suffix="€"
+                min={0}
+                ariaLabel="Altri redditi imponibili IRPEF"
+                onCommit={(val) =>
+                  updateActiveProfile((prev) => ({ ...prev, altriRedditiImponibiliIrpef: val }))
+                }
+              />
+            </div>
+          </section>
+
+          {/* SEZIONE 2: Fondo Pensione e Riscatto Laurea */}
+          <section className="finanze-card">
+            <div className="finanze-card-head">
+              <div className="finanze-card-title">
+                <span className="finanze-step-badge">2</span>
+                <div>
+                  <h3>Fondo Pensione e Riscatto Laurea</h3>
+                  <p>
+                    Inserisci i versamenti in percentuale sulla RAL oppure come importo annuo esatto in euro.
+                  </p>
                 </div>
               </div>
+              <div className="finanze-summary-pill">
+                Totale Fondo Pensione: <strong>{formatEuro(inputSummary.fpTotaleVersatoEuro)}</strong>
+              </div>
+            </div>
 
-              <div className="finanze-inputs-list">
-                {/* D9 */}
-                <div className="finanze-input-row">
-                  <div className="finanze-input-info">
-                    <label>Versamento Volontario Extra al Fondo Pensione (€)</label>
-                    <span>Deducibile entro plafond residuo 5.300 € (Rigo E27 col. 2)</span>
-                  </div>
-                  <NumericCellInput
-                    ariaLabel="Versamento Volontario Extra al Fondo Pensione"
-                    value={inputs.versamentoVolontarioFP}
-                    onCommit={(v) => updateInput('versamentoVolontarioFP', v)}
-                  />
+            <div className="finanze-inputs-list">
+              {/* Versamento dipendente FP */}
+              <div className="finanze-input-row">
+                <div className="finanze-input-info">
+                  <strong>Quanto hai versato tu nel Fondo Pensione (da busta paga)</strong>
+                  <span>
+                    Equivalente stimato:{' '}
+                    <strong>{formatEuro(inputSummary.fpDipendenteEuro)}</strong> / anno
+                  </span>
                 </div>
-
-                {/* D10 */}
-                <div className="finanze-input-row">
-                  <div className="finanze-input-info">
-                    <label>Tipologia Riscatto Laurea</label>
-                    <span>Seleziona &apos;Riscatto Laurea Ordinario&apos;, &apos;Riscatto Laurea Agevolato&apos; o &apos;Nessuno&apos;</span>
-                  </div>
-                  <select
-                    aria-label="Tipologia Riscatto Laurea"
-                    className="finanze-select"
-                    value={inputs.tipologiaRiscattoLaurea}
-                    onChange={(e) =>
-                      updateInput('tipologiaRiscattoLaurea', e.target.value as TipologiaRiscattoLaurea)
-                    }
-                  >
-                    <option value="Nessuno">Nessuno</option>
-                    <option value="Riscatto Laurea Ordinario">Riscatto Laurea Ordinario</option>
-                    <option value="Riscatto Laurea Agevolato">Riscatto Laurea Agevolato</option>
-                  </select>
-                </div>
-
-                {/* D11 */}
-                <div className="finanze-input-row">
-                  <div className="finanze-input-info">
-                    <label>Importo Riscatto Laurea versato nell&apos;anno (€)</label>
-                    <span>Deducibile al 100% per cassa nell&apos;anno (Rigo E21, senza limite dei 5.300 €)</span>
-                  </div>
-                  <NumericCellInput
-                    ariaLabel="Importo Riscatto Laurea versato nell'anno"
-                    value={inputs.importoRiscattoLaurea}
-                    onCommit={(v) => updateInput('importoRiscattoLaurea', v)}
-                  />
-                </div>
-
-                {/* D12 */}
-                <div className="finanze-input-row">
-                  <div className="finanze-input-info">
-                    <label>Altri Redditi Imponibili IRPEF (€)</label>
-                    <span>Es. 2ª tranche borsa Unical (4.500 € / 1,085 = 4.147,47 € lordo percipiente)</span>
-                  </div>
-                  <NumericCellInput
-                    ariaLabel="Altri Redditi Imponibili IRPEF"
-                    value={inputs.altriRedditiImponibili}
-                    onCommit={(v) => updateInput('altriRedditiImponibili', v)}
-                  />
-                </div>
-
-                {/* D13 */}
-                <div className="finanze-input-row">
-                  <div className="finanze-input-info">
-                    <label>Ritenute IRPEF già subite su Altri Redditi (€)</label>
-                    <span>Es. IRPEF 23% già trattenuta sulla 2ª tranche borsa (4.147,47 × 0,23)</span>
-                  </div>
-                  <NumericCellInput
-                    ariaLabel="Ritenute IRPEF già subite su Altri Redditi"
-                    value={inputs.ritenuteIrpefAltriRedditi}
-                    onCommit={(v) => updateInput('ritenuteIrpefAltriRedditi', v)}
-                  />
-                </div>
-
-                {/* D14 */}
-                <div className="finanze-input-row">
-                  <div className="finanze-input-info">
-                    <label>Addizionale Regionale già subita su Altri Redditi (€)</label>
-                    <span>Es. Addizionale Regionale 1,23% trattenuta sulla 2ª tranche borsa</span>
-                  </div>
-                  <NumericCellInput
-                    ariaLabel="Addizionale Regionale già subita su Altri Redditi"
-                    value={inputs.addizionaleRegionaleAltriRedditi}
-                    onCommit={(v) => updateInput('addizionaleRegionaleAltriRedditi', v)}
-                  />
-                </div>
-
-                {/* D15 */}
-                <div className="finanze-input-row">
-                  <div className="finanze-input-info">
-                    <label>Addizionale Comunale già subita su Altri Redditi (€)</label>
-                    <span>Eventuale addizionale comunale trattenuta su altri redditi/CU</span>
-                  </div>
-                  <NumericCellInput
-                    ariaLabel="Addizionale Comunale già subita su Altri Redditi"
-                    value={inputs.addizionaleComunaleAltriRedditi}
-                    onCommit={(v) => updateInput('addizionaleComunaleAltriRedditi', v)}
-                  />
-                </div>
-
-                {/* D16 */}
-                <div className="finanze-input-row">
-                  <div className="finanze-input-info">
-                    <label>Spese Sanitarie Totali nell&apos;anno (€)</label>
-                    <span>Detrazione 19% sulla parte che supera 129,11 € (Rigo E1)</span>
-                  </div>
-                  <NumericCellInput
-                    ariaLabel="Spese Sanitarie Totali nell'anno"
-                    value={inputs.speseSanitarieTotali}
-                    onCommit={(v) => updateInput('speseSanitarieTotali', v)}
-                  />
-                </div>
-
-                {/* D17 */}
-                <div className="finanze-input-row">
-                  <div className="finanze-input-info">
-                    <label>Altre Spese Detraibili al 19% (€)</label>
-                    <span>Es. abbonamento trasporto pubblico max 250 €, palestra/sport, interessi mutuo</span>
-                  </div>
-                  <NumericCellInput
-                    ariaLabel="Altre Spese Detraibili al 19%"
-                    value={inputs.altreSpeseDetraibili19}
-                    onCommit={(v) => updateInput('altreSpeseDetraibili19', v)}
-                  />
-                </div>
-
-                {/* D18 */}
-                <div className="finanze-input-row">
-                  <div className="finanze-input-info">
-                    <label>Detrazioni Dirette in 730 (€)</label>
-                    <span>Es. quota annua affitto giovani, ristrutturazioni edilizie, mobili</span>
-                  </div>
-                  <NumericCellInput
-                    ariaLabel="Detrazioni Dirette in 730"
-                    value={inputs.detrazioniDirette730}
-                    onCommit={(v) => updateInput('detrazioniDirette730', v)}
-                  />
-                </div>
-
-                {/* D19 */}
-                <div className="finanze-input-row">
-                  <div className="finanze-input-info">
-                    <label>Limite ordinario annuo deducibile FP (dal 2026) (€)</label>
-                    <span>Plafond ordinario Fondo Pensione 2026 (esclude TFR)</span>
-                  </div>
-                  <NumericCellInput
-                    ariaLabel="Limite ordinario annuo deducibile FP"
-                    value={inputs.limiteOrdinarioFP}
-                    onCommit={(v) => updateInput('limiteOrdinarioFP', v)}
-                  />
-                </div>
-
-                {/* D20 */}
-                <div className="finanze-input-row">
-                  <div className="finanze-input-info">
-                    <label>Extra-deducibilità giovani (1ª occupazione post 2007)?</label>
-                    <span>Seleziona &apos;Sì&apos; solo dal 6° al 25° anno di adesione</span>
-                  </div>
-                  <div className="finanze-segmented-bool" role="group" aria-label="Extra-deducibilità giovani">
-                    {(['No', 'Sì'] as SiNoChoice[]).map((opt) => (
+                <div className="finanze-dual-control">
+                  <div className="finanze-segmented-bool" role="radiogroup" aria-label="Unità versamento dipendente">
+                    {(['percent', 'amount'] as ContributionMode[]).map((m) => (
                       <button
-                        key={opt}
+                        key={m}
                         type="button"
-                        className={`finanze-seg-opt ${inputs.extraDeducibilitaGiovani === opt ? 'active' : ''}`}
-                        onClick={() => updateInput('extraDeducibilitaGiovani', opt)}
+                        role="radio"
+                        aria-checked={activeProfile.fondoPensioneDipendente.mode === m}
+                        className={`finanze-seg-opt ${activeProfile.fondoPensioneDipendente.mode === m ? 'active' : ''}`}
+                        onClick={() =>
+                          updateActiveProfile((prev) => ({
+                            ...prev,
+                            fondoPensioneDipendente: {
+                              mode: m,
+                              value:
+                                m === 'amount'
+                                  ? +inputSummary.fpDipendenteEuro.toFixed(2)
+                                  : inputSummary.ralAnnuaEffettiva > 0
+                                    ? +((inputSummary.fpDipendenteEuro / inputSummary.ralAnnuaEffettiva) * 100).toFixed(2)
+                                    : 0,
+                            },
+                          }))
+                        }
                       >
-                        {opt}
+                        {m === 'percent' ? '%' : '€'}
                       </button>
                     ))}
                   </div>
-                </div>
-
-                {/* D21 */}
-                <div className="finanze-input-row">
-                  <div className="finanze-input-info">
-                    <label>Extra-plafond FP utilizzabile quest&apos;anno (max 2.650 €)</label>
-                    <span>Eventuale quota extra recuperabile se &apos;Sì&apos; sopra</span>
-                  </div>
-                  <NumericCellInput
-                    ariaLabel="Extra-plafond FP utilizzabile quest'anno"
-                    value={inputs.extraPlafondFP}
-                    onCommit={(v) => updateInput('extraPlafondFP', v)}
-                  />
-                </div>
-
-                {/* D22 */}
-                <div className="finanze-input-row">
-                  <div className="finanze-input-info">
-                    <label>Aliquota Contributi INPS Dipendente</label>
-                    <span>Standard lavoratori dipendenti: 9,19% (valore di default)</span>
-                  </div>
-                  <NumericCellInput
-                    ariaLabel="Aliquota Contributi INPS Dipendente"
-                    value={inputs.aliquotaInpsDipendente}
-                    suffix="%"
-                    isPercentDecimal
+                  <NumericInput
+                    value={activeProfile.fondoPensioneDipendente.value}
+                    suffix={activeProfile.fondoPensioneDipendente.mode === 'percent' ? '%' : '€'}
                     min={0}
-                    max={1}
-                    onCommit={(v) => updateInput('aliquotaInpsDipendente', v)}
+                    max={activeProfile.fondoPensioneDipendente.mode === 'percent' ? 100 : undefined}
+                    ariaLabel="Versamento dipendente nel Fondo Pensione"
+                    onCommit={(val) =>
+                      updateActiveProfile((prev) => ({
+                        ...prev,
+                        fondoPensioneDipendente: { ...prev.fondoPensioneDipendente, value: val },
+                      }))
+                    }
                   />
                 </div>
               </div>
-            </section>
 
-            {/* Section 2: Ottimizzazione Deducibilità */}
-            <section className="finanze-card">
-              <div className="finanze-card-head">
-                <div className="finanze-card-title">
-                  <span className="finanze-step-badge">2</span>
-                  <div>
-                    <h3>Ottimizzazione Deducibilità: Quanto ti conviene versare quest&apos;anno?</h3>
-                    <p>Impatto immediato delle deduzioni (Fondo Pensione Volontario + Riscatto Laurea) su IRPEF e addizionali.</p>
-                  </div>
+              {/* Versamento azienda FP */}
+              <div className="finanze-input-row">
+                <div className="finanze-input-info">
+                  <strong>Quanto ha versato l&apos;azienda nel Fondo Pensione</strong>
+                  <span>
+                    Equivalente stimato: <strong>{formatEuro(inputSummary.fpAziendaEuro)}</strong> / anno (concorre al plafond deducibile)
+                  </span>
                 </div>
-                <TrendingUp size={18} className="finanze-card-icon" />
-              </div>
-
-              <div className="finanze-kv-table">
-                <div className="finanze-kv-row emphasis">
-                  <div>
-                    <strong>Quota di Reddito attualmente nello Scaglione 33% (&gt; 28.000 €)</strong>
-                    <span>Versare fino a questo importo ti fa recuperare il 33% di IRPEF + addizionali!</span>
-                  </div>
-                  <strong className="finanze-kv-val">{formatEuro(computed.quotaInScaglione33)}</strong>
-                </div>
-                <div className="finanze-kv-row">
-                  <div>
-                    <strong>Quota deducibile stimata oggi (FP Volontario + Riscatto Laurea)</strong>
-                    <span>Somma delle deduzioni inserite (se tipologia riscatto ≠ &apos;Nessuno&apos;)</span>
-                  </div>
-                  <span className="finanze-kv-val">{formatEuro(computed.quotaDeducibileTotale)}</span>
-                </div>
-                <div className="finanze-kv-row">
-                  <div>
-                    <strong>Risparmio IRPEF stimato sulle deduzioni inserite</strong>
-                    <span>Differenza IRPEF lorda prima e dopo le deduzioni</span>
-                  </div>
-                  <span className="finanze-kv-val">{formatEuro(computed.risparmioIrpef)}</span>
-                </div>
-                <div className="finanze-kv-row">
-                  <div>
-                    <strong>
-                      Risparmio Addizionali Reg. + Com. stimato (~{formatPercent(computed.aliquotaAddizionaliEffettiva)})
-                    </strong>
-                    <span>Quota proporzionale sulle addizionali locali</span>
-                  </div>
-                  <span className="finanze-kv-val">{formatEuro(computed.risparmioAddizionali)}</span>
-                </div>
-                <div className="finanze-kv-row positive-band">
-                  <div>
-                    <strong>RISPARMIO FISCALE TOTALE STIMATO (IRPEF + ADDIZIONALI)</strong>
-                    <span>Quanto recuperi in tasse grazie alle deduzioni inserite quest&apos;anno</span>
-                  </div>
-                  <strong className="finanze-kv-val">{formatEuro(computed.risparmioFiscaleTotale)}</strong>
-                </div>
-                <div className="finanze-kv-row">
-                  <div>
-                    <strong>Recupero % effettivo su ogni € dedotto</strong>
-                    <span>Rendimento fiscale immediato nel 730</span>
-                  </div>
-                  <strong className="finanze-kv-val">{formatPercent(computed.recuperoPercentuale)}</strong>
-                </div>
-              </div>
-            </section>
-
-            {/* Section 3: Ricostruzione Imponibile IRPEF e Scaglioni 2026 */}
-            <section className="finanze-card">
-              <div className="finanze-card-head">
-                <div className="finanze-card-title">
-                  <span className="finanze-step-badge">3</span>
-                  <div>
-                    <h3>Ricostruzione Imponibile IRPEF e Scaglioni 2026</h3>
-                    <p>Dal reddito dei cedolini al reddito imponibile netto con aliquote 2026 (23% / 33% / 43%).</p>
-                  </div>
-                </div>
-              </div>
-
-              <div className="finanze-kv-table">
-                <div className="finanze-kv-row">
-                  <div>
-                    <strong>Imponibile IRPEF Totale da Cedolini (Conguaglio Dic. incl. 14ª)</strong>
-                    <span>Dal foglio Dettaglio Cedolini (cella H17)</span>
-                  </div>
-                  <span className="finanze-kv-val">{formatEuro(computed.imponibileCedolini)}</span>
-                </div>
-                <div className="finanze-kv-row">
-                  <div>
-                    <strong>(+) Altri Redditi Imponibili IRPEF inseriti</strong>
-                    <span>Da Sezione 1 sopra</span>
-                  </div>
-                  <span className="finanze-kv-val">{formatEuro(computed.altriRedditi)}</span>
-                </div>
-                <div className="finanze-kv-row emphasis">
-                  <div>
-                    <strong>REDDITO COMPLESSIVO ANNUO</strong>
-                    <span>Base per il calcolo di detrazioni lavoro dipendente e taglio cuneo</span>
-                  </div>
-                  <strong className="finanze-kv-val">{formatEuro(computed.redditoComplessivo)}</strong>
-                </div>
-                <div className="finanze-kv-row">
-                  <div>
-                    <strong>(-) Deduzione Versamento Volontario Fondo Pensione</strong>
-                    <span>Entro il plafond residuo (dal foglio Fondo Pensione)</span>
-                  </div>
-                  <span className="finanze-kv-val">-{formatEuro(computed.deduzioneFPVolontario)}</span>
-                </div>
-                <div className="finanze-kv-row">
-                  <div>
-                    <strong>(-) Deduzione Riscatto Laurea / Agevolato</strong>
-                    <span>Deducibilità integrale dal reddito complessivo (Rigo E21)</span>
-                  </div>
-                  <span className="finanze-kv-val">-{formatEuro(computed.deduzioneRiscattoLaurea)}</span>
-                </div>
-                <div className="finanze-kv-row emphasis">
-                  <div>
-                    <strong>REDDITO IMPONIBILE IRPEF NETTO (BASE SCAGLIONI)</strong>
-                    <span>Su questo importo si applicano le aliquote IRPEF 2026</span>
-                  </div>
-                  <strong className="finanze-kv-val">{formatEuro(computed.redditoImponibileNetto)}</strong>
-                </div>
-              </div>
-
-              <div className="finanze-table-scroll">
-                <table className="finanze-table">
-                  <thead>
-                    <tr>
-                      <th>Scaglione IRPEF 2026</th>
-                      <th className="num">Da (€)</th>
-                      <th className="num">Fino a (€)</th>
-                      <th className="num">Aliquota</th>
-                      <th className="num">Imponibile (€)</th>
-                      <th className="num">IRPEF Lorda (€)</th>
-                      <th>Note</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {computed.scaglioni.map((sc) => (
-                      <tr key={sc.label}>
-                        <td className="strong">{sc.label}</td>
-                        <td className="num">{sc.da.toLocaleString('it-IT')}</td>
-                        <td className="num">{sc.finoA >= 999999999 ? '∞' : sc.finoA.toLocaleString('it-IT')}</td>
-                        <td className="num">{formatPercent(sc.aliquota)}</td>
-                        <td className="num">{formatEuro(sc.imponibile)}</td>
-                        <td className="num strong">{formatEuro(sc.irpefLorda)}</td>
-                        <td className="subtle">{sc.note}</td>
-                      </tr>
+                <div className="finanze-dual-control">
+                  <div className="finanze-segmented-bool" role="radiogroup" aria-label="Unità versamento azienda">
+                    {(['percent', 'amount'] as ContributionMode[]).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        role="radio"
+                        aria-checked={activeProfile.fondoPensioneAzienda.mode === m}
+                        className={`finanze-seg-opt ${activeProfile.fondoPensioneAzienda.mode === m ? 'active' : ''}`}
+                        onClick={() =>
+                          updateActiveProfile((prev) => ({
+                            ...prev,
+                            fondoPensioneAzienda: {
+                              mode: m,
+                              value:
+                                m === 'amount'
+                                  ? +inputSummary.fpAziendaEuro.toFixed(2)
+                                  : inputSummary.ralAnnuaEffettiva > 0
+                                    ? +((inputSummary.fpAziendaEuro / inputSummary.ralAnnuaEffettiva) * 100).toFixed(2)
+                                    : 0,
+                            },
+                          }))
+                        }
+                      >
+                        {m === 'percent' ? '%' : '€'}
+                      </button>
                     ))}
-                  </tbody>
-                  <tfoot>
-                    <tr>
-                      <td colSpan={3} className="strong">TOTALE IRPEF LORDA CALCOLATA</td>
-                      <td className="num strong">{formatPercent(computed.aliquotaMarginale)}</td>
-                      <td className="num strong">{formatEuro(computed.totaleImponibileScaglioni)}</td>
-                      <td className="num strong">{formatEuro(computed.totaleIrpefLorda)}</td>
-                      <td className="subtle">Aliquota marginale attuale</td>
-                    </tr>
-                  </tfoot>
-                </table>
-              </div>
-            </section>
-
-            {/* Section 4: Calcolo Conguaglio 730 */}
-            <section className="finanze-card">
-              <div className="finanze-card-head">
-                <div className="finanze-card-title">
-                  <span className="finanze-step-badge">4</span>
-                  <div>
-                    <h3>Calcolo Conguaglio 730</h3>
-                    <p>Confronto tra imposte dovute annue e imposte già trattenute nei cedolini + altri redditi.</p>
                   </div>
+                  <NumericInput
+                    value={activeProfile.fondoPensioneAzienda.value}
+                    suffix={activeProfile.fondoPensioneAzienda.mode === 'percent' ? '%' : '€'}
+                    min={0}
+                    max={activeProfile.fondoPensioneAzienda.mode === 'percent' ? 100 : undefined}
+                    ariaLabel="Versamento azienda nel Fondo Pensione"
+                    onCommit={(val) =>
+                      updateActiveProfile((prev) => ({
+                        ...prev,
+                        fondoPensioneAzienda: { ...prev.fondoPensioneAzienda, value: val },
+                      }))
+                    }
+                  />
                 </div>
               </div>
 
-              {/* Detrazioni breakdown chips */}
-              <div className="finanze-detrazioni-strip">
-                <div className="finanze-detr-pill">
-                  <span>Detr. Lavoro Dipendente</span>
-                  <strong>{formatEuro(computed.detrazioneLavoroDipendente)}</strong>
+              {/* Versamento volontario FP */}
+              <div className="finanze-input-row">
+                <div className="finanze-input-info">
+                  <strong>Versamento volontario extra nel Fondo Pensione</strong>
+                  <span>Bonifico personale volontario effettuato (o che stai simulando di fare) entro il 31/12.</span>
                 </div>
-                <div className="finanze-detr-pill">
-                  <span>Ulteriore detr. 25-35k</span>
-                  <strong>{formatEuro(computed.ulterioreDetrazione25_35k)}</strong>
-                </div>
-                <div className="finanze-detr-pill">
-                  <span>Taglio Cuneo 20-40k</span>
-                  <strong>{formatEuro(computed.taglioCuneo20_40k)}</strong>
-                </div>
-                <div className="finanze-detr-pill">
-                  <span>Detrazioni Spese 730 (19% + dir.)</span>
-                  <strong>{formatEuro(computed.detrazioniSpese730)}</strong>
-                </div>
+                <NumericInput
+                  value={activeProfile.fondoPensioneVolontario}
+                  suffix="€"
+                  min={0}
+                  ariaLabel="Versamento volontario nel Fondo Pensione"
+                  onCommit={(val) =>
+                    updateActiveProfile((prev) => ({ ...prev, fondoPensioneVolontario: val }))
+                  }
+                />
               </div>
 
-              <div className="finanze-table-scroll">
-                <table className="finanze-table">
-                  <thead>
-                    <tr>
-                      <th>Imposta</th>
-                      <th className="num">Dovuto Annuo (€)</th>
-                      <th className="num">Già Trattenuto (€)</th>
-                      <th className="num">Saldo 730 (+Cred/-Deb)</th>
-                      <th>Esito</th>
-                      <th>Note / Fonte</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {computed.righeConguaglio.map((row) => (
-                      <tr key={row.label}>
-                        <td className="strong">{row.label}</td>
-                        <td className="num">{formatEuro(row.dovutoAnnuo)}</td>
-                        <td className="num">{formatEuro(row.giaTrattenuto)}</td>
-                        <td className={`num strong ${row.saldo730 >= 0 ? 'txt-credit' : 'txt-debit'}`}>
-                          {formatSignedEuro(row.saldo730)}
-                        </td>
-                        <td>
-                          <span className={`finanze-esito-pill ${row.saldo730 >= 0 ? 'credit' : 'debit'}`}>
-                            {row.esito}
-                          </span>
-                        </td>
-                        <td className="subtle">{row.note}</td>
-                      </tr>
+              {/* Riscatto Laurea */}
+              <div className="finanze-input-row">
+                <div className="finanze-input-info">
+                  <strong>Riscatto laurea</strong>
+                  <span>Importo versato nell&apos;anno {activeProfile.anno} e tipologia scelta.</span>
+                </div>
+                <div className="finanze-dual-control">
+                  <div className="finanze-segmented-bool" role="radiogroup" aria-label="Tipologia riscatto laurea">
+                    {(['agevolato', 'ordinario'] as RiscattoLaureaTipo[]).map((tipo) => (
+                      <button
+                        key={tipo}
+                        type="button"
+                        role="radio"
+                        aria-checked={activeProfile.riscattoLaureaTipo === tipo}
+                        className={`finanze-seg-opt ${activeProfile.riscattoLaureaTipo === tipo ? 'active' : ''}`}
+                        onClick={() =>
+                          updateActiveProfile((prev) => ({ ...prev, riscattoLaureaTipo: tipo }))
+                        }
+                      >
+                        {tipo === 'agevolato' ? 'Agevolato' : 'Ordinario'}
+                      </button>
                     ))}
-                  </tbody>
-                  <tfoot>
-                    <tr>
-                      <td className="strong">TOTALE IMPOSTE E SALDO 730</td>
-                      <td className="num strong">{formatEuro(computed.totaleDovutoAnnuo)}</td>
-                      <td className="num strong">{formatEuro(computed.totaleGiaTrattenuto)}</td>
-                      <td className={`num strong ${isRimborso ? 'txt-credit' : 'txt-debit'}`}>
-                        {formatSignedEuro(computed.totaleSaldo730)}
-                      </td>
-                      <td>
-                        <span className={`finanze-esito-pill ${isRimborso ? 'credit' : 'debit'}`}>
-                          {computed.esitoFinale730}
-                        </span>
-                      </td>
-                      <td className="subtle">Positivo = rimborso in busta paga; Negativo = da versare</td>
-                    </tr>
-                  </tfoot>
-                </table>
+                  </div>
+                  <NumericInput
+                    value={activeProfile.riscattoLaureaImporto}
+                    suffix="€"
+                    min={0}
+                    ariaLabel="Importo versato nel riscatto laurea"
+                    onCommit={(val) =>
+                      updateActiveProfile((prev) => ({ ...prev, riscattoLaureaImporto: val }))
+                    }
+                  />
+                </div>
               </div>
-            </section>
-          </div>
-        )}
+            </div>
+          </section>
 
-        {/* ==================== SHEET 2: DETTAGLIO CEDOLINI ==================== */}
-        {activeSheet === 'cedolini' && (
-          <div className="finanze-sheet-container">
-            <div className="finanze-kpi-grid">
-              <div className="finanze-kpi-card">
-                <span className="finanze-kpi-label">RAL Media 12 Mesi</span>
-                <strong className="finanze-kpi-value">{formatEuro(cedoliniTotals.ralMedia)}</strong>
-                <span className="finanze-kpi-meta">Media colonne B4:B15</span>
-              </div>
-              <div className="finanze-kpi-card">
-                <span className="finanze-kpi-label">Totale Competenze 2026</span>
-                <strong className="finanze-kpi-value">{formatEuro(cedoliniTotals.totaleCompetenze)}</strong>
-                <span className="finanze-kpi-meta">Somma 12 cedolini</span>
-              </div>
-              <div className="finanze-kpi-card accent">
-                <span className="finanze-kpi-label">Netto Pagato Totale</span>
-                <strong className="finanze-kpi-value">{formatEuro(cedoliniTotals.nettoPagatoBusta)}</strong>
-                <span className="finanze-kpi-meta">
-                  Media mensile: {formatEuro(cedoliniTotals.nettoPagatoBusta / Math.max(1, cedolini.length))}
-                </span>
-              </div>
-              <div className="finanze-kpi-card">
-                <span className="finanze-kpi-label">IRPEF Netta Conguaglio (K17)</span>
-                <strong className="finanze-kpi-value">{formatEuro(cedoliniTotals.conguaglioIrpefNetta)}</strong>
-                <span className="finanze-kpi-meta">
-                  Imp. Dic.: {formatEuro(conguaglio.imponibileIrpef)}
-                </span>
+          {/* SEZIONE 3: Spese e Detrazioni 730 */}
+          <section className="finanze-card">
+            <div className="finanze-card-head">
+              <div className="finanze-card-title">
+                <span className="finanze-step-badge">3</span>
+                <div>
+                  <h3>Spese detraibili e detrazioni 730</h3>
+                  <p>Inserisci gli importi pagati nell&apos;anno {activeProfile.anno}.</p>
+                </div>
               </div>
             </div>
 
-            <section className="finanze-card">
-              <div className="finanze-card-head">
-                <div className="finanze-card-title">
-                  <div>
-                    <h3>Dettaglio Mensile dei 12 Cedolini 2026</h3>
-                    <p>
-                      Tutti gli importi in Euro. Attiva «Modifica cedolini» per aggiornare singole mensilità o il conguaglio ufficiale di dicembre.
-                    </p>
+            <div className="finanze-inputs-list">
+              <div className="finanze-input-row">
+                <div className="finanze-input-info">
+                  <strong>Spese sanitarie</strong>
+                  <span>Totale lordo sostenuto (l&apos;AI applicherà automaticamente la franchigia prevista).</span>
+                </div>
+                <NumericInput
+                  value={activeProfile.speseSanitarie}
+                  suffix="€"
+                  min={0}
+                  ariaLabel="Spese sanitarie"
+                  onCommit={(val) =>
+                    updateActiveProfile((prev) => ({ ...prev, speseSanitarie: val }))
+                  }
+                />
+              </div>
+
+              <div className="finanze-input-row">
+                <div className="finanze-input-info">
+                  <strong>Altre spese detraibili al 19%</strong>
+                  <span>Interessi mutuo, assicurazioni vita/infortuni, abbonamento trasporto pubblico, sport figli, veterinario, ecc.</span>
+                </div>
+                <NumericInput
+                  value={activeProfile.altreSpeseDetraibili19}
+                  suffix="€"
+                  min={0}
+                  ariaLabel="Altre spese detraibili al 19%"
+                  onCommit={(val) =>
+                    updateActiveProfile((prev) => ({ ...prev, altreSpeseDetraibili19: val }))
+                  }
+                />
+              </div>
+
+              <div className="finanze-input-row">
+                <div className="finanze-input-info">
+                  <strong>Detrazioni dirette in 730</strong>
+                  <span>Quota annua già netta di detrazione (es. affitto, ristrutturazione 50%, ecobonus, bonus mobili).</span>
+                </div>
+                <NumericInput
+                  value={activeProfile.detrazioniDirette730}
+                  suffix="€"
+                  min={0}
+                  ariaLabel="Detrazioni dirette in 730"
+                  onCommit={(val) =>
+                    updateActiveProfile((prev) => ({ ...prev, detrazioniDirette730: val }))
+                  }
+                />
+              </div>
+            </div>
+
+            {/* Opzioni avanzate pieghevoli (pulizia massima!) */}
+            <div className="finanze-advanced-wrap">
+              <button
+                type="button"
+                className="finanze-advanced-toggle"
+                aria-expanded={showAdvanced}
+                onClick={() => setShowAdvanced((v) => !v)}
+              >
+                <span>Opzioni avanzate (INPS, addizionali, contesto extra per l&apos;AI)</span>
+                {showAdvanced ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+              </button>
+
+              {showAdvanced && (
+                <div className="finanze-advanced-body">
+                  <div className="finanze-input-row">
+                    <div className="finanze-input-info">
+                      <strong>Aliquota contributi INPS dipendente</strong>
+                      <span>Standard settore privato: 9,19% (usata per passare dalla RAL al reddito complessivo IRPEF).</span>
+                    </div>
+                    <NumericInput
+                      value={activeProfile.aliquotaInpsDipendente}
+                      suffix="%"
+                      min={0}
+                      max={35}
+                      ariaLabel="Aliquota contributi INPS dipendente"
+                      onCommit={(val) =>
+                        updateActiveProfile((prev) => ({ ...prev, aliquotaInpsDipendente: val }))
+                      }
+                    />
                   </div>
+
+                  <div className="finanze-input-row">
+                    <div className="finanze-input-info">
+                      <strong>Prima occupazione post-2007 (extra plafond giovani FP)</strong>
+                      <span>Attivalo se rientri nel regime lavoratori di prima occupazione post 01/01/2007.</span>
+                    </div>
+                    <div className="finanze-segmented-bool">
+                      <button
+                        type="button"
+                        className={`finanze-seg-opt ${!activeProfile.primaOccupazionePost2007 ? 'active' : ''}`}
+                        onClick={() =>
+                          updateActiveProfile((prev) => ({
+                            ...prev,
+                            primaOccupazionePost2007: false,
+                          }))
+                        }
+                      >
+                        No
+                      </button>
+                      <button
+                        type="button"
+                        className={`finanze-seg-opt ${activeProfile.primaOccupazionePost2007 ? 'active' : ''}`}
+                        onClick={() =>
+                          updateActiveProfile((prev) => ({
+                            ...prev,
+                            primaOccupazionePost2007: true,
+                          }))
+                        }
+                      >
+                        Sì
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="finanze-input-row">
+                    <div className="finanze-input-info">
+                      <strong>Note / contesto aggiuntivo per l&apos;AI</strong>
+                      <span>Es. regione/comune per addizionali, figli a carico, premi di produzione, rientro cervelli, ecc.</span>
+                    </div>
+                    <input
+                      type="text"
+                      className="finanze-context-input"
+                      placeholder="Es. Regione Lombardia, Comune Milano, 1 figlio a carico..."
+                      value={activeProfile.noteAggiuntive}
+                      onChange={(e) =>
+                        updateActiveProfile((prev) => ({
+                          ...prev,
+                          noteAggiuntive: e.target.value,
+                        }))
+                      }
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* BARRA AZIONE PRINCIPALE: GENERA CALCOLO CON AI */}
+          <section className="finanze-generate-bar">
+            <div className="finanze-generate-meta">
+              <div className="finanze-ai-controls">
+                <span className="finanze-ai-badge">
+                  <Sparkles size={14} />
+                  <span>Motore AI</span>
+                </span>
+                <div className="finanze-segmented-bool compact" role="radiogroup" aria-label="Provider AI">
+                  {(['gemini', 'groq'] as AiProvider[]).map((prov) => (
+                    <button
+                      key={prov}
+                      type="button"
+                      className={`finanze-seg-opt ${activeProvider === prov ? 'active' : ''}`}
+                      onClick={() => handleSwitchProvider(prov)}
+                    >
+                      {prov === 'gemini' ? 'Gemini' : 'Groq'}
+                    </button>
+                  ))}
+                </div>
+                <AiModelPickerPill
+                  value={activeModelValue}
+                  options={activeModelOptions}
+                  loading={activeModelLoading}
+                  disabled={generating || auditLoading}
+                  ariaLabel="Modello AI per Finanze"
+                  title="Scegli il modello AI da usare per i calcoli fiscali"
+                  onSelect={handleSelectModel}
+                />
+                {!aiReady && (
+                  <button
+                    type="button"
+                    className="finanze-inline-chip"
+                    onClick={() => window.dispatchEvent(new CustomEvent('giorno:open-ai-settings'))}
+                  >
+                    <Settings size={12} />
+                    <span>Configura AI</span>
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                className="finanze-prompt-toggle"
+                onClick={() => setShowPromptPreview((v) => !v)}
+              >
+                <Eye size={13} />
+                <span>{showPromptPreview ? 'Nascondi prompt' : 'Ispeziona prompt'}</span>
+              </button>
+            </div>
+
+            {showPromptPreview && (
+              <pre className="finanze-prompt-preview">{promptPreviewText}</pre>
+            )}
+
+            <div className="finanze-generate-cta-row">
+              <div className="finanze-live-chips">
+                <span>
+                  RAL {activeProfile.anno}: <strong>{formatEuro(inputSummary.ralAnnuaEffettiva)}</strong>
+                </span>
+                <span>·</span>
+                <span>
+                  Fondo Pensione: <strong>{formatEuro(inputSummary.fpTotaleVersatoEuro)}</strong>
+                </span>
+                {activeProfile.riscattoLaureaImporto > 0 && (
+                  <>
+                    <span>·</span>
+                    <span>
+                      Riscatto ({activeProfile.riscattoLaureaTipo}):{' '}
+                      <strong>{formatEuro(activeProfile.riscattoLaureaImporto)}</strong>
+                    </span>
+                  </>
+                )}
+              </div>
+
+              <button
+                type="button"
+                className="finanze-generate-btn"
+                disabled={generating}
+                onClick={() => void handleGenerateCalculation()}
+              >
+                {generating ? (
+                  <>
+                    <Loader2 size={17} className="spin" />
+                    <span>Calcolo fiscale {activeProfile.anno} in corso…</span>
+                  </>
+                ) : (
+                  <>
+                    <Calculator size={17} />
+                    <span>Genera calcolo</span>
+                    <ArrowRight size={16} />
+                  </>
+                )}
+              </button>
+            </div>
+
+            {genError && (
+              <div className="finanze-error-banner" role="alert">
+                <AlertCircle size={16} />
+                <div>
+                  <strong>Impossibile completare il calcolo AI</strong>
+                  <p>{genError}</p>
                 </div>
                 <button
                   type="button"
-                  className={`finanze-pill-btn ${editingCedolini ? 'primary' : 'tonal'}`}
-                  onClick={() => setEditingCedolini((v) => !v)}
+                  className="finanze-pill-btn tonal"
+                  onClick={() => window.dispatchEvent(new CustomEvent('giorno:open-ai-settings'))}
                 >
-                  <Pencil size={13} />
-                  <span>{editingCedolini ? 'Fine modifica' : 'Modifica cedolini'}</span>
+                  Impostazioni AI
                 </button>
               </div>
+            )}
+          </section>
 
-              <div className="finanze-table-scroll">
-                <table className="finanze-table finanze-cedolini-table">
-                  <thead>
-                    <tr>
-                      <th className="sticky-col">Mese</th>
-                      <th className="num">RAL in Vigore</th>
-                      <th className="num">Tot. Competenze</th>
-                      <th className="num">Contrib. Prev. Dip.</th>
-                      <th className="num">Imp. Prev. 4IAE</th>
-                      <th className="num">FP Dip. CRAIPI</th>
-                      <th className="num">FP Az. CRAIPI</th>
-                      <th className="num">Imp. IRPEF Mese</th>
-                      <th className="num">IRPEF Lorda</th>
-                      <th className="num">Detrazioni</th>
-                      <th className="num">IRPEF Netta</th>
-                      <th className="num">IRPEF 14ª (84BE)</th>
-                      <th className="num">Add. Reg. AP</th>
-                      <th className="num">Add. Com. AP</th>
-                      <th className="num">Add. Com. Accto</th>
-                      <th className="num">Netto Busta</th>
-                      <th>Note Cedolino</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {cedolini.map((row, idx) => {
-                      const numField = (key: Exclude<keyof FinanzeCedolinoRow, 'mese' | 'noteCedolino'>, label: string) =>
-                        editingCedolini ? (
-                          <NumericCellInput
-                            compact
-                            suffix="€"
-                            ariaLabel={`${row.mese} ${label}`}
-                            value={row[key]}
-                            onCommit={(v) => updateCedolino(idx, key, v)}
-                          />
-                        ) : (
-                          formatEuro(row[key])
-                        );
-
-                      return (
-                        <tr key={row.mese}>
-                          <td className="sticky-col strong">{row.mese}</td>
-                          <td className="num">{numField('ralInVigore', 'RAL')}</td>
-                          <td className="num">{numField('totaleCompetenze', 'Totale Competenze')}</td>
-                          <td className="num">{numField('contribPrevDip', 'Contrib. Prev.')}</td>
-                          <td className="num">{numField('imponibilePrev4IAE', 'Imponibile Prev.')}</td>
-                          <td className="num">{numField('fpDipCraipi', 'FP Dip.')}</td>
-                          <td className="num">{numField('fpAziendaCraipi', 'FP Azienda')}</td>
-                          <td className="num">{numField('imponibileIrpefMese', 'Imp. IRPEF')}</td>
-                          <td className="num">{numField('irpefLordaMese', 'IRPEF Lorda')}</td>
-                          <td className="num">{numField('detrazioniMese', 'Detrazioni')}</td>
-                          <td className="num">{numField('irpefNettaMese', 'IRPEF Netta')}</td>
-                          <td className="num">{numField('irpefDistinta14a', 'IRPEF 14a')}</td>
-                          <td className="num">{numField('addRegAP', 'Add. Reg.')}</td>
-                          <td className="num">{numField('addComAP', 'Add. Com.')}</td>
-                          <td className="num">{numField('addComAccto', 'Add. Com. Accto')}</td>
-                          <td className="num strong">{numField('nettoPagatoBusta', 'Netto Busta')}</td>
-                          <td className="subtle">
-                            {editingCedolini ? (
-                              <input
-                                type="text"
-                                className="finanze-note-input"
-                                value={row.noteCedolino}
-                                aria-label={`Note ${row.mese}`}
-                                onChange={(e) => updateCedolino(idx, 'noteCedolino', e.target.value)}
-                              />
-                            ) : (
-                              row.noteCedolino
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                  <tfoot>
-                    <tr>
-                      <td className="sticky-col strong">SOMMA / MEDIA 12 MESI</td>
-                      <td className="num strong">{formatEuro(cedoliniTotals.ralMedia)}</td>
-                      <td className="num strong">{formatEuro(cedoliniTotals.totaleCompetenze)}</td>
-                      <td className="num strong">{formatEuro(cedoliniTotals.contribPrevDip)}</td>
-                      <td className="num strong">{formatEuro(cedoliniTotals.imponibilePrev4IAE)}</td>
-                      <td className="num strong">{formatEuro(cedoliniTotals.fpDipCraipi)}</td>
-                      <td className="num strong">{formatEuro(cedoliniTotals.fpAziendaCraipi)}</td>
-                      <td className="num strong">{formatEuro(cedoliniTotals.imponibileIrpefMese)}</td>
-                      <td className="num strong">{formatEuro(cedoliniTotals.irpefLordaMese)}</td>
-                      <td className="num strong">{formatEuro(cedoliniTotals.detrazioniMese)}</td>
-                      <td className="num strong">{formatEuro(cedoliniTotals.irpefNettaMese)}</td>
-                      <td className="num strong">{formatEuro(cedoliniTotals.irpefDistinta14a)}</td>
-                      <td className="num strong">{formatEuro(cedoliniTotals.addRegAP)}</td>
-                      <td className="num strong">{formatEuro(cedoliniTotals.addComAP)}</td>
-                      <td className="num strong">{formatEuro(cedoliniTotals.addComAccto)}</td>
-                      <td className="num strong">{formatEuro(cedoliniTotals.nettoPagatoBusta)}</td>
-                      <td className="subtle">RAL è media; le altre colonne sono somme</td>
-                    </tr>
-                    <tr className="finanze-conguaglio-row">
-                      <td className="sticky-col strong">CONGUAGLIO UFFICIALE DIC. (incl. 14ª)</td>
-                      <td colSpan={6} className="subtle">—</td>
-                      <td className="num strong">
-                        {editingCedolini ? (
-                          <NumericCellInput
-                            compact
-                            ariaLabel="Conguaglio Imponibile IRPEF"
-                            value={conguaglio.imponibileIrpef}
-                            onCommit={(v) => updateConguaglio('imponibileIrpef', v)}
-                          />
-                        ) : (
-                          formatEuro(conguaglio.imponibileIrpef)
-                        )}
-                      </td>
-                      <td className="num strong">
-                        {editingCedolini ? (
-                          <NumericCellInput
-                            compact
-                            ariaLabel="Conguaglio IRPEF Lorda"
-                            value={conguaglio.irpefLorda}
-                            onCommit={(v) => updateConguaglio('irpefLorda', v)}
-                          />
-                        ) : (
-                          formatEuro(conguaglio.irpefLorda)
-                        )}
-                      </td>
-                      <td className="num strong">
-                        {editingCedolini ? (
-                          <NumericCellInput
-                            compact
-                            ariaLabel="Conguaglio Detrazioni"
-                            value={conguaglio.detrazioni}
-                            onCommit={(v) => updateConguaglio('detrazioni', v)}
-                          />
-                        ) : (
-                          formatEuro(conguaglio.detrazioni)
-                        )}
-                      </td>
-                      <td className="num strong">{formatEuro(cedoliniTotals.conguaglioIrpefNetta)}</td>
-                      <td className="num">—</td>
-                      <td className="num strong">
-                        {editingCedolini ? (
-                          <NumericCellInput
-                            compact
-                            ariaLabel="Conguaglio Addizionale Regionale"
-                            value={conguaglio.addRegionale}
-                            onCommit={(v) => updateConguaglio('addRegionale', v)}
-                          />
-                        ) : (
-                          formatEuro(conguaglio.addRegionale)
-                        )}
-                      </td>
-                      <td className="num strong">
-                        {editingCedolini ? (
-                          <NumericCellInput
-                            compact
-                            ariaLabel="Conguaglio Addizionale Comunale"
-                            value={conguaglio.addComunale}
-                            onCommit={(v) => updateConguaglio('addComunale', v)}
-                          />
-                        ) : (
-                          formatEuro(conguaglio.addComunale)
-                        )}
-                      </td>
-                      <td colSpan={2} className="num">—</td>
-                      <td className="subtle">{conguaglio.note}</td>
-                    </tr>
-                  </tfoot>
-                </table>
-              </div>
-            </section>
-          </div>
-        )}
-
-        {/* ==================== SHEET 3: FONDO PENSIONE ==================== */}
-        {activeSheet === 'fondo' && (
-          <div className="finanze-sheet-container">
-            {/* Visual Plafond Saturation Card */}
-            <section className="finanze-card">
-              <div className="finanze-card-head">
-                <div className="finanze-card-title">
-                  <div>
-                    <h3>Saturazione Plafond Fondo Pensione CRAIPI 2026</h3>
-                    <p>
-                      Utilizzo attuale: <strong>{usedTotalPct.toFixed(1).replace('.', ',')}%</strong> del tetto deducibile di{' '}
-                      <strong>{formatEuro(fondoPensione.plafondMassimoTotale)}</strong>
-                    </p>
-                  </div>
-                </div>
-                <div className="finanze-fp-quick-actions">
-                  <button
-                    type="button"
-                    className="finanze-pill-btn primary"
-                    onClick={() =>
-                      updateInput(
-                        'versamentoVolontarioFP',
-                        Math.round(fondoPensione.bonificoMaxResiduo * 100) / 100
-                      )
-                    }
-                  >
-                    <Sparkles size={14} />
-                    <span>Satura Plafond ({formatEuro(fondoPensione.bonificoMaxResiduo)})</span>
-                  </button>
-                  {inputs.versamentoVolontarioFP > 0 && (
-                    <button
-                      type="button"
-                      className="finanze-pill-btn tonal"
-                      onClick={() => updateInput('versamentoVolontarioFP', 0)}
-                    >
-                      Azzera volontario
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="finanze-progress-track" aria-label="Progresso saturazione plafond">
-                <div className="finanze-progress-seg dip" style={{ width: `${dipPct}%` }} title={`Quota Dipendente: ${formatEuro(fondoPensione.quotaDipendente)}`} />
-                <div className="finanze-progress-seg az" style={{ width: `${azPct}%` }} title={`Quota Azienda: ${formatEuro(fondoPensione.quotaAzienda)}`} />
-                <div className="finanze-progress-seg vol" style={{ width: `${volPct}%` }} title={`Versamento Volontario deducibile: ${formatEuro(fondoPensione.deduzioneEffettivaFP)}`} />
-              </div>
-
-              <div className="finanze-progress-legend">
-                <span><i className="dot dip" /> Dipendente: {formatEuro(fondoPensione.quotaDipendente)}</span>
-                <span><i className="dot az" /> Azienda: {formatEuro(fondoPensione.quotaAzienda)}</span>
-                <span><i className="dot vol" /> Volontario dedotto: {formatEuro(fondoPensione.deduzioneEffettivaFP)}</span>
-                <span><i className="dot rem" /> Residuo disponibile: {formatEuro(Math.max(0, fondoPensione.bonificoMaxResiduo - fondoPensione.deduzioneEffettivaFP))}</span>
-              </div>
-
-              {fondoPensione.eccedenzaNonDeducibile > 0 && (
-                <div className="finanze-warning-banner">
-                  <AlertTriangle size={16} />
+          {/* RISULTATI GENERATI DALL'AI */}
+          {calc && (
+            <div ref={resultsRef} className="finanze-results-stack">
+              <div className="finanze-results-banner">
+                <div className="finanze-results-banner-left">
+                  <CheckCircle2 size={16} />
                   <span>
-                    Eccedenza non deducibile di <strong>{formatEuro(fondoPensione.eccedenzaNonDeducibile)}</strong>: va comunicata al fondo entro il 31/12 dell&apos;anno successivo per evitare la doppia tassazione futura.
+                    Calcolo generato per l&apos;anno <strong>{calc.anno}</strong> tramite{' '}
+                    <strong>{calc.provider}</strong> ({calc.model})
                   </span>
                 </div>
+                <span className="finanze-results-time">
+                  {new Date(calc.generatedAt).toLocaleString('it-IT', {
+                    day: '2-digit',
+                    month: '2-digit',
+                    year: 'numeric',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </span>
+              </div>
+
+              {calc.rawMarkdownFallback ? (
+                <section className="finanze-card">
+                  <div className="finanze-card-head">
+                    <div className="finanze-card-title">
+                      <Bot size={20} className="finanze-card-icon" />
+                      <div>
+                        <h3>Risultato calcolo AI ({calc.anno})</h3>
+                        <p>Il modello ha restituito una risposta testuale estesa.</p>
+                      </div>
+                    </div>
+                  </div>
+                  <SimpleMarkdownBlock text={calc.rawMarkdownFallback} />
+                </section>
+              ) : (
+                hasStructuredCalc && (
+                  <>
+                    {/* 5 HERO KPI CARDS RICHIESTE */}
+                    <div className="finanze-kpi-grid five">
+                      <article className="finanze-kpi-card">
+                        <span className="finanze-kpi-label">Reddito complessivo annuo base</span>
+                        <strong className="finanze-kpi-value">
+                          {formatEuro(calc.redditoComplessivoBase.totale)}
+                        </strong>
+                        <span className="finanze-kpi-meta">Prima degli oneri deducibili</span>
+                      </article>
+
+                      <article className="finanze-kpi-card">
+                        <span className="finanze-kpi-label">Reddito complessivo imponibile</span>
+                        <strong className="finanze-kpi-value">
+                          {formatEuro(calc.redditoComplessivoImponibile.totale)}
+                        </strong>
+                        <span className="finanze-kpi-meta">Base su cui si calcola l&apos;IRPEF</span>
+                      </article>
+
+                      <article className="finanze-kpi-card">
+                        <span className="finanze-kpi-label">IRPEF lorda</span>
+                        <strong className="finanze-kpi-value">
+                          {formatEuro(calc.irpefLorda.totale)}
+                        </strong>
+                        <span className="finanze-kpi-meta">Imposta da scaglioni {calc.anno}</span>
+                      </article>
+
+                      <article className="finanze-kpi-card positive">
+                        <span className="finanze-kpi-label">Totale detrazioni</span>
+                        <strong className="finanze-kpi-value">
+                          {formatEuro(calc.totaleDetrazioni.totale)}
+                        </strong>
+                        <span className="finanze-kpi-meta">Lavoro dipendente + spese + 730</span>
+                      </article>
+
+                      <article className="finanze-kpi-card accent">
+                        <span className="finanze-kpi-label">IRPEF netta</span>
+                        <strong className="finanze-kpi-value">
+                          {formatEuro(calc.irpefNetta.totale)}
+                        </strong>
+                        <span className="finanze-kpi-meta">IRPEF lorda − Totale detrazioni</span>
+                      </article>
+                    </div>
+
+                    {/* DETTAGLIO PASSO-PASSO DI OGNI TOTALE */}
+                    <section className="finanze-card">
+                      <div className="finanze-card-head">
+                        <div className="finanze-card-title">
+                          <Calculator size={20} className="finanze-card-icon" />
+                          <div>
+                            <h3>Dettaglio di tutti i calcoli</h3>
+                            <p>Ogni totale mostra tutte le singole voci, i rispettivi valori e la formula usata.</p>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="finanze-breakdowns-grid">
+                        <TotalBreakdownCard section={calc.redditoComplessivoBase} stepLabel="1" />
+                        <TotalBreakdownCard section={calc.redditoComplessivoImponibile} stepLabel="2" />
+                        <TotalBreakdownCard section={calc.irpefLorda} stepLabel="3" />
+                        <TotalBreakdownCard section={calc.totaleDetrazioni} stepLabel="4" />
+                        <TotalBreakdownCard section={calc.irpefNetta} stepLabel="5" accent />
+                      </div>
+                    </section>
+
+                    {/* OTTIMIZZAZIONE FONDO PENSIONE & RISCATTO LAUREA */}
+                    <section className="finanze-card">
+                      <div className="finanze-card-head">
+                        <div className="finanze-card-title">
+                          <PiggyBank size={20} className="finanze-card-icon" />
+                          <div>
+                            <h3>Ottimizzazione: Fondo Pensione &amp; Riscatto Laurea</h3>
+                            <p>Quanto spazio deducibile ti resta e come recuperare più soldi possibili.</p>
+                          </div>
+                        </div>
+                        {calc.ottimizzazione.deducibileResiduoFondoPensione > 0 && (
+                          <button
+                            type="button"
+                            className="finanze-pill-btn tonal"
+                            onClick={() => {
+                              const nextVol = +(
+                                activeProfile.fondoPensioneVolontario +
+                                calc.ottimizzazione.deducibileResiduoFondoPensione
+                              ).toFixed(2);
+                              updateActiveProfile((prev) => ({
+                                ...prev,
+                                fondoPensioneVolontario: nextVol,
+                              }));
+                              onNotify?.(
+                                `Versamento volontario impostato a ${formatEuro(nextVol)}. Clicca "Genera calcolo" per ricalcolare.`
+                              );
+                            }}
+                          >
+                            <Sparkles size={14} />
+                            <span>
+                              Simula saturazione FP (+{formatEuro(calc.ottimizzazione.deducibileResiduoFondoPensione)})
+                            </span>
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Barra saturazione Plafond FP */}
+                      {calc.ottimizzazione.plafondFondoPensioneAnno > 0 && (
+                        <div className="finanze-fp-meter">
+                          <div className="finanze-fp-meter-labels">
+                            <span>
+                              Versato nel Fondo Pensione:{' '}
+                              <strong>{formatEuro(calc.ottimizzazione.versatoFondoPensioneTotale)}</strong>
+                            </span>
+                            <span>
+                              Plafond {calc.anno}:{' '}
+                              <strong>{formatEuro(calc.ottimizzazione.plafondFondoPensioneAnno)}</strong>
+                            </span>
+                          </div>
+                          <div className="finanze-progress-track">
+                            <div
+                              className="finanze-progress-seg dip"
+                              style={{ width: `${fpSaturationPct}%` }}
+                            />
+                          </div>
+                          <div className="finanze-opt-metrics">
+                            <div className="finanze-detr-pill">
+                              <span>Spazio residuo deducibile FP</span>
+                              <strong>
+                                {formatEuro(calc.ottimizzazione.deducibileResiduoFondoPensione)}
+                              </strong>
+                            </div>
+                            <div className="finanze-detr-pill">
+                              <span>Aliquota marginale effettiva</span>
+                              <strong>
+                                {formatPercent(calc.ottimizzazione.aliquotaMarginaleEffettivaPct)}
+                              </strong>
+                            </div>
+                            <div className="finanze-detr-pill">
+                              <span>Risparmio fiscale attuale</span>
+                              <strong className="txt-credit">
+                                {formatEuro(calc.ottimizzazione.risparmioFiscaleAttuale)}
+                              </strong>
+                            </div>
+                            <div className="finanze-detr-pill">
+                              <span>Recupero extra saturando il FP</span>
+                              <strong className="txt-credit">
+                                +{formatEuro(calc.ottimizzazione.risparmioPotenzialeSaturandoFp)}
+                              </strong>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {calc.ottimizzazione.strategiaConsigliata && (
+                        <div className="finanze-advice-box">
+                          <strong>Strategia consigliata</strong>
+                          <p>{calc.ottimizzazione.strategiaConsigliata}</p>
+                        </div>
+                      )}
+
+                      {calc.ottimizzazione.confrontoFpVsRiscatto && (
+                        <div className="finanze-advice-box subtle">
+                          <strong>Confronto Fondo Pensione vs Riscatto Laurea</strong>
+                          <p>{calc.ottimizzazione.confrontoFpVsRiscatto}</p>
+                        </div>
+                      )}
+
+                      {calc.ottimizzazione.azioniSuggerite.length > 0 && (
+                        <div className="finanze-actions-grid">
+                          {calc.ottimizzazione.azioniSuggerite.map((az, idx) => (
+                            <div key={idx} className="finanze-action-card">
+                              <div className="finanze-action-card-head">
+                                <strong>{az.titolo}</strong>
+                                {az.risparmioStimato !== undefined && az.risparmioStimato > 0 && (
+                                  <span className="finanze-esito-pill credit">
+                                    Recuperi {formatEuro(az.risparmioStimato)}
+                                  </span>
+                                )}
+                              </div>
+                              {az.importoSuggerito !== undefined && az.importoSuggerito > 0 && (
+                                <div className="finanze-action-amount">
+                                  Importo consigliato: {formatEuro(az.importoSuggerito)}
+                                </div>
+                              )}
+                              <p>{az.spiegazione}</p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </section>
+
+                    {/* REGOLE APPLICATE & CONTROLLI */}
+                    {(calc.regoleApplicate.length > 0 || calc.controlliEMancanze.length > 0) && (
+                      <section className="finanze-card">
+                        <div className="finanze-card-head">
+                          <div className="finanze-card-title">
+                            <Scale size={20} className="finanze-card-icon" />
+                            <div>
+                              <h3>Regole applicate per il {calc.anno} e controlli</h3>
+                              <p>Trasparenza completa sulle norme usate dall&apos;AI e su cosa verificare.</p>
+                            </div>
+                          </div>
+                        </div>
+
+                        {calc.regoleApplicate.length > 0 && (
+                          <div className="finanze-rules-list">
+                            {calc.regoleApplicate.map((r, idx) => (
+                              <div key={idx} className="finanze-rule-item">
+                                <span className="finanze-rule-tag">{r.ambito}</span>
+                                <div className="finanze-rule-text">
+                                  <span>{r.regola}</span>
+                                  {r.riferimento && <small>{r.riferimento}</small>}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {calc.controlliEMancanze.length > 0 && (
+                          <div className="finanze-checklist-box">
+                            <strong>Punti da verificare / possibili voci aggiuntive</strong>
+                            <ul>
+                              {calc.controlliEMancanze.map((item, idx) => (
+                                <li key={idx}>{item}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                      </section>
+                    )}
+                  </>
+                )
               )}
-            </section>
+            </div>
+          )}
 
-            {/* Section 1: Plafond Massimo Deducibile */}
-            <section className="finanze-card">
-              <div className="finanze-card-head">
-                <div className="finanze-card-title">
-                  <span className="finanze-step-badge">1</span>
-                  <div>
-                    <h3>Plafond Massimo Deducibile 2026</h3>
-                    <p>Collegato direttamente ai parametri D19–D21 di «Riepilogo e 730».</p>
-                  </div>
+          {/* CONSULENTE AI: VERIFICA REGOLE & AUDIT COMPLETEZZA */}
+          <section className="finanze-card finanze-audit-card">
+            <div className="finanze-card-head">
+              <div className="finanze-card-title">
+                <ShieldCheck size={20} className="finanze-card-icon" />
+                <div>
+                  <h3>Verifica regole &amp; Controllo AI</h3>
+                  <p>
+                    Interroga l&apos;AI per rivedere le regole fiscali dell&apos;anno {activeProfile.anno}, controllare se stiamo dimenticando qualcosa o fare simulazioni personalizzate.
+                  </p>
                 </div>
               </div>
+              {activeProfile.auditMessages.length > 0 && (
+                <button
+                  type="button"
+                  className="finanze-pill-btn tonal"
+                  onClick={() =>
+                    updateActiveProfile((prev) => ({ ...prev, auditMessages: [] }))
+                  }
+                >
+                  <Trash2 size={13} />
+                  <span>Pulisci cronologia</span>
+                </button>
+              )}
+            </div>
 
-              <div className="finanze-kv-table">
-                <div className="finanze-kv-row">
-                  <div>
-                    <strong>Limite ordinario annuo deducibile (dal 2026)</strong>
-                    <span>Collegato a &apos;Riepilogo e 730&apos;!D19</span>
-                  </div>
-                  <span className="finanze-kv-val">{formatEuro(fondoPensione.limiteOrdinario)}</span>
-                </div>
-                <div className="finanze-kv-row">
-                  <div>
-                    <strong>Extra-deducibilità giovani (1ª occupazione post 2007)?</strong>
-                    <span>Collegato a &apos;Riepilogo e 730&apos;!D20</span>
-                  </div>
-                  <span className="finanze-kv-val">{fondoPensione.extraGiovani}</span>
-                </div>
-                <div className="finanze-kv-row">
-                  <div>
-                    <strong>Extra-plafond utilizzabile quest&apos;anno (max 2.650 €)</strong>
-                    <span>Collegato a &apos;Riepilogo e 730&apos;!D21</span>
-                  </div>
-                  <span className="finanze-kv-val">{formatEuro(fondoPensione.extraPlafondInput)}</span>
-                </div>
-                <div className="finanze-kv-row emphasis">
-                  <div>
-                    <strong>PLAFOND MASSIMO DEDUCIBILE TOTALE</strong>
-                    <span>Tetto massimo annuo deducibile</span>
-                  </div>
-                  <strong className="finanze-kv-val">{formatEuro(fondoPensione.plafondMassimoTotale)}</strong>
-                </div>
-              </div>
-            </section>
+            <div className="finanze-audit-presets">
+              <button
+                type="button"
+                className="finanze-preset-chip"
+                disabled={auditLoading}
+                onClick={() => void handleRunAudit('verifica_regole')}
+              >
+                <Scale size={14} />
+                <span>Verifica regole fiscali {activeProfile.anno}</span>
+              </button>
+              <button
+                type="button"
+                className="finanze-preset-chip"
+                disabled={auditLoading}
+                onClick={() => void handleRunAudit('controlla_mancanze')}
+              >
+                <HelpCircle size={14} />
+                <span>Controlla se stiamo considerando tutto</span>
+              </button>
+              <button
+                type="button"
+                className="finanze-preset-chip"
+                disabled={auditLoading}
+                onClick={() => void handleRunAudit('confronto_fp_riscatto')}
+              >
+                <PiggyBank size={14} />
+                <span>Confronta Fondo Pensione vs Riscatto Laurea</span>
+              </button>
+            </div>
 
-            {/* Section 2: Versamenti reali & bonifico residuo */}
-            <section className="finanze-card">
-              <div className="finanze-card-head">
-                <div className="finanze-card-title">
-                  <span className="finanze-step-badge">2</span>
-                  <div>
-                    <h3>Versamenti Reali da Cedolini 2026 e Bonifico Residuo</h3>
-                    <p>Calcolato automaticamente dalle colonne F e G del foglio «Dettaglio Cedolini».</p>
-                  </div>
-                </div>
-              </div>
+            <form
+              className="finanze-audit-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleRunAudit(undefined, auditQuestion);
+              }}
+            >
+              <input
+                type="text"
+                className="finanze-audit-input"
+                placeholder={`Fai una domanda all'AI sul tuo ${activeProfile.anno} (es. "Se verso 2.500 € sul FP quanto recupero?")`}
+                value={auditQuestion}
+                disabled={auditLoading}
+                onChange={(e) => setAuditQuestion(e.target.value)}
+              />
+              <button
+                type="submit"
+                className="finanze-pill-btn primary"
+                disabled={auditLoading || !auditQuestion.trim()}
+              >
+                {auditLoading ? <Loader2 size={14} className="spin" /> : <Send size={14} />}
+                <span>Chiedi</span>
+              </button>
+            </form>
 
-              <div className="finanze-kv-table">
-                <div className="finanze-kv-row">
-                  <div>
-                    <strong>Quota Dipendente (cod. 4DTE, somma 12 cedolini)</strong>
-                    <span>1% sull&apos;imponibile previdenziale mensile (già dedotta in busta paga)</span>
-                  </div>
-                  <span className="finanze-kv-val">{formatEuro(fondoPensione.quotaDipendente)}</span>
-                </div>
-                <div className="finanze-kv-row">
-                  <div>
-                    <strong>Quota Azienda (cod. 93F2, somma 12 cedolini)</strong>
-                    <span>2% a carico azienda (concorre al tetto di 5.300 €)</span>
-                  </div>
-                  <span className="finanze-kv-val">{formatEuro(fondoPensione.quotaAzienda)}</span>
-                </div>
-                <div className="finanze-kv-row emphasis">
-                  <div>
-                    <strong>TOTALE GIÀ VERSATO IN BUSTA PAGA (DIP. + AZ.)</strong>
-                    <span>Tutto il versato reale che occupa il plafond 2026</span>
-                  </div>
-                  <strong className="finanze-kv-val">{formatEuro(fondoPensione.totaleVersatoBusta)}</strong>
-                </div>
-                <div className="finanze-kv-row positive-band">
-                  <div>
-                    <strong>QUANTO MANCA PER SATURARE IL PLAFOND (BONIFICO MAX)</strong>
-                    <span>Bonifico volontario massimo deducibile entro il 31/12/2026</span>
-                  </div>
-                  <strong className="finanze-kv-val">{formatEuro(fondoPensione.bonificoMaxResiduo)}</strong>
-                </div>
-                <div className="finanze-kv-row">
-                  <div>
-                    <strong>Versamento Volontario inserito (da &apos;Riepilogo e 730&apos;!D9)</strong>
-                    <span>Modificabile anche direttamente da qui</span>
-                  </div>
-                  <NumericCellInput
-                    ariaLabel="Versamento Volontario Fondo Pensione"
-                    value={inputs.versamentoVolontarioFP}
-                    onCommit={(v) => updateInput('versamentoVolontarioFP', v)}
-                  />
-                </div>
-                <div className="finanze-kv-row emphasis">
-                  <div>
-                    <strong>DEDUZIONE EFFETTIVA IN 730 (Quota Volontaria)</strong>
-                    <span>Quota che abbatte il tuo imponibile IRPEF nel 730</span>
-                  </div>
-                  <strong className="finanze-kv-val">{formatEuro(fondoPensione.deduzioneEffettivaFP)}</strong>
-                </div>
-                <div className="finanze-kv-row">
-                  <div>
-                    <strong>Eventuale Eccedenza NON Deducibile</strong>
-                    <span>Se &gt; 0 €, va comunicata al fondo entro il 31/12 dell&apos;anno successivo</span>
-                  </div>
-                  <strong className={`finanze-kv-val ${fondoPensione.eccedenzaNonDeducibile > 0 ? 'txt-debit' : ''}`}>
-                    {formatEuro(fondoPensione.eccedenzaNonDeducibile)}
-                  </strong>
-                </div>
+            {auditError && (
+              <div className="finanze-error-banner" role="alert">
+                <AlertCircle size={16} />
+                <p>{auditError}</p>
               </div>
-            </section>
-          </div>
-        )}
+            )}
+
+            {activeProfile.auditMessages.length > 0 && (
+              <div className="finanze-audit-thread">
+                {[...activeProfile.auditMessages].reverse().map((msg) => (
+                  <article key={msg.id} className="finanze-audit-item">
+                    <div className="finanze-audit-q">
+                      <Bot size={15} />
+                      <strong>{msg.question}</strong>
+                      <span className="finanze-audit-model">
+                        {msg.provider} · {msg.model}
+                      </span>
+                    </div>
+                    <SimpleMarkdownBlock text={msg.answer} />
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
       </div>
-    </main>
+    </section>
   );
 };

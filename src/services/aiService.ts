@@ -738,48 +738,19 @@ export interface RunAiTransformParams {
   contextTitle?: string;
 }
 
-export async function runAiTransform(params: RunAiTransformParams): Promise<string> {
-  const { config, action, customPrompt, sourceText, contextTitle } = params;
+export interface RunAiPromptParams {
+  config: AiConfig;
+  providerOverride?: AiProvider;
+  modelOverride?: string;
+  systemPrompt: string;
+  userMessage: string;
+  temperature?: number;
+}
+
+export async function runAiPrompt(params: RunAiPromptParams): Promise<string> {
+  const { config, systemPrompt, userMessage, temperature = 0.35 } = params;
   const provider = params.providerOverride || config.provider;
   const model = (params.modelOverride || getActiveModelName(config, provider)).trim();
-  const cleanSource = sourceText.trim();
-
-  if (!cleanSource && action !== 'custom') {
-    throw new Error('Scrivi prima del testo nella nota o nel box data per poterlo elaborare.');
-  }
-
-  const instruction = buildInstructionForAction(action, customPrompt);
-  const isWordLookup = action === 'synonyms' || action === 'antonyms';
-  const isWordMeaning = action === 'meaning';
-  const isTranslate = action === 'translate';
-  const isSingleWordSource = !/\s/.test(cleanSource);
-  const systemPrompt = isWordLookup
-    ? "Sei un dizionario linguistico integrato nell'app di appunti myLife. " +
-      'Rispondi nella stessa lingua della parola fornita (di default italiano). ' +
-      'Restituisci SOLO una lista di 6-10 parole separate da virgola, senza alcuna premessa, spiegazione, numerazione o punteggiatura finale.'
-    : isWordMeaning
-      ? "Sei un dizionario integrato nell'app di appunti myLife. " +
-        'Spiega in italiano in modo chiaro, preciso e conciso il significato della parola richiesta, includendo una breve frase di esempio se utile. ' +
-        'Restituisci SOLO la spiegazione (puoi usare **grassetto** o *corsivo* in Markdown), senza saluti o premesse.'
-      : isTranslate
-        ? "Sei un traduttore preciso integrato nell'app di appunti myLife. " +
-          'Restituisci SOLO la traduzione nella lingua richiesta (preservando eventuale formattazione Markdown come elenchi, checklist e grassetti), senza saluti, premesse, virgolette o spiegazioni.'
-        : "Sei un assistente integrato nell'app di appunti myLife. " +
-          'Rispondi nella stessa lingua del testo (di default italiano). ' +
-          'Restituisci SOLO il testo finale pronto da inserire nella nota, senza saluti, premesse o spiegazioni (niente "Ecco il testo riscritto:"). ' +
-          'Puoi usare Markdown pulito (**grassetto**, elenchi "- ", checklist "- [ ] " per TODO, titoli "## ").';
-
-  const userMessage = [
-    contextTitle ? `Contesto: ${contextTitle}` : '',
-    `Richiesta: ${instruction}`,
-    cleanSource
-      ? isWordLookup || isWordMeaning || (isTranslate && isSingleWordSource)
-        ? `\nParola: ${cleanSource}`
-        : `\nTesto:\n${cleanSource}`
-      : '',
-  ]
-    .filter(Boolean)
-    .join('\n');
 
   const personalKey =
     provider === 'groq' ? config.groqApiKey.trim() : config.geminiApiKey.trim();
@@ -840,7 +811,7 @@ export async function runAiTransform(params: RunAiTransformParams): Promise<stri
         },
         body: JSON.stringify({
           model: resolvedModel,
-          temperature: 0.35,
+          temperature,
           ...(withEffort && groqEffort ? { reasoning_effort: groqEffort } : {}),
           messages: [
             { role: 'system', content: systemPrompt },
@@ -905,7 +876,7 @@ export async function runAiTransform(params: RunAiTransformParams): Promise<stri
           },
         ],
         generationConfig: {
-          temperature: 0.35,
+          temperature,
           ...(withThinking && thinkingConfig ? { thinkingConfig } : {}),
         },
       }),
@@ -947,6 +918,57 @@ export async function runAiTransform(params: RunAiTransformParams): Promise<stri
     .trim();
   if (!text) throw new Error('Gemini ha restituito una risposta vuota.');
   return text;
+}
+
+export async function runAiTransform(params: RunAiTransformParams): Promise<string> {
+  const { config, action, customPrompt, sourceText, contextTitle } = params;
+  const cleanSource = sourceText.trim();
+
+  if (!cleanSource && action !== 'custom') {
+    throw new Error('Scrivi prima del testo nella nota o nel box data per poterlo elaborare.');
+  }
+
+  const instruction = buildInstructionForAction(action, customPrompt);
+  const isWordLookup = action === 'synonyms' || action === 'antonyms';
+  const isWordMeaning = action === 'meaning';
+  const isTranslate = action === 'translate';
+  const isSingleWordSource = !/\s/.test(cleanSource);
+  const systemPrompt = isWordLookup
+    ? "Sei un dizionario linguistico integrato nell'app di appunti myLife. " +
+      'Rispondi nella stessa lingua della parola fornita (di default italiano). ' +
+      'Restituisci SOLO una lista di 6-10 parole separate da virgola, senza alcuna premessa, spiegazione, numerazione o punteggiatura finale.'
+    : isWordMeaning
+      ? "Sei un dizionario integrato nell'app di appunti myLife. " +
+        'Spiega in italiano in modo chiaro, preciso e conciso il significato della parola richiesta, includendo una breve frase di esempio se utile. ' +
+        'Restituisci SOLO la spiegazione (puoi usare **grassetto** o *corsivo* in Markdown), senza saluti o premesse.'
+      : isTranslate
+        ? "Sei un traduttore preciso integrato nell'app di appunti myLife. " +
+          'Restituisci SOLO la traduzione nella lingua richiesta (preservando eventuale formattazione Markdown come elenchi, checklist e grassetti), senza saluti, premesse, virgolette o spiegazioni.'
+        : "Sei un assistente integrato nell'app di appunti myLife. " +
+          'Rispondi nella stessa lingua del testo (di default italiano). ' +
+          'Restituisci SOLO il testo finale pronto da inserire nella nota, senza saluti, premesse o spiegazioni (niente "Ecco il testo riscritto:"). ' +
+          'Puoi usare Markdown pulito (**grassetto**, elenchi "- ", checklist "- [ ] " per TODO, titoli "## ").';
+
+  const userMessage = [
+    contextTitle ? `Contesto: ${contextTitle}` : '',
+    `Richiesta: ${instruction}`,
+    cleanSource
+      ? isWordLookup || isWordMeaning || (isTranslate && isSingleWordSource)
+        ? `\nParola: ${cleanSource}`
+        : `\nTesto:\n${cleanSource}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  return runAiPrompt({
+    config,
+    providerOverride: params.providerOverride,
+    modelOverride: params.modelOverride,
+    systemPrompt,
+    userMessage,
+    temperature: 0.35,
+  });
 }
 
 export async function testAiConnection(config: AiConfig): Promise<string> {

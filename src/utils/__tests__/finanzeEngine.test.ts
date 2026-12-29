@@ -1,121 +1,169 @@
 import { describe, expect, it } from 'vitest';
 import {
-  computeFinanze,
+  buildFinanzeAuditPrompt,
+  buildFinanzeCalculationPrompt,
+  computeInputSummary,
   createDefaultFinanzeData,
+  createDefaultYearProfile,
   normalizeFinanzeData,
+  parseFinanzeAiResponse,
+  parseItalianNumber,
 } from '../finanzeEngine';
 import { buildFinanzeXlsxBytes } from '../finanzeXlsxExport';
 
-describe('Finanze calculation engine (1:1 parity with Analisi_Cedolini_RAI_2026_730_e_CRAIPI-v7.xlsx)', () => {
-  it('matches every cached value in the original Excel workbook', () => {
-    const data = createDefaultFinanzeData();
-    const res = computeFinanze(data);
+describe('finanzeEngine (simplified multi-year AI model)', () => {
+  it('computes weighted annual RAL across monthly promotions and % / € pension contributions', () => {
+    const profile = createDefaultYearProfile(2026);
+    // Gen-Giu 34.000 €, Lug-Dic 38.000 € => media annua 36.000 €
+    profile.ralMensili = [
+      34000, 34000, 34000, 34000, 34000, 34000,
+      38000, 38000, 38000, 38000, 38000, 38000,
+    ];
+    profile.fondoPensioneDipendente = { mode: 'percent', value: 1.5 }; // 540 €
+    profile.fondoPensioneAzienda = { mode: 'amount', value: 720 };     // 720 €
+    profile.fondoPensioneVolontario = 1000;
 
-    // Dettaglio Cedolini row 16 & 17
-    expect(res.cedoliniTotals.ralMedia).toBeCloseTo(32358.671667, 4);
-    expect(res.cedoliniTotals.totaleCompetenze).toBeCloseTo(37959.18, 2);
-    expect(res.cedoliniTotals.contribPrevDip).toBeCloseTo(3274.1, 2);
-    expect(res.cedoliniTotals.imponibilePrev4IAE).toBeCloseTo(34586, 2);
-    expect(res.cedoliniTotals.fpDipCraipi).toBeCloseTo(342.53, 2);
-    expect(res.cedoliniTotals.fpAziendaCraipi).toBeCloseTo(650.96, 2);
-    expect(res.cedoliniTotals.imponibileIrpefMese).toBeCloseTo(27183.33, 2);
-    expect(res.cedoliniTotals.irpefLordaMese).toBeCloseTo(6506.69, 2);
-    expect(res.cedoliniTotals.detrazioniMese).toBeCloseTo(1869.74, 2);
-    expect(res.cedoliniTotals.irpefNettaMese).toBeCloseTo(4545.12, 2);
-    expect(res.cedoliniTotals.irpefDistinta14a).toBeCloseTo(520.06, 2);
-    expect(res.cedoliniTotals.addRegAP).toBeCloseTo(452.69, 2);
-    expect(res.cedoliniTotals.addComAP).toBeCloseTo(295.61, 2);
-    expect(res.cedoliniTotals.addComAccto).toBeCloseTo(66.85, 2);
-    expect(res.cedoliniTotals.nettoPagatoBusta).toBeCloseTo(26624.41, 2);
-    expect(res.cedoliniTotals.conguaglioIrpefNetta).toBeCloseTo(5067.16, 2);
-
-    // Fondo Pensione sheet
-    expect(res.fondoPensione.plafondMassimoTotale).toBeCloseTo(5300, 2);
-    expect(res.fondoPensione.totaleVersatoBusta).toBeCloseTo(993.49, 2);
-    expect(res.fondoPensione.bonificoMaxResiduo).toBeCloseTo(4306.51, 2);
-    expect(res.fondoPensione.deduzioneEffettivaFP).toBe(0);
-    expect(res.fondoPensione.eccedenzaNonDeducibile).toBe(0);
-
-    // Riepilogo e 730 KPI & sections
-    expect(res.redditoComplessivo).toBeCloseTo(33591.93, 2);
-    expect(res.redditoImponibileNetto).toBeCloseTo(32316.93, 2);
-    expect(res.quotaInScaglione33).toBeCloseTo(5591.93, 2);
-    expect(res.quotaDeducibileTotale).toBeCloseTo(1275, 2);
-    expect(res.risparmioIrpef).toBeCloseTo(420.75, 2);
-    expect(res.risparmioAddizionali).toBeCloseTo(24.90026, 4);
-    expect(res.risparmioFiscaleTotale).toBeCloseTo(445.65026, 4);
-    expect(res.recuperoPercentuale).toBeCloseTo(0.3495296, 5);
-
-    // Scaglioni IRPEF 2026
-    expect(res.scaglioni[0].irpefLorda).toBeCloseTo(6440, 2);
-    expect(res.scaglioni[1].imponibile).toBeCloseTo(4316.93, 2);
-    expect(res.scaglioni[1].irpefLorda).toBeCloseTo(1424.5869, 4);
-    expect(res.scaglioni[2].irpefLorda).toBe(0);
-    expect(res.aliquotaMarginale).toBe(0.33);
-    expect(res.totaleIrpefLorda).toBeCloseTo(7864.5869, 4);
-
-    // Conguaglio 730
-    expect(res.righeConguaglio[0].dovutoAnnuo).toBeCloseTo(5076.090245, 4);
-    expect(res.righeConguaglio[0].giaTrattenuto).toBeCloseTo(6021.08, 2);
-    expect(res.righeConguaglio[0].saldo730).toBeCloseTo(944.989755, 4);
-    expect(res.righeConguaglio[0].esito).toBe('A CREDITO');
-
-    expect(res.righeConguaglio[1].dovutoAnnuo).toBeCloseTo(430.566179, 4);
-    expect(res.righeConguaglio[1].giaTrattenuto).toBeCloseTo(413.18, 2);
-    expect(res.righeConguaglio[1].saldo730).toBeCloseTo(-17.386179, 4);
-    expect(res.righeConguaglio[1].esito).toBe('A DEBITO');
-
-    expect(res.righeConguaglio[2].dovutoAnnuo).toBeCloseTo(200.571058, 4);
-    expect(res.righeConguaglio[2].giaTrattenuto).toBeCloseTo(168.71, 2);
-    expect(res.righeConguaglio[2].saldo730).toBeCloseTo(-31.861058, 4);
-    expect(res.righeConguaglio[2].esito).toBe('A DEBITO');
-
-    expect(res.totaleDovutoAnnuo).toBeCloseTo(5707.227483, 4);
-    expect(res.totaleGiaTrattenuto).toBeCloseTo(6602.97, 2);
-    expect(res.totaleSaldo730).toBeCloseTo(895.742517, 4);
-    expect(res.esitoFinale730).toBe('RIMBORSO');
+    const summary = computeInputSummary(profile);
+    expect(summary.ralAnnuaEffettiva).toBeCloseTo(36000, 4);
+    expect(summary.mesiLavorati).toBe(12);
+    expect(summary.ralPeriodi).toHaveLength(2);
+    expect(summary.ralPeriodi[0]).toMatchObject({ fromMonth: 'Gen', toMonth: 'Giu', months: 6, ral: 34000 });
+    expect(summary.ralPeriodi[1]).toMatchObject({ fromMonth: 'Lug', toMonth: 'Dic', months: 6, ral: 38000 });
+    expect(summary.fpDipendenteEuro).toBeCloseTo(540, 4);
+    expect(summary.fpAziendaEuro).toBeCloseTo(720, 4);
+    expect(summary.fpTotaleVersatoEuro).toBeCloseTo(2260, 4);
   });
 
-  it('dynamically updates when voluntary FP, extra-plafond, and Riscatto change', () => {
-    const data = createDefaultFinanzeData();
-    data.inputs.extraDeducibilitaGiovani = 'Sì';
-    data.inputs.extraPlafondFP = 3000; // capped at 2650 -> plafond = 7950
-    data.inputs.versamentoVolontarioFP = 8000; // exceeds residual 6956.51
-    data.inputs.tipologiaRiscattoLaurea = 'Nessuno';
+  it('builds complete calculation and audit prompts containing all user inputs and target year', () => {
+    const profile = createDefaultYearProfile(2027);
+    profile.giorniLavoroDipendente = 300;
+    profile.riscattoLaureaImporto = 2400;
+    profile.riscattoLaureaTipo = 'ordinario';
+    profile.speseSanitarie = 650;
+    profile.altreSpeseDetraibili19 = 1200;
+    profile.detrazioniDirette730 = 450;
+    profile.altriRedditiImponibiliIrpef = 1500;
 
-    const res = computeFinanze(data);
-    expect(res.fondoPensione.plafondMassimoTotale).toBeCloseTo(7950, 2);
-    expect(res.fondoPensione.bonificoMaxResiduo).toBeCloseTo(6956.51, 2);
-    expect(res.fondoPensione.deduzioneEffettivaFP).toBeCloseTo(6956.51, 2);
-    expect(res.fondoPensione.eccedenzaNonDeducibile).toBeCloseTo(1043.49, 2);
-    expect(res.deduzioneRiscattoLaurea).toBe(0);
-    expect(res.redditoImponibileNetto).toBeCloseTo(33591.93 - 6956.51, 2);
-    expect(res.aliquotaMarginale).toBe(0.23); // dropped below 28k!
+    const calcPrompt = buildFinanzeCalculationPrompt(profile);
+    expect(calcPrompt.systemPrompt).toContain('2027');
+    expect(calcPrompt.userMessage).toContain('300 giorni');
+    expect(calcPrompt.userMessage).toContain('Ordinario');
+    expect(calcPrompt.userMessage).toContain('650,00 €');
+    expect(calcPrompt.userMessage).toContain('1.200,00 €');
+    expect(calcPrompt.userMessage).toContain('450,00 €');
+    expect(calcPrompt.userMessage).toContain('1.500,00 €');
+
+    const auditPrompt = buildFinanzeAuditPrompt(profile, '', 'controlla_mancanze');
+    expect(auditPrompt.userMessage).toContain('audit fiscale');
+    expect(auditPrompt.userMessage).toContain('2027');
   });
 
-  it('normalizes partial or invalid persisted data safely', () => {
-    const normalized = normalizeFinanzeData({ inputs: { versamentoVolontarioFP: 500, extraDeducibilitaGiovani: 'Sì' } });
-    expect(normalized.inputs.versamentoVolontarioFP).toBe(500);
-    expect(normalized.inputs.extraDeducibilitaGiovani).toBe('Sì');
-    expect(normalized.cedolini).toHaveLength(12);
+  it('parses fenced JSON AI responses with breakdowns and gracefully falls back on plain prose', () => {
+    const fencedJson = `Ecco il risultato richiesto:
+\`\`\`json
+{
+  "redditoComplessivoBase": {
+    "titolo": "Reddito complessivo annuo base",
+    "totale": 32691.6,
+    "formulaTestuale": "RAL (36.000,00 €) − INPS 9,19% (3.308,40 €) = 32.691,60 €",
+    "voci": [
+      { "nome": "RAL annua effettiva", "segno": "+", "valore": 36000 },
+      { "nome": "Contributi INPS dipendente", "segno": "-", "valore": 3308.4 }
+    ]
+  },
+  "redditoComplessivoImponibile": {
+    "titolo": "Reddito complessivo imponibile",
+    "totale": 31611.6,
+    "formulaTestuale": "32.691,60 € − 1.080,00 € = 31.611,60 €",
+    "voci": [
+      { "nome": "Reddito complessivo base", "segno": "+", "valore": 32691.6 },
+      { "nome": "Fondo Pensione deducibile", "segno": "-", "valore": 1080 }
+    ]
+  },
+  "irpefLorda": {
+    "titolo": "IRPEF lorda",
+    "totale": 7631.83,
+    "formulaTestuale": "28.000 × 23% + 3.611,60 × 33%",
+    "voci": [
+      { "nome": "1° scaglione (23%)", "segno": "+", "valore": 6440 },
+      { "nome": "2° scaglione (33%)", "segno": "+", "valore": 1191.83 }
+    ]
+  },
+  "totaleDetrazioni": {
+    "titolo": "Totale detrazioni",
+    "totale": 2450.0,
+    "formulaTestuale": "Detrazione lavoro dipendente + spese",
+    "voci": [{ "nome": "Detrazione lavoro dipendente", "segno": "+", "valore": 2450 }]
+  },
+  "irpefNetta": {
+    "titolo": "IRPEF netta",
+    "totale": 5181.83,
+    "formulaTestuale": "7.631,83 € − 2.450,00 € = 5.181,83 €",
+    "voci": [
+      { "nome": "IRPEF lorda", "segno": "+", "valore": 7631.83 },
+      { "nome": "Totale detrazioni", "segno": "-", "valore": 2450 }
+    ]
+  },
+  "ottimizzazione": {
+    "plafondFondoPensioneAnno": 5300,
+    "versatoFondoPensioneTotale": 1080,
+    "deducibileResiduoFondoPensione": 4220,
+    "aliquotaMarginaleEffettivaPct": 38.5,
+    "risparmioFiscaleAttuale": 415.8,
+    "risparmioPotenzialeSaturandoFp": 1624.7,
+    "strategiaConsigliata": "Satura il fondo pensione entro il 31/12.",
+    "confrontoFpVsRiscatto": "Il fondo pensione offre maggiore liquidità fiscale.",
+    "azioniSuggerite": []
+  },
+  "regoleApplicate": [
+    { "ambito": "IRPEF 2026", "regola": "Aliquote 23% / 33% / 43%" }
+  ],
+  "controlliEMancanze": ["Verifica addizionali regionali e comunali."]
+}
+\`\`\``;
+
+    const parsed = parseFinanzeAiResponse(fencedJson, {
+      anno: 2026,
+      provider: 'Gemini',
+      model: 'gemini-3.8-flash',
+      promptSnapshot: 'test',
+    });
+    expect(parsed.rawMarkdownFallback).toBeUndefined();
+    expect(parsed.redditoComplessivoBase.totale).toBeCloseTo(32691.6, 2);
+    expect(parsed.irpefNetta.totale).toBeCloseTo(5181.83, 2);
+    expect(parsed.ottimizzazione.deducibileResiduoFondoPensione).toBeCloseTo(4220, 2);
+    expect(parsed.regoleApplicate).toHaveLength(1);
+
+    const fallback = parseFinanzeAiResponse('Risposta discorsiva senza JSON', {
+      anno: 2026,
+      provider: 'Groq',
+      model: 'llama',
+      promptSnapshot: 'test',
+    });
+    expect(fallback.rawMarkdownFallback).toBe('Risposta discorsiva senza JSON');
   });
 
-  it('generates a valid multi-sheet OOXML .xlsx ZIP archive with live formulas', () => {
-    const data = createDefaultFinanzeData();
-    const bytes = buildFinanzeXlsxBytes(data);
-    // ZIP magic bytes PK\x03\x04
-    expect(bytes[0]).toBe(0x50);
-    expect(bytes[1]).toBe(0x4b);
-    expect(bytes[2]).toBe(0x03);
-    expect(bytes[3]).toBe(0x04);
+  it('normalizes Italian numbers, migrates legacy v1 data, and generates valid .xlsx archive', () => {
+    expect(parseItalianNumber('1.234,56 €')).toBeCloseTo(1234.56, 4);
+    expect(parseItalianNumber('9,19%')).toBeCloseTo(9.19, 4);
 
-    const text = new TextDecoder().decode(bytes);
-    expect(text).toContain('xl/workbook.xml');
-    expect(text).toContain('Riepilogo e 730');
-    expect(text).toContain('Dettaglio Cedolini');
-    expect(text).toContain('Fondo Pensione');
-    expect(text).toContain('AVERAGE(B4:B15)');
-    expect(text).toContain('SUM(E47:E49)');
-    expect(text).toContain('MAX(0, B8-B12)');
+    const migrated = normalizeFinanzeData({
+      inputs: {
+        versamentoVolontarioFp: 1500,
+        speseMediche: 400,
+        tipologiaRiscattoLaurea: 'Ordinario (Deducibile)',
+        riscattoLaureaImporto: 2000,
+      },
+    });
+    expect(migrated.version).toBe(2);
+    expect(migrated.years['2026'].fondoPensioneVolontario).toBe(1500);
+    expect(migrated.years['2026'].speseSanitarie).toBe(400);
+    expect(migrated.years['2026'].riscattoLaureaTipo).toBe('ordinario');
+
+    const fresh = createDefaultFinanzeData();
+    const bytes = buildFinanzeXlsxBytes(fresh.years['2026']);
+    expect(bytes[0]).toBe(0x50); // 'P'
+    expect(bytes[1]).toBe(0x4b); // 'K'
+    expect(bytes.length).toBeGreaterThan(2000);
   });
 });
