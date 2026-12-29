@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyPdfExtractionToProfile,
+  buildExtraIncomeCuExtractionPrompt,
   buildFinanzeAuditPrompt,
   buildFinanzeCalculationPrompt,
   buildFinanzePdfExtractionPrompt,
@@ -8,9 +9,11 @@ import {
   createDefaultFinanzeData,
   createDefaultYearProfile,
   normalizeFinanzeData,
+  parseExtraIncomeCuExtractionResponse,
   parseFinanzeAiResponse,
   parseFinanzePdfExtractionResponse,
   parseItalianNumber,
+  sumExtraIncomes,
 } from '../finanzeEngine';
 import { buildFinanzeXlsxBytes } from '../finanzeXlsxExport';
 
@@ -265,5 +268,91 @@ describe('finanzeEngine (simplified multi-year AI model)', () => {
     const summaryWithVol = computeInputSummary(profile);
     expect(summaryWithVol.fpTotaleVersatoEuro).toBe(1500);
     expect(buildFinanzeCalculationPrompt(profile).userMessage).toContain('nessun cedolino ancora estratto');
+  });
+
+  it('supports dynamic extra-income items (manual & CU PDF extraction) and migrates legacy numeric field', () => {
+    // 1. Legacy single number migrates into 1 manual item
+    const migrated = normalizeFinanzeData({
+      version: 2,
+      updatedAt: '2026-12-29T10:00:00Z',
+      activeYear: 2026,
+      years: {
+        '2026': {
+          anno: 2026,
+          altriRedditiImponibiliIrpef: 4147.47,
+        },
+      },
+    });
+    expect(migrated.years['2026'].altriRedditiItems).toHaveLength(1);
+    expect(migrated.years['2026'].altriRedditiItems[0].importo).toBeCloseTo(4147.47, 2);
+    expect(migrated.years['2026'].altriRedditiImponibiliIrpef).toBeCloseTo(4147.47, 2);
+
+    // 2. CU PDF extraction prompt + parser
+    const cuPrompt = buildExtraIncomeCuExtractionPrompt({
+      extractedPdfText:
+        'CERTIFICAZIONE UNICA 2026 - Universita XYZ - Borsa di studio Master II livello\nPunto 2: 4.147,47 | Punto 21 Ritenute IRPEF: 953,92 | Punto 22 Addizionale regionale: 51,01',
+      fileName: 'CU_Borsa_Master_2026.pdf',
+      currentYear: 2026,
+    });
+    expect(cuPrompt.systemPrompt).toContain('ESCLUDI SEMPRE');
+    expect(cuPrompt.userMessage).toContain('CU_Borsa_Master_2026.pdf');
+
+    const extracted = parseExtraIncomeCuExtractionResponse(
+      `\`\`\`json
+{
+  "categoria": "borsa_studio",
+  "descrizione": "Borsa di studio Master II livello — Università XYZ",
+  "importo": 4147.47,
+  "tipoImporto": "lordo",
+  "ritenutaIrpef": 953.92,
+  "addizionaliTrattenute": 51.01,
+  "giorniDetrazione": 180,
+  "cuNote": "Letti CU punto 2 e punto 21 (esclusa IRAP)"
+}
+\`\`\``,
+      'CU_Borsa_Master_2026.pdf'
+    );
+    expect(extracted.categoria).toBe('borsa_studio');
+    expect(extracted.importo).toBeCloseTo(4147.47, 2);
+    expect(extracted.ritenutaIrpef).toBeCloseTo(953.92, 2);
+
+    // 3. Itemized calculation prompt + summary
+    const profile = createDefaultYearProfile(2026);
+    profile.altriRedditiItems = [
+      {
+        id: 'inc_1',
+        mode: 'cu_pdf',
+        ...extracted,
+        cuFileName: 'CU_Borsa_Master_2026.pdf',
+        cuExtractedAt: '2026-12-29T12:00:00Z',
+      },
+      {
+        id: 'inc_2',
+        mode: 'manual',
+        categoria: 'prestazione_occasionale',
+        descrizione: 'Consulenza occasionale',
+        importo: 1000,
+        tipoImporto: 'lordo',
+        ritenutaIrpef: 200,
+        addizionaliTrattenute: 0,
+        giorniDetrazione: null,
+        cuFileName: null,
+        cuExtractedAt: null,
+        cuNote: 'Ritenuta 20%',
+      },
+    ];
+    profile.altriRedditiImponibiliIrpef = sumExtraIncomes(profile.altriRedditiItems);
+
+    const summary = computeInputSummary(profile);
+    expect(summary.altriRedditiTotaleEuro).toBeCloseTo(5147.47, 2);
+    expect(summary.altriRedditiRitenuteIrpefEuro).toBeCloseTo(1153.92, 2);
+
+    const promptText = buildFinanzeCalculationPrompt(profile).userMessage;
+    expect(promptText).toContain('Borsa di studio Master II livello');
+    expect(promptText).toContain('4.147,47 €');
+    expect(promptText).toContain('953,92 €');
+    expect(promptText).toContain('CU_Borsa_Master_2026.pdf');
+    expect(promptText).toContain('Consulenza occasionale');
+    expect(promptText).toContain('1.153,92 €');
   });
 });

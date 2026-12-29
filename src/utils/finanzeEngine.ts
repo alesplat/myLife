@@ -107,6 +107,69 @@ export interface FinanzeAiAuditMessage {
 
 export type EmploymentInputMode = 'pdf' | 'manual';
 
+export type ExtraIncomeCategory =
+  | 'borsa_studio'
+  | 'prestazione_occasionale'
+  | 'affitto_ordinario'
+  | 'seconda_cu'
+  | 'altro';
+
+export type ExtraIncomeAmountKind = 'lordo' | 'netto';
+export type ExtraIncomeEntryMode = 'manual' | 'cu_pdf';
+
+export interface ExtraIncomeItem {
+  id: string;
+  mode: ExtraIncomeEntryMode;
+  categoria: ExtraIncomeCategory;
+  descrizione: string;
+  importo: number;
+  tipoImporto: ExtraIncomeAmountKind;
+  ritenutaIrpef: number;
+  addizionaliTrattenute: number;
+  giorniDetrazione: number | null;
+  cuFileName?: string | null;
+  cuExtractedAt?: string | null;
+  cuNote?: string;
+}
+
+export const EXTRA_INCOME_CATEGORY_LABELS: Record<ExtraIncomeCategory, string> = {
+  borsa_studio: 'Borsa di studio imponibile (assimilato dip.)',
+  prestazione_occasionale: 'Prestazione occasionale',
+  affitto_ordinario: 'Affitto ordinario (no cedolare secca)',
+  seconda_cu: 'Seconda CU / altro lavoro dipendente',
+  altro: 'Altro reddito imponibile IRPEF',
+};
+
+export function createEmptyExtraIncomeItem(
+  mode: ExtraIncomeEntryMode = 'manual'
+): ExtraIncomeItem {
+  return {
+    id: `inc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    mode,
+    categoria: 'altro',
+    descrizione: '',
+    importo: 0,
+    tipoImporto: 'lordo',
+    ritenutaIrpef: 0,
+    addizionaliTrattenute: 0,
+    giorniDetrazione: null,
+    cuFileName: null,
+    cuExtractedAt: null,
+    cuNote: '',
+  };
+}
+
+export function sumExtraIncomes(items: ExtraIncomeItem[]): number {
+  return items.reduce((acc, item) => acc + Math.max(0, Number.isFinite(item.importo) ? item.importo : 0), 0);
+}
+
+export function sumExtraIncomesIrpef(items: ExtraIncomeItem[]): number {
+  return items.reduce(
+    (acc, item) => acc + Math.max(0, Number.isFinite(item.ritenutaIrpef) ? item.ritenutaIrpef : 0),
+    0
+  );
+}
+
 export interface FinanzeYearProfile {
   anno: number;
   /** Modalità di inserimento per la parte lavoro dipendente: lettura cedolini PDF oppure manuale. */
@@ -118,13 +181,16 @@ export interface FinanzeYearProfile {
   ralMensili: number[];
   fondoPensioneDipendente: PensionContributionInput;
   fondoPensioneAzienda: PensionContributionInput;
-  /** Campi sempre manuali (fuori dal reddito da lavoro dipendente / busta paga) */
+  /** Campi sempre manuali / fuori dal lavoro dipendente principale */
   fondoPensioneVolontario: number;
   riscattoLaureaImporto: number;
   riscattoLaureaTipo: RiscattoLaureaTipo;
   speseSanitarie: number;
   altreSpeseDetraibili19: number;
   detrazioniDirette730: number;
+  /** Lista dinamica di altri redditi imponibili IRPEF (configurazione manuale oppure lettura CU PDF). */
+  altriRedditiItems: ExtraIncomeItem[];
+  /** Somma sincronizzata di altriRedditiItems (mantenuta per compatibilità export/sync). */
   altriRedditiImponibiliIrpef: number;
   /** Opzioni facoltative per affinare il calcolo (con default realistici italiani) */
   aliquotaInpsDipendente: number;
@@ -165,6 +231,8 @@ export interface FinanzeInputSummary {
   fpAziendaEuro: number;
   fpVolontarioEuro: number;
   fpTotaleVersatoEuro: number;
+  altriRedditiTotaleEuro: number;
+  altriRedditiRitenuteIrpefEuro: number;
 }
 
 const DEFAULT_YEAR = 2026;
@@ -185,6 +253,7 @@ export function createDefaultYearProfile(anno: number = DEFAULT_YEAR): FinanzeYe
     speseSanitarie: 0,
     altreSpeseDetraibili19: 0,
     detrazioniDirette730: 0,
+    altriRedditiItems: [],
     altriRedditiImponibiliIrpef: 0,
     aliquotaInpsDipendente: 9.19,
     primaOccupazionePost2007: false,
@@ -395,6 +464,63 @@ function normalizeYearProfile(raw: unknown, fallbackYear: number): FinanzeYearPr
       model: typeof m.model === 'string' ? m.model : '',
     }));
 
+  const validCategories: ExtraIncomeCategory[] = [
+    'borsa_studio',
+    'prestazione_occasionale',
+    'affitto_ordinario',
+    'seconda_cu',
+    'altro',
+  ];
+  const rawLegacyOther = finiteNumber(obj.altriRedditiImponibiliIrpef, 0, 0, 10_000_000);
+  let altriRedditiItems: ExtraIncomeItem[] = [];
+  if (Array.isArray(obj.altriRedditiItems)) {
+    altriRedditiItems = (obj.altriRedditiItems as unknown[])
+      .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === 'object'))
+      .slice(0, 30)
+      .map((it, idx) => {
+        const cat = validCategories.includes(it.categoria as ExtraIncomeCategory)
+          ? (it.categoria as ExtraIncomeCategory)
+          : 'altro';
+        return {
+          id: typeof it.id === 'string' && it.id ? it.id : `inc_norm_${idx}_${anno}`,
+          mode: it.mode === 'cu_pdf' ? 'cu_pdf' : 'manual',
+          categoria: cat,
+          descrizione: typeof it.descrizione === 'string' ? it.descrizione.slice(0, 160) : '',
+          importo: finiteNumber(it.importo, 0, 0, 10_000_000),
+          tipoImporto: it.tipoImporto === 'netto' ? 'netto' : 'lordo',
+          ritenutaIrpef: finiteNumber(it.ritenutaIrpef, 0, 0, 10_000_000),
+          addizionaliTrattenute: finiteNumber(it.addizionaliTrattenute, 0, 0, 1_000_000),
+          giorniDetrazione:
+            it.giorniDetrazione === null || it.giorniDetrazione === undefined
+              ? null
+              : Math.round(finiteNumber(it.giorniDetrazione, 0, 0, 366)),
+          cuFileName: typeof it.cuFileName === 'string' && it.cuFileName ? it.cuFileName : null,
+          cuExtractedAt:
+            typeof it.cuExtractedAt === 'string' && it.cuExtractedAt ? it.cuExtractedAt : null,
+          cuNote: typeof it.cuNote === 'string' ? it.cuNote.slice(0, 300) : '',
+        };
+      });
+  } else if (rawLegacyOther > 0) {
+    altriRedditiItems = [
+      {
+        id: `inc_legacy_${anno}`,
+        mode: 'manual',
+        categoria: 'altro',
+        descrizione: 'Altri redditi imponibili IRPEF',
+        importo: rawLegacyOther,
+        tipoImporto: 'lordo',
+        ritenutaIrpef: 0,
+        addizionaliTrattenute: 0,
+        giorniDetrazione: null,
+        cuFileName: null,
+        cuExtractedAt: null,
+        cuNote: '',
+      },
+    ];
+  }
+  const syncedAltriRedditiTotale =
+    altriRedditiItems.length > 0 ? sumExtraIncomes(altriRedditiItems) : rawLegacyOther;
+
   return {
     anno,
     employmentInputMode: obj.employmentInputMode === 'pdf' ? 'pdf' : 'manual',
@@ -414,7 +540,8 @@ function normalizeYearProfile(raw: unknown, fallbackYear: number): FinanzeYearPr
     speseSanitarie: finiteNumber(obj.speseSanitarie, 0, 0, 1_000_000),
     altreSpeseDetraibili19: finiteNumber(obj.altreSpeseDetraibili19, 0, 0, 1_000_000),
     detrazioniDirette730: finiteNumber(obj.detrazioniDirette730, 0, 0, 1_000_000),
-    altriRedditiImponibiliIrpef: finiteNumber(obj.altriRedditiImponibiliIrpef, 0, 0, 10_000_000),
+    altriRedditiItems,
+    altriRedditiImponibiliIrpef: syncedAltriRedditiTotale,
     aliquotaInpsDipendente: finiteNumber(obj.aliquotaInpsDipendente, 9.19, 0, 35),
     primaOccupazionePost2007: obj.primaOccupazionePost2007 === true,
     addizionaleRegionalePct:
@@ -578,8 +705,15 @@ export function computeInputSummary(profile: FinanzeYearProfile): FinanzeInputSu
         ? Math.max(0, ralAnnuaEffettiva - inpsStimatoEuro)
         : 0
     : Math.max(0, ralAnnuaEffettiva - inpsStimatoEuro);
-  const redditoBaseStimatoEuro =
-    redditoBaseDipendente + Math.max(0, profile.altriRedditiImponibiliIrpef);
+  const altriRedditiTotaleEuro =
+    profile.altriRedditiItems && profile.altriRedditiItems.length > 0
+      ? sumExtraIncomes(profile.altriRedditiItems)
+      : Math.max(0, profile.altriRedditiImponibiliIrpef);
+  const altriRedditiRitenuteIrpefEuro =
+    profile.altriRedditiItems && profile.altriRedditiItems.length > 0
+      ? sumExtraIncomesIrpef(profile.altriRedditiItems)
+      : 0;
+  const redditoBaseStimatoEuro = redditoBaseDipendente + altriRedditiTotaleEuro;
 
   return {
     sourceMode: profile.employmentInputMode,
@@ -595,6 +729,8 @@ export function computeInputSummary(profile: FinanzeYearProfile): FinanzeInputSu
     fpAziendaEuro,
     fpVolontarioEuro,
     fpTotaleVersatoEuro,
+    altriRedditiTotaleEuro,
+    altriRedditiRitenuteIrpefEuro,
   };
 }
 
@@ -739,7 +875,45 @@ export function formatProfileDataForPrompt(profile: FinanzeYearProfile): string 
   lines.push(
     `- Detrazioni dirette in 730 (es. affitto, ristrutturazioni, bonus edilizi): ${formatEuro(profile.detrazioniDirette730)}`
   );
-  lines.push(`- Altri redditi imponibili IRPEF: ${formatEuro(profile.altriRedditiImponibiliIrpef)}`);
+  const extraItems = profile.altriRedditiItems ?? [];
+  if (extraItems.length === 0) {
+    lines.push(`- Altri redditi imponibili IRPEF: ${formatEuro(s.altriRedditiTotaleEuro)}`);
+  } else {
+    lines.push(
+      `- Altri redditi imponibili IRPEF (${extraItems.length} ${extraItems.length === 1 ? 'voce' : 'voci'} — totale dichiarato: ${formatEuro(s.altriRedditiTotaleEuro)}, totale ritenute IRPEF già trattenute: ${formatEuro(s.altriRedditiRitenuteIrpefEuro)}):`
+    );
+    extraItems.forEach((item, idx) => {
+      const catLabel = EXTRA_INCOME_CATEGORY_LABELS[item.categoria] ?? 'Altro reddito IRPEF';
+      const title = item.descrizione.trim() ? `${catLabel} — "${item.descrizione.trim()}"` : catLabel;
+      const sourceTag =
+        item.mode === 'cu_pdf'
+          ? item.cuFileName
+            ? `da CU PDF: ${item.cuFileName}`
+            : 'da CU PDF'
+          : 'inserimento manuale';
+      const kindTag =
+        item.tipoImporto === 'netto'
+          ? 'NETTO ricevuto (ricostruisci/considera il relativo lordo imponibile IRPEF, escludendo eventuale IRAP ente)'
+          : 'LORDO imponibile IRPEF (esclusa eventuale IRAP ente)';
+      const extraDetails: string[] = [
+        `${formatEuro(item.importo)} [${kindTag}]`,
+        `fonte: ${sourceTag}`,
+      ];
+      if (item.ritenutaIrpef > 0) {
+        extraDetails.push(`IRPEF già trattenuta: ${formatEuro(item.ritenutaIrpef)}`);
+      }
+      if (item.addizionaliTrattenute > 0) {
+        extraDetails.push(`addizionali già trattenute: ${formatEuro(item.addizionaliTrattenute)}`);
+      }
+      if (item.giorniDetrazione !== null && item.giorniDetrazione > 0) {
+        extraDetails.push(`giorni CU: ${item.giorniDetrazione} (max 365 complessivi annui, non sommare oltre 365)`);
+      }
+      if (item.cuNote && item.cuNote.trim()) {
+        extraDetails.push(`nota: ${item.cuNote.trim()}`);
+      }
+      lines.push(`  • Voce ${idx + 1} (${title}): ${extraDetails.join(' | ')}`);
+    });
+  }
 
   if (profile.addizionaleRegionalePct !== null) {
     lines.push(`- Addizionale regionale IRPEF indicata: ${profile.addizionaleRegionalePct}%`);
@@ -1268,4 +1442,145 @@ export function applyPdfExtractionToProfile(
       extraction.aliquotaInpsDipendente ?? profile.aliquotaInpsDipendente,
   };
 }
+
+/* ==================== ESTRAZIONE AI DA CU / RICEVUTA PDF PER ALTRI REDDITI ==================== */
+
+export interface ExtraIncomeCuExtractionResult {
+  categoria: ExtraIncomeCategory;
+  descrizione: string;
+  importo: number;
+  tipoImporto: ExtraIncomeAmountKind;
+  ritenutaIrpef: number;
+  addizionaliTrattenute: number;
+  giorniDetrazione: number | null;
+  cuNote: string;
+}
+
+export function buildExtraIncomeCuExtractionPrompt(params: {
+  extractedPdfText: string;
+  fileName: string;
+  currentYear: number;
+  hasMultimodalAttachment?: boolean;
+}): { systemPrompt: string; userMessage: string } {
+  const systemPrompt = [
+    'Sei un esperto fiscalista italiano specializzato nella lettura di Certificazioni Uniche (CU), borse di studio, ricevute di prestazione occasionale e attestazioni di redditi extra.',
+    'Il tuo compito è estrarre i dati fiscali rilevanti ai fini IRPEF/730 da un singolo documento PDF caricato dall’utente.',
+    'Rispondi ESCLUSIVAMENTE con un oggetto JSON valido (nessun testo fuori dal JSON).',
+    '',
+    'REGOLE DI ESTRAZIONE FONDAMENTALI:',
+    '1. "importo": estrai l’IMPONIBILE IRPEF LORDO (es. CU punto 1 o punto 2 "Redditi di lavoro dipendente e assimilati", oppure compenso lordo della prestazione occasionale). ESCLUDI SEMPRE l’eventuale IRAP (8,50%) a carico dell’ente/università.',
+    '2. "tipoImporto": imposta "lordo" se il documento riporta l’imponibile lordo IRPEF (caso standard di CU e ricevute); imposta "netto" SOLO se nel documento è indicato esclusivamente il netto pagato.',
+    '3. "ritenutaIrpef": estrai le ritenute IRPEF già trattenute (es. CU punto 21 "Ritenute IRPEF" o ritenuta d’acconto 20%). Usa 0 se non presenti.',
+    '4. "addizionaliTrattenute": somma eventuale addizionale regionale (CU punto 22) + addizionale comunale saldo/acconto (CU punti 26-27-29) già trattenute. Usa 0 se non presenti.',
+    '5. "giorniDetrazione": estrai il numero di giorni di detrazione lavoro dipendente/assimilato (CU punto 6) se presente, altrimenti null.',
+    '6. "categoria": scegli il valore più adatto tra "borsa_studio", "prestazione_occasionale", "affitto_ordinario", "seconda_cu", "altro".',
+    '7. "descrizione": descrizione breve e chiara con ente/sostituto d’imposta e causale (es. "Borsa di studio Master II livello — Università XYZ").',
+    '8. "cuNote": nota sintetica con i punti CU letti o eventuali avvertenze (es. "Letti CU punto 2 = 4.147,47 €, punto 21 = 953,92 €").',
+    '',
+    'Schema JSON esatto richiesto:',
+    '{',
+    '  "categoria": "borsa_studio" | "prestazione_occasionale" | "affitto_ordinario" | "seconda_cu" | "altro",',
+    '  "descrizione": "string",',
+    '  "importo": number,',
+    '  "tipoImporto": "lordo" | "netto",',
+    '  "ritenutaIrpef": number,',
+    '  "addizionaliTrattenute": number,',
+    '  "giorniDetrazione": number | null,',
+    '  "cuNote": "string"',
+    '}',
+  ].join('\n');
+
+  const trimmedText = params.extractedPdfText.trim();
+  const body = trimmedText
+    ? `TESTO ESTRATTO DAL PDF (${params.fileName}):\n\n${trimmedText}`
+    : params.hasMultimodalAttachment
+      ? `Il PDF "${params.fileName}" è stato allegato direttamente come file multimodale (scansione/immagine). Leggi tutti i dati fiscali dal documento allegato.`
+      : `Nessun testo leggibile estratto dal PDF "${params.fileName}".`;
+
+  const userMessage = [
+    `Anno fiscale di riferimento nell'app: ${params.currentYear}.`,
+    `File caricato: ${params.fileName}.`,
+    '',
+    body,
+    '',
+    'Restituisci ESCLUSIVAMENTE il JSON conforme allo schema.',
+  ].join('\n');
+
+  return { systemPrompt, userMessage };
+}
+
+export function parseExtraIncomeCuExtractionResponse(
+  rawText: string,
+  fileName: string
+): ExtraIncomeCuExtractionResult {
+  const trimmed = rawText.trim();
+  const candidates: string[] = [];
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced?.[1]) candidates.push(fenced[1].trim());
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    candidates.push(trimmed.slice(firstBrace, lastBrace + 1));
+  }
+  candidates.push(trimmed);
+
+  let parsedObj: Record<string, unknown> | null = null;
+  for (const cand of candidates) {
+    try {
+      const obj = JSON.parse(cand) as Record<string, unknown>;
+      if (obj && typeof obj === 'object') {
+        parsedObj = obj;
+        break;
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+
+  if (!parsedObj) {
+    throw new Error(
+      `L'AI non ha restituito un JSON valido per la lettura della CU (${fileName}). Riprova o usa la configurazione manuale.`
+    );
+  }
+
+  const validCategories: ExtraIncomeCategory[] = [
+    'borsa_studio',
+    'prestazione_occasionale',
+    'affitto_ordinario',
+    'seconda_cu',
+    'altro',
+  ];
+  const categoria: ExtraIncomeCategory = validCategories.includes(
+    parsedObj.categoria as ExtraIncomeCategory
+  )
+    ? (parsedObj.categoria as ExtraIncomeCategory)
+    : 'altro';
+
+  const importo = finiteNumber(parsedObj.importo, 0, 0, 10_000_000);
+  const ritenutaIrpef = finiteNumber(parsedObj.ritenutaIrpef, 0, 0, 10_000_000);
+  const addizionaliTrattenute = finiteNumber(parsedObj.addizionaliTrattenute, 0, 0, 1_000_000);
+  const rawDays = parsedObj.giorniDetrazione;
+  const giorniDetrazione =
+    rawDays === null || rawDays === undefined || rawDays === ''
+      ? null
+      : Math.round(finiteNumber(rawDays, 0, 0, 366));
+
+  return {
+    categoria,
+    descrizione:
+      typeof parsedObj.descrizione === 'string' && parsedObj.descrizione.trim()
+        ? parsedObj.descrizione.trim().slice(0, 160)
+        : fileName.replace(/\.pdf$/i, ''),
+    importo,
+    tipoImporto: parsedObj.tipoImporto === 'netto' ? 'netto' : 'lordo',
+    ritenutaIrpef,
+    addizionaliTrattenute,
+    giorniDetrazione,
+    cuNote:
+      typeof parsedObj.cuNote === 'string' && parsedObj.cuNote.trim()
+        ? parsedObj.cuNote.trim().slice(0, 300)
+        : `Dati estratti da ${fileName}`,
+  };
+}
+
 

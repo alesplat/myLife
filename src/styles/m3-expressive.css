@@ -14462,6 +14462,179 @@ html[data-theme='dark'] .finanze-view {
   }
 }
 
+/* Dynamic Extra Incomes List (Manual or CU PDF per item) */
+.finanze-extra-incomes-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 14px;
+  background: var(--surface-container-low);
+  border: 1px solid var(--outline-subtle);
+}
+
+.finanze-extra-incomes-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.finanze-extra-incomes-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.finanze-extra-incomes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.finanze-extra-income-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 13px;
+  border-radius: 14px;
+  background: var(--surface-sheet);
+  border: 1px solid var(--outline-subtle);
+}
+
+.finanze-extra-income-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.finanze-extra-income-index {
+  font-family: var(--font-display);
+  font-size: 0.75rem;
+  font-weight: 800;
+  color: var(--accent-on-container);
+  background: var(--accent-container);
+  padding: 3px 9px;
+  border-radius: 999px;
+}
+
+.finanze-extra-income-top-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.finanze-mode-switch.compact .finanze-mode-opt {
+  padding: 4px 9px;
+  font-size: 0.6875rem;
+}
+
+.finanze-extra-cu-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 12px;
+  border: 1.5px dashed color-mix(in srgb, var(--accent) 34%, var(--outline));
+  background: var(--surface-container-low);
+}
+
+.finanze-extra-cu-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.finanze-cu-done-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--fin-credit-bg);
+  border: 1px solid var(--fin-credit-border);
+  color: var(--fin-credit);
+  font-size: 0.6875rem;
+  font-weight: 700;
+}
+
+.finanze-extra-income-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.finanze-mini-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.finanze-mini-field > span {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.finanze-mini-field .finanze-dual-control {
+  width: 100%;
+  min-width: 0;
+}
+
+.finanze-mini-field .finanze-dual-control .finanze-num-input-wrap {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+
+.finanze-select-input,
+.finanze-text-input {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 9px;
+  border-radius: 10px;
+  border: 1.5px solid color-mix(in srgb, var(--accent) 26%, var(--outline));
+  background: var(--surface-sheet);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.78125rem;
+  outline: none;
+  transition: border-color 0.16s ease;
+}
+
+.finanze-select-input:focus,
+.finanze-text-input:focus {
+  border-color: var(--accent);
+}
+
+@media (max-width: 768px) {
+  .finanze-extra-income-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .finanze-extra-income-top-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .finanze-mode-switch.compact {
+    width: auto;
+    flex: 1;
+  }
+
+  .finanze-select-input,
+  .finanze-text-input {
+    font-size: 16px;
+  }
+}
+
 
 
 

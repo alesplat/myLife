@@ -28,20 +28,29 @@ import {
 } from 'lucide-react';
 import {
   applyPdfExtractionToProfile,
+  buildExtraIncomeCuExtractionPrompt,
   buildFinanzeAuditPrompt,
   buildFinanzeCalculationPrompt,
   buildFinanzePdfExtractionPrompt,
   computeInputSummary,
   createDefaultYearProfile,
+  createEmptyExtraIncomeItem,
+  EXTRA_INCOME_CATEGORY_LABELS,
   FINANZE_MONTH_NAMES,
   FINANZE_MONTH_SHORT,
   formatEuro,
   formatPercent,
+  parseExtraIncomeCuExtractionResponse,
   parseFinanzeAiResponse,
   parseFinanzePdfExtractionResponse,
   parseItalianNumber,
+  sumExtraIncomes,
   type ContributionMode,
   type EmploymentInputMode,
+  type ExtraIncomeAmountKind,
+  type ExtraIncomeCategory,
+  type ExtraIncomeEntryMode,
+  type ExtraIncomeItem,
   type FinanzeAiAuditMessage,
   type FinanzeAuditPreset,
   type FinanzeTotalSection,
@@ -298,6 +307,11 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
   const [pdfExtracting, setPdfExtracting] = useState(false);
   const [pdfProgressText, setPdfProgressText] = useState<string | null>(null);
   const [pdfError, setPdfError] = useState<string | null>(null);
+
+  // Stato lettura CU / ricevuta PDF per singola voce di "Altri redditi"
+  const [extraCuFiles, setExtraCuFiles] = useState<Record<string, File | null>>({});
+  const [extraCuExtractingId, setExtraCuExtractingId] = useState<string | null>(null);
+  const [extraCuErrors, setExtraCuErrors] = useState<Record<string, string | null>>({});
 
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const generateBarRef = useRef<HTMLElement | null>(null);
@@ -583,6 +597,128 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
       pdfEmploymentData: null,
     }));
     onNotify?.('Dati estratti dai PDF rimossi.');
+  };
+
+  const updateExtraIncomeItems = (updater: (prev: ExtraIncomeItem[]) => ExtraIncomeItem[]) => {
+    const yearKey = String(activeProfile.anno);
+    const latestData = dataRef.current;
+    const latestProfile = latestData.years[yearKey] ?? activeProfile;
+    const nextItems = updater(latestProfile.altriRedditiItems ?? []);
+    const nextData: FinanzeWorkbookData = {
+      ...latestData,
+      years: {
+        ...latestData.years,
+        [yearKey]: {
+          ...latestProfile,
+          altriRedditiItems: nextItems,
+          altriRedditiImponibiliIrpef: sumExtraIncomes(nextItems),
+        },
+      },
+    };
+    dataRef.current = nextData;
+    onChangeData(nextData);
+  };
+
+  const handleAddExtraIncome = (initialMode: ExtraIncomeEntryMode = 'manual') => {
+    const item = createEmptyExtraIncomeItem(initialMode);
+    updateExtraIncomeItems((prev) => [...prev, item]);
+  };
+
+  const handleUpdateExtraIncomeItem = (
+    id: string,
+    patch: Partial<ExtraIncomeItem>
+  ) => {
+    updateExtraIncomeItems((prev) =>
+      prev.map((it) => (it.id === id ? { ...it, ...patch } : it))
+    );
+  };
+
+  const handleRemoveExtraIncome = (id: string) => {
+    setExtraCuFiles((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setExtraCuErrors((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    updateExtraIncomeItems((prev) => prev.filter((it) => it.id !== id));
+  };
+
+  const handleSelectExtraCuFile = (itemId: string, file: File | null) => {
+    if (!file) return;
+    if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
+      setExtraCuErrors((prev) => ({ ...prev, [itemId]: 'Seleziona un file PDF valido (es. CU o ricevuta).' }));
+      return;
+    }
+    setExtraCuErrors((prev) => ({ ...prev, [itemId]: null }));
+    setExtraCuFiles((prev) => ({ ...prev, [itemId]: file }));
+  };
+
+  const handleExtractExtraIncomeCu = async (itemId: string) => {
+    const file = extraCuFiles[itemId];
+    if (!file) {
+      setExtraCuErrors((prev) => ({ ...prev, [itemId]: 'Carica prima il PDF della CU o ricevuta.' }));
+      return;
+    }
+    setExtraCuErrors((prev) => ({ ...prev, [itemId]: null }));
+    setExtraCuExtractingId(itemId);
+    try {
+      const extracted = await extractTextFromPdfFiles([file]);
+      const attachments: AiInlineAttachment[] = [];
+      if (extracted.appearsScanned) {
+        const hasPersonalGeminiKey = Boolean(effective.geminiApiKey.trim());
+        if (activeProvider !== 'gemini' || !hasPersonalGeminiKey) {
+          throw new Error(
+            'Questo PDF sembra una scansione senza testo selezionabile. Per leggere PDF scansionati configura una chiave personale Gemini nelle Impostazioni AI oppure usa la configurazione manuale.'
+          );
+        }
+        const b64 = await fileToBase64(file);
+        attachments.push({ mimeType: 'application/pdf', dataBase64: b64 });
+      }
+
+      const { systemPrompt, userMessage } = buildExtraIncomeCuExtractionPrompt({
+        extractedPdfText: extracted.combinedText,
+        fileName: file.name,
+        currentYear: activeProfile.anno,
+        hasMultimodalAttachment: attachments.length > 0,
+      });
+
+      const rawResponse = await runAiPrompt({
+        config: effective,
+        providerOverride: activeProvider,
+        modelOverride: activeModelValue,
+        systemPrompt,
+        userMessage,
+        temperature: 0.08,
+        attachments: attachments.length > 0 ? attachments : undefined,
+      });
+
+      const parsed = parseExtraIncomeCuExtractionResponse(rawResponse, file.name);
+      handleUpdateExtraIncomeItem(itemId, {
+        mode: 'cu_pdf',
+        categoria: parsed.categoria,
+        descrizione: parsed.descrizione,
+        importo: parsed.importo,
+        tipoImporto: parsed.tipoImporto,
+        ritenutaIrpef: parsed.ritenutaIrpef,
+        addizionaliTrattenute: parsed.addizionaliTrattenute,
+        giorniDetrazione: parsed.giorniDetrazione,
+        cuFileName: file.name,
+        cuExtractedAt: new Date().toISOString(),
+        cuNote: parsed.cuNote,
+      });
+      setExtraCuFiles((prev) => ({ ...prev, [itemId]: null }));
+      onNotify?.(`CU letta (${file.name}): ${formatEuro(parsed.importo)}.`);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Errore durante la lettura della CU PDF con l’AI.';
+      setExtraCuErrors((prev) => ({ ...prev, [itemId]: msg }));
+    } finally {
+      setExtraCuExtractingId(null);
+    }
   };
 
   const handleClearCalculation = () => {
@@ -1620,20 +1756,283 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
                 />
               </div>
 
-              <div className="finanze-input-row">
-                <div className="finanze-input-info">
-                  <strong>Altri redditi imponibili IRPEF</strong>
-                  <span>Affitti non in cedolare secca, prestazioni occasionali o altri redditi extra lavoro dipendente.</span>
+              {/* Lista dinamica: Altri redditi imponibili IRPEF (CU PDF o configurazione manuale per ogni voce) */}
+              <div className="finanze-extra-incomes-box" aria-label="Altri redditi imponibili IRPEF">
+                <div className="finanze-extra-incomes-head">
+                  <div className="finanze-input-info">
+                    <strong>Altri redditi imponibili IRPEF</strong>
+                    <span>
+                      Borse di studio imponibili, prestazioni occasionali, affitti ordinari, seconde CU o altri redditi extra.
+                    </span>
+                  </div>
+                  <div className="finanze-extra-incomes-head-right">
+                    <span className="finanze-summary-pill">
+                      Totale: <strong>{formatEuro(inputSummary.altriRedditiTotaleEuro)}</strong>
+                      {activeProfile.altriRedditiItems.length > 0 && (
+                        <> ({activeProfile.altriRedditiItems.length})</>
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      className="finanze-pill-btn tonal"
+                      onClick={() => handleAddExtraIncome('manual')}
+                    >
+                      <Plus size={14} />
+                      <span>Aggiungi reddito</span>
+                    </button>
+                  </div>
                 </div>
-                <NumericInput
-                  value={activeProfile.altriRedditiImponibiliIrpef}
-                  suffix="€"
-                  min={0}
-                  ariaLabel="Altri redditi imponibili IRPEF"
-                  onCommit={(val) =>
-                    updateActiveProfile((prev) => ({ ...prev, altriRedditiImponibiliIrpef: val }))
-                  }
-                />
+
+                {activeProfile.altriRedditiItems.length > 0 && (
+                  <div className="finanze-extra-incomes-list">
+                    {activeProfile.altriRedditiItems.map((item, idx) => {
+                      const isCuMode = item.mode === 'cu_pdf';
+                      const pendingFile = extraCuFiles[item.id] ?? null;
+                      const isExtractingThis = extraCuExtractingId === item.id;
+                      const itemError = extraCuErrors[item.id] ?? null;
+                      const fileInputId = `finanze-cu-input-${item.id}`;
+
+                      return (
+                        <article key={item.id} className="finanze-extra-income-card">
+                          <div className="finanze-extra-income-card-top">
+                            <span className="finanze-extra-income-index">
+                              Reddito extra #{idx + 1}
+                            </span>
+
+                            <div className="finanze-extra-income-top-actions">
+                              <div
+                                className="finanze-mode-switch compact"
+                                role="tablist"
+                                aria-label={`Modalità inserimento reddito extra ${idx + 1}`}
+                              >
+                                <button
+                                  type="button"
+                                  role="tab"
+                                  aria-selected={isCuMode}
+                                  className={`finanze-mode-opt ${isCuMode ? 'active' : ''}`}
+                                  onClick={() =>
+                                    handleUpdateExtraIncomeItem(item.id, { mode: 'cu_pdf' })
+                                  }
+                                >
+                                  <FileText size={13} />
+                                  <span>Carica CU PDF</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  role="tab"
+                                  aria-selected={!isCuMode}
+                                  className={`finanze-mode-opt ${!isCuMode ? 'active' : ''}`}
+                                  onClick={() =>
+                                    handleUpdateExtraIncomeItem(item.id, { mode: 'manual' })
+                                  }
+                                >
+                                  <Pencil size={13} />
+                                  <span>Manuale</span>
+                                </button>
+                              </div>
+
+                              <button
+                                type="button"
+                                className="finanze-pdf-file-remove"
+                                title="Rimuovi questo reddito"
+                                aria-label={`Rimuovi reddito extra ${idx + 1}`}
+                                onClick={() => handleRemoveExtraIncome(item.id)}
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                          </div>
+
+                          {isCuMode && (
+                            <div className="finanze-extra-cu-box">
+                              <input
+                                id={fileInputId}
+                                type="file"
+                                accept="application/pdf,.pdf"
+                                style={{ display: 'none' }}
+                                aria-label={`Seleziona CU PDF per reddito extra ${idx + 1}`}
+                                onChange={(e) => {
+                                  handleSelectExtraCuFile(item.id, e.target.files?.[0] ?? null);
+                                  e.currentTarget.value = '';
+                                }}
+                              />
+                              <div className="finanze-extra-cu-row">
+                                <label htmlFor={fileInputId} className="finanze-pill-btn tonal">
+                                  <Upload size={13} />
+                                  <span>
+                                    {pendingFile
+                                      ? pendingFile.name
+                                      : item.cuFileName
+                                        ? `Cambia PDF (${item.cuFileName})`
+                                        : 'Scegli CU o ricevuta PDF'}
+                                  </span>
+                                </label>
+
+                                {pendingFile && (
+                                  <button
+                                    type="button"
+                                    className="finanze-pill-btn primary"
+                                    disabled={isExtractingThis || Boolean(extraCuExtractingId)}
+                                    onClick={() => void handleExtractExtraIncomeCu(item.id)}
+                                  >
+                                    {isExtractingThis ? (
+                                      <>
+                                        <Loader2 size={13} className="spin" />
+                                        <span>Lettura CU in corso…</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Sparkles size={13} />
+                                        <span>Estrai dati da CU con AI</span>
+                                      </>
+                                    )}
+                                  </button>
+                                )}
+
+                                {item.cuFileName && !pendingFile && (
+                                  <span className="finanze-cu-done-pill">
+                                    <CheckCircle2 size={13} />
+                                    <span>CU letta: {item.cuFileName}</span>
+                                  </span>
+                                )}
+                              </div>
+
+                              {itemError && (
+                                <div className="finanze-error-banner" role="alert">
+                                  <AlertCircle size={15} />
+                                  <p>{itemError}</p>
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {(!isCuMode || Boolean(item.cuFileName) || item.importo > 0) && (
+                            <div className="finanze-extra-income-grid">
+                              <label className="finanze-mini-field">
+                                <span>Tipologia reddito</span>
+                                <select
+                                  className="finanze-select-input"
+                                  value={item.categoria}
+                                  onChange={(e) =>
+                                    handleUpdateExtraIncomeItem(item.id, {
+                                      categoria: e.target.value as ExtraIncomeCategory,
+                                    })
+                                  }
+                                >
+                                  {(Object.keys(EXTRA_INCOME_CATEGORY_LABELS) as ExtraIncomeCategory[]).map(
+                                    (cat) => (
+                                      <option key={cat} value={cat}>
+                                        {EXTRA_INCOME_CATEGORY_LABELS[cat]}
+                                      </option>
+                                    )
+                                  )}
+                                </select>
+                              </label>
+
+                              <label className="finanze-mini-field">
+                                <span>Descrizione (es. Borsa Master II livello)</span>
+                                <input
+                                  type="text"
+                                  className="finanze-text-input"
+                                  placeholder="Es. Borsa Master II livello Università..."
+                                  value={item.descrizione}
+                                  onChange={(e) =>
+                                    handleUpdateExtraIncomeItem(item.id, {
+                                      descrizione: e.target.value,
+                                    })
+                                  }
+                                />
+                              </label>
+
+                              <div className="finanze-mini-field">
+                                <span>Importo ({item.tipoImporto === 'lordo' ? 'Lordo imponibile IRPEF, esclusa IRAP' : 'Netto ricevuto'})</span>
+                                <div className="finanze-dual-control">
+                                  <div
+                                    className="finanze-segmented-bool compact"
+                                    role="radiogroup"
+                                    aria-label={`Tipo importo reddito extra ${idx + 1}`}
+                                  >
+                                    {(['lordo', 'netto'] as ExtraIncomeAmountKind[]).map((kind) => (
+                                      <button
+                                        key={kind}
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={item.tipoImporto === kind}
+                                        className={`finanze-seg-opt ${item.tipoImporto === kind ? 'active' : ''}`}
+                                        onClick={() =>
+                                          handleUpdateExtraIncomeItem(item.id, {
+                                            tipoImporto: kind,
+                                          })
+                                        }
+                                      >
+                                        {kind === 'lordo' ? 'Lordo CU' : 'Netto'}
+                                      </button>
+                                    ))}
+                                  </div>
+                                  <NumericInput
+                                    value={item.importo}
+                                    suffix="€"
+                                    min={0}
+                                    compact
+                                    ariaLabel={`Importo reddito extra ${idx + 1}`}
+                                    onCommit={(val) =>
+                                      handleUpdateExtraIncomeItem(item.id, { importo: val })
+                                    }
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="finanze-mini-field">
+                                <span>IRPEF già trattenuta (per conguaglio 730)</span>
+                                <NumericInput
+                                  value={item.ritenutaIrpef}
+                                  suffix="€"
+                                  min={0}
+                                  compact
+                                  ariaLabel={`IRPEF già trattenuta reddito extra ${idx + 1}`}
+                                  onCommit={(val) =>
+                                    handleUpdateExtraIncomeItem(item.id, { ritenutaIrpef: val })
+                                  }
+                                />
+                              </div>
+
+                              <div className="finanze-mini-field">
+                                <span>Addizionali già trattenute (opzionale)</span>
+                                <NumericInput
+                                  value={item.addizionaliTrattenute}
+                                  suffix="€"
+                                  min={0}
+                                  compact
+                                  ariaLabel={`Addizionali trattenute reddito extra ${idx + 1}`}
+                                  onCommit={(val) =>
+                                    handleUpdateExtraIncomeItem(item.id, {
+                                      addizionaliTrattenute: val,
+                                    })
+                                  }
+                                />
+                              </div>
+
+                              <label className="finanze-mini-field">
+                                <span>Nota breve per l&apos;AI (opzionale)</span>
+                                <input
+                                  type="text"
+                                  className="finanze-text-input"
+                                  placeholder="Es. Già al netto IRAP 8,5%, CU punto 2..."
+                                  value={item.cuNote ?? ''}
+                                  onChange={(e) =>
+                                    handleUpdateExtraIncomeItem(item.id, {
+                                      cuNote: e.target.value,
+                                    })
+                                  }
+                                />
+                              </label>
+                            </div>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1761,6 +2160,14 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
                       <span>
                         Fondo Pensione totale: <strong>{formatEuro(inputSummary.fpTotaleVersatoEuro)}</strong>
                       </span>
+                      {inputSummary.altriRedditiTotaleEuro > 0 && (
+                        <>
+                          <span>·</span>
+                          <span>
+                            Altri redditi: <strong>{formatEuro(inputSummary.altriRedditiTotaleEuro)}</strong>
+                          </span>
+                        </>
+                      )}
                     </>
                   ) : (
                     <span>
@@ -1784,6 +2191,14 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
                     <span>
                       Fondo Pensione: <strong>{formatEuro(inputSummary.fpTotaleVersatoEuro)}</strong>
                     </span>
+                    {inputSummary.altriRedditiTotaleEuro > 0 && (
+                      <>
+                        <span>·</span>
+                        <span>
+                          Altri redditi: <strong>{formatEuro(inputSummary.altriRedditiTotaleEuro)}</strong>
+                        </span>
+                      </>
+                    )}
                     {activeProfile.riscattoLaureaImporto > 0 && (
                       <>
                         <span>·</span>
