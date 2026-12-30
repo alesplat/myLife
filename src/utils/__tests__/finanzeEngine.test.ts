@@ -273,7 +273,7 @@ describe('finanzeEngine (simplified multi-year AI model)', () => {
     profile.fondoPensioneVolontario = 1500;
     const summaryWithVol = computeInputSummary(profile);
     expect(summaryWithVol.fpTotaleVersatoEuro).toBe(1500);
-    expect(buildFinanzeCalculationPrompt(profile).userMessage).toContain('nessun cedolino ancora estratto');
+    expect(buildFinanzeCalculationPrompt(profile).userMessage).toContain('nessun cedolino ancora caricato');
   });
 
   it('supports dynamic extra-income items (manual & CU PDF extraction) and migrates legacy numeric field', () => {
@@ -482,5 +482,54 @@ describe('finanzeEngine (simplified multi-year AI model)', () => {
     });
     expect(cuPrompt.userMessage).toContain('documento PDF nativo');
     expect(cuPrompt.userMessage).not.toContain('TESTO ESTRATTO DAL PDF');
+  });
+
+  it('omits coded Passaggio 1 payslip numbers when Passaggio 2 re-reads directly from attached PDFs while keeping checklist and JSON schema verbatim', () => {
+    const profile = createDefaultYearProfile(2026);
+    profile.employmentInputMode = 'pdf';
+    profile.fondoPensioneVolontario = 1500;
+    profile.speseSanitarie = 400;
+    profile.pdfEmploymentData = {
+      anno: 2026,
+      giorniLavoroDipendente: 365,
+      imponibileFiscaleDipendente: 33591.93,
+      ralAnnuaLorda: 37000,
+      mensilitaRilevate: 14,
+      ralMensili: Array(12).fill(37000),
+      contributiInpsDipendente: 3408.07,
+      aliquotaInpsDipendente: 9.19,
+      fondoPensioneDipendente: { mode: 'amount', value: 342.53 },
+      fondoPensioneAzienda: { mode: 'amount', value: 650.96 },
+      irpefTrattenutaCedolini: 5721.4,
+      detrazioniApplicateCedolini: 2110.5,
+      addizionaleRegionaleTrattenuta: 520,
+      addizionaleComunaleTrattenuta: 240,
+      mesiRilevati: ['Dicembre'],
+      sintesiEstrazione: 'Sintesi pass 1',
+      campiEstratti: [],
+      noteVerifica: [],
+      fileNames: ['cedolini_2026.pdf'],
+      extractedAt: '2026-12-30T09:00:00Z',
+      provider: 'Gemini',
+      model: 'gemini-2.5-flash',
+    };
+
+    const calc = buildFinanzeCalculationPrompt(profile, {
+      directPayslipPdfNames: ['cedolini_2026.pdf'],
+    });
+    // Must instruct reading directly from PDFs and NOT include coded Passaggio 1 numbers
+    expect(calc.userMessage).toContain('leggi TUTTI i dati reali del lavoro dipendente direttamente dai file PDF dei cedolini allegati (cedolini_2026.pdf)');
+    expect(calc.userMessage).not.toContain('33.591,93 €');
+    expect(calc.userMessage).not.toContain('5.721,40 €');
+    expect(calc.userMessage).not.toContain('Sintesi pass 1');
+    // Must still include manual Section 2 fields
+    expect(calc.userMessage).toContain('1.500,00 €');
+    expect(calc.userMessage).toContain('400,00 €');
+    // Must preserve mandatory universal checklist + JSON schema verbatim
+    const checklistIdx = calc.userMessage.indexOf('CHECKLIST OBBLIGATORIA DI CONTROLLO UNIVERSALE');
+    const jsonIdx = calc.userMessage.indexOf('Restituisci ESCLUSIVAMENTE un JSON con questa struttura esatta:');
+    expect(checklistIdx).toBeGreaterThan(-1);
+    expect(jsonIdx).toBeGreaterThan(checklistIdx);
+    expect(calc.userMessage).toContain("IRPEF netta EFFETTIVA già versata");
   });
 });

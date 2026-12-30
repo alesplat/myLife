@@ -1023,18 +1023,52 @@ export function formatPercent(valuePct: number): string {
   );
 }
 
+export interface BuildFinanzeCalculationPromptOptions {
+  /**
+   * Quando in modalità PDF e i file PDF originali dei cedolini sono presenti,
+   * il Passaggio 2 fa rileggere TUTTI i dati del lavoro dipendente direttamente dai PDF
+   * anziché inserire nel prompt la versione testuale codificata estratta al Passaggio 1.
+   */
+  directPayslipPdfNames?: string[];
+  /**
+   * Fallback testuale (solo per modelli senza allegati PDF nativi come Groq o file >14 MB):
+   * contenuto estratto direttamente dalle pagine dei PDF caricati.
+   */
+  directPayslipPdfText?: string;
+}
+
 /** Costruisce il riepilogo testuale pulito dei dati utente da inserire in qualsiasi prompt AI. */
-export function formatProfileDataForPrompt(profile: FinanzeYearProfile): string {
+export function formatProfileDataForPrompt(
+  profile: FinanzeYearProfile,
+  options?: BuildFinanzeCalculationPromptOptions
+): string {
   const s = computeInputSummary(profile);
   const isPdfMode = profile.employmentInputMode === 'pdf';
-  const pdf = isPdfMode ? profile.pdfEmploymentData : null;
+  const directPdfNames =
+    isPdfMode && Array.isArray(options?.directPayslipPdfNames)
+      ? options.directPayslipPdfNames.filter(Boolean)
+      : [];
+  const useDirectPayslipPdfs = directPdfNames.length > 0;
+  const pdf = isPdfMode && !useDirectPayslipPdfs ? profile.pdfEmploymentData : null;
   const lines: string[] = [];
 
   lines.push(`- Anno fiscale di riferimento: ${profile.anno}`);
 
-  if (isPdfMode && !pdf) {
+  if (useDirectPayslipPdfs) {
     lines.push(
-      `- FONTE DATI LAVORO DIPENDENTE: cedolini PDF (nessun cedolino ancora estratto — carica ed estrai i PDF al Passaggio 1)`
+      `- FONTE DATI LAVORO DIPENDENTE: leggi TUTTI i dati reali del lavoro dipendente direttamente dai file PDF dei cedolini allegati (${directPdfNames.join(', ')}).`
+    );
+    lines.push(
+      `- ISTRUZIONE LETTURA CEDOLINI: rileggi direttamente dai PDF allegati anno, giorni di lavoro dipendente, imponibile fiscale IRPEF (progressivo annuo / conguaglio di Dicembre o somma dei cedolini), RAL/mensilità, contributi INPS a carico dipendente, versamenti al Fondo Pensione da busta paga (quota dipendente + quota azienda), IRPEF trattenuta, detrazioni lavoro dipendente ed eventuale ulteriore detrazione / bonus del taglio del cuneo fiscale già applicati o erogati in busta paga, addizionali regionali e comunali trattenute. Usa esclusivamente i valori reali letti direttamente dai cedolini PDF.`
+    );
+    if (options?.directPayslipPdfText && options.directPayslipPdfText.trim()) {
+      lines.push('');
+      lines.push(`CONTENUTO DEI CEDOLINI PDF (${directPdfNames.join(', ')}):`);
+      lines.push(options.directPayslipPdfText.trim());
+    }
+  } else if (isPdfMode && !pdf) {
+    lines.push(
+      `- FONTE DATI LAVORO DIPENDENTE: cedolini PDF (nessun cedolino ancora caricato — carica i PDF al Passaggio 1)`
     );
   } else if (pdf) {
     lines.push(
@@ -1123,9 +1157,15 @@ export function formatProfileDataForPrompt(profile: FinanzeYearProfile): string 
   lines.push('');
   lines.push('ALTRI CAMPI FUORI DAL LAVORO DIPENDENTE (INSERITI MANUALMENTE):');
   lines.push(`- Versamento volontario extra al Fondo Pensione: ${formatEuro(s.fpVolontarioEuro)}`);
-  lines.push(
-    `- Totale versamenti al Fondo Pensione (dipendente + azienda + volontario): ${formatEuro(s.fpTotaleVersatoEuro)}`
-  );
+  if (useDirectPayslipPdfs) {
+    lines.push(
+      `- Totale versamenti al Fondo Pensione: somma le quote dipendente + azienda lette direttamente dai cedolini PDF allegati + il versamento volontario extra sopra indicato (${formatEuro(s.fpVolontarioEuro)})`
+    );
+  } else {
+    lines.push(
+      `- Totale versamenti al Fondo Pensione (dipendente + azienda + volontario): ${formatEuro(s.fpTotaleVersatoEuro)}`
+    );
+  }
   lines.push(
     `- Prima occupazione post-2007 (eventuale extra deducibilità giovani nei primi 20 anni): ${profile.primaOccupazionePost2007 ? 'SÌ' : 'NO'}`
   );
@@ -1190,11 +1230,14 @@ export function formatProfileDataForPrompt(profile: FinanzeYearProfile): string 
   return lines.join('\n');
 }
 
-export function buildFinanzeCalculationPrompt(profile: FinanzeYearProfile): {
+export function buildFinanzeCalculationPrompt(
+  profile: FinanzeYearProfile,
+  options?: BuildFinanzeCalculationPromptOptions
+): {
   systemPrompt: string;
   userMessage: string;
 } {
-  const dataBlock = formatProfileDataForPrompt(profile);
+  const dataBlock = formatProfileDataForPrompt(profile, options);
 
   const systemPrompt = [
     `Sei un dottore commercialista ed esperto fiscale italiano specializzato in IRPEF lavoro dipendente, modello 730, previdenza complementare (Fondo Pensione) e riscatto di laurea.`,
