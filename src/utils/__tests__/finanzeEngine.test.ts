@@ -187,6 +187,8 @@ describe('finanzeEngine (simplified multi-year AI model)', () => {
     });
     expect(prompt.systemPrompt).toContain('imponibileFiscaleDipendente');
     expect(prompt.systemPrompt).toContain('bonusCuneoErogatoCedolini');
+    expect(prompt.systemPrompt).toContain('PRIORITÀ E ANTI-DOPPIO CONTEGGIO');
+    expect(prompt.systemPrompt).toContain('VERIFICA DI COERENZA E ALIQUOTA');
     expect(prompt.systemPrompt).toContain('detrazioniOneriCedolini');
     expect(prompt.systemPrompt).toContain('ATTENZIONE AI SEGNI NEI CONGUAGLI');
     expect(prompt.userMessage).toContain('"detrazioniOneriCedolini": 0.0');
