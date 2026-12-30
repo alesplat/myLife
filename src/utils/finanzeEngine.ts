@@ -1108,7 +1108,10 @@ export function formatProfileDataForPrompt(
       lines.push(`- IRPEF netta già trattenuta nei cedolini: ${formatEuro(pdf.irpefTrattenutaCedolini)}`);
     }
     if (pdf.detrazioniApplicateCedolini !== null) {
-      lines.push(`- Detrazioni lavoro dipendente / cuneo già applicate nei cedolini: ${formatEuro(pdf.detrazioniApplicateCedolini)}`);
+      lines.push(`- Detrazioni lavoro dipendente / art. 13 già applicate nei cedolini: ${formatEuro(pdf.detrazioniApplicateCedolini)}`);
+    }
+    if (pdf.bonusCuneoErogatoCedolini !== null && pdf.bonusCuneoErogatoCedolini > 0) {
+      lines.push(`- Ulteriore detrazione / bonus cuneo già erogato come competenza in busta paga (non incluso in TOT. DETR.): ${formatEuro(pdf.bonusCuneoErogatoCedolini)}`);
     }
     if (pdf.addizionaleRegionaleTrattenuta !== null) {
       lines.push(`- Addizionale regionale già trattenuta nei cedolini: ${formatEuro(pdf.addizionaleRegionaleTrattenuta)}`);
@@ -1537,8 +1540,10 @@ export interface FinanzePdfExtractionResult {
   fondoPensioneAzienda: PensionContributionInput | null;
   /** IRPEF netta già trattenuta dal sostituto d'imposta nei cedolini. */
   irpefTrattenutaCedolini: number | null;
-  /** Detrazioni lavoro dipendente / taglio cuneo già applicati in busta paga. */
+  /** Detrazioni lavoro dipendente / art. 13 TUIR già applicate nel riquadro fiscale. */
   detrazioniApplicateCedolini: number | null;
+  /** Ulteriore detrazione / bonus taglio cuneo fiscale erogato in competenze (non incluso in TOT. DETR.). */
+  bonusCuneoErogatoCedolini: number | null;
   addizionaleRegionaleTrattenuta: number | null;
   addizionaleComunaleTrattenuta: number | null;
   mesiRilevati: string[];
@@ -1595,6 +1600,7 @@ function normalizePdfExtraction(raw: unknown): FinanzePdfExtractionResult | null
     fondoPensioneAzienda: nullableContribution(obj.fondoPensioneAzienda),
     irpefTrattenutaCedolini: nullableFinite(obj.irpefTrattenutaCedolini, 0, 10_000_000),
     detrazioniApplicateCedolini: nullableFinite(obj.detrazioniApplicateCedolini, 0, 1_000_000),
+    bonusCuneoErogatoCedolini: nullableFinite(obj.bonusCuneoErogatoCedolini, 0, 100_000),
     addizionaleRegionaleTrattenuta: nullableFinite(obj.addizionaleRegionaleTrattenuta, 0, 1_000_000),
     addizionaleComunaleTrattenuta: nullableFinite(obj.addizionaleComunaleTrattenuta, 0, 1_000_000),
     mesiRilevati,
@@ -1624,7 +1630,14 @@ export function buildFinanzePdfExtractionPrompt(opts: {
     `   - Per ogni mese presente nei cedolini, indica la RAL annualizzata di quel mese (es. elementi fissi mensili × mensilità contrattuali, o RAL stampata). Se un mese non è nei PDF, metti null.`,
     `5. CONTRIBUTI INPS DIPENDENTE ("contributiInpsDipendente") e ALIQUOTA ("aliquotaInpsDipendente"): estrai il totale annuo reale dei contributi previdenziali INPS/IVS trattenuti al dipendente e l'aliquota (es. 9.19).`,
     `6. FONDO PENSIONE DIPENDENTE ("fondoPensioneDipendente") e AZIENDA ("fondoPensioneAzienda"): cerca Fondo Pensione, Previdenza Complementare, CRAIPI, Cometa, Fon.Te, ecc. Estrai il totale annuo reale in euro ({ "mode": "amount", "value": ... }) da progressivo Dicembre o somma dei cedolini (oppure % se presente solo l'aliquota).`,
-    `7. IRPEF TRATTENUTA ("irpefTrattenutaCedolini"), DETRAZIONI APPLICATE ("detrazioniApplicateCedolini"), ADDIZIONALE REGIONALE ("addizionaleRegionaleTrattenuta") e COMUNALE ("addizionaleComunaleTrattenuta"): estrai i totali annui reali dal conguaglio di Dicembre / progressivi o dalla somma dei cedolini.`,
+    `7. IRPEF, DETRAZIONI, BONUS CUNEO E ADDIZIONALI:`,
+    `  - "irpefTrattenutaCedolini": PRIORITÀ ASSOLUTA al riquadro fiscale di conguaglio finale di Dicembre (o CU): usa la formula esatta (IRPEF Lorda annua post-conguaglio − Totale Detrazioni annue post-conguaglio).`,
+    `    * ATTENZIONE AI SEGNI NEI CONGUAGLI: in molti software paghe (es. SAP/RAI) il segno "-" indica trattenuta/debito e l'assenza di segno indica rimborso/credito: un conguaglio a credito va SOTTRATTO dall'imposta trattenuta, mai sommato.`,
+    `    * Se non è presente un cedolino di Dicembre/conguaglio, somma l'IRPEF netta dei singoli cedolini includendo eventuali ritenute IRPEF a tassazione separata/distinta di 13ª o 14ª (es. voce 84BE).`,
+    `    * ESCLUDI sempre le imposte sostitutive (es. premi di risultato detassati al 1%/5%, voce 84BG).`,
+    `  - "detrazioniApplicateCedolini": estrai il totale annuo reale delle detrazioni lavoro dipendente / art. 13 TUIR applicate nel riquadro fiscale (es. campo TOT. DETR. di Dicembre/conguaglio).`,
+    `  - "bonusCuneoErogatoCedolini": DATO FONDAMENTALE! Cerca se nel corpo del cedolino (spesso nella colonna COMPETENZE, con codici come /4W7, /4Y8 o descrizioni come "Ult.detraz.LDip.", "Cong.ult.detrazione", "Ulteriore detrazione L. 207/2024") viene erogato un bonus/ulteriore detrazione del taglio del cuneo fiscale NON già incluso nel campo "TOT. DETR." del riquadro fiscale. Se presente, estrai la somma annua esatta in euro (es. 1000.00); se invece è già dentro TOT. DETR. o assente, metti 0.`,
+    `  - "addizionaleRegionaleTrattenuta" e "addizionaleComunaleTrattenuta": estrai i totali annui reali dell'anno di competenza dai progressivi o dalla somma dei cedolini.`,
     `8. TRASPARENZA: compila "mesiRilevati", "sintesiEstrazione", "campiEstratti" (indicando voce trovata, valore e fonte esatta nel cedolino) e "noteVerifica" (es. eventuali mesi mancanti o anomalie da controllare).`,
     `9. Rispondi ESCLUSIVAMENTE con un singolo oggetto JSON valido, senza testo o commenti esterni. Tutti i numeri devono essere numeri JSON (non stringhe con €).`,
   ].join('\n');
@@ -1654,6 +1667,7 @@ export function buildFinanzePdfExtractionPrompt(opts: {
     `  "fondoPensioneAzienda": { "mode": "amount", "value": 650.96 },`,
     `  "irpefTrattenutaCedolini": 5721.4,`,
     `  "detrazioniApplicateCedolini": 2110.5,`,
+    `  "bonusCuneoErogatoCedolini": 1000.0,`,
     `  "addizionaleRegionaleTrattenuta": 520.0,`,
     `  "addizionaleComunaleTrattenuta": 240.0,`,
     `  "mesiRilevati": ["Gennaio", "Febbraio"],`,

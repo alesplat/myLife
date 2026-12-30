@@ -1955,6 +1955,13 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
                           <strong>{formatEuro(pdfData.detrazioniApplicateCedolini)}</strong>
                         </div>
                       )}
+                      {pdfData.bonusCuneoErogatoCedolini !== null &&
+                        pdfData.bonusCuneoErogatoCedolini > 0 && (
+                          <div className="finanze-detr-pill">
+                            <span>Bonus cuneo erogato</span>
+                            <strong>{formatEuro(pdfData.bonusCuneoErogatoCedolini)}</strong>
+                          </div>
+                        )}
                     </div>
 
                     {pdfData.mesiRilevati.length > 0 && (
@@ -3098,7 +3105,18 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
                         isPdfMode &&
                         pdfData?.irpefTrattenutaCedolini !== null &&
                         pdfData?.irpefTrattenutaCedolini !== undefined;
-                      const dipIrpefVersata = hasDipIrpef ? pdfData!.irpefTrattenutaCedolini! : 0;
+                      const dipIrpefLordaTrattenuta = hasDipIrpef
+                        ? pdfData!.irpefTrattenutaCedolini!
+                        : 0;
+                      const bonusCuneoErogato =
+                        hasDipIrpef &&
+                        pdfData?.bonusCuneoErogatoCedolini !== null &&
+                        pdfData?.bonusCuneoErogatoCedolini !== undefined
+                          ? Math.max(0, pdfData.bonusCuneoErogatoCedolini)
+                          : 0;
+                      const dipIrpefVersata = hasDipIrpef
+                        ? Math.max(0, dipIrpefLordaTrattenuta - bonusCuneoErogato)
+                        : 0;
                       const extraIrpefVersata = inputSummary.altriRedditiRitenuteIrpefEuro;
                       const totaleIrpefVersata = dipIrpefVersata + extraIrpefVersata;
                       const hasAnyTrattenuta = hasDipIrpef || extraIrpefVersata > 0;
@@ -3106,15 +3124,20 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
                       const isCredit = saldo730 > 0.005;
                       const isDebit = saldo730 < -0.005;
 
+                      const dipLabel =
+                        bonusCuneoErogato > 0
+                          ? `Cedolini netti: ${formatEuro(dipIrpefVersata)} (${formatEuro(dipIrpefLordaTrattenuta)} − ${formatEuro(bonusCuneoErogato)} bonus cuneo)`
+                          : `Cedolini: ${formatEuro(dipIrpefVersata)}`;
+
                       let versataDetail =
                         'Non rilevata: carica i cedolini PDF o inserisci le ritenute sugli altri redditi.';
                       if (hasDipIrpef && extraIrpefVersata > 0) {
-                        versataDetail = `Cedolini: ${formatEuro(dipIrpefVersata)} + Altri redditi: ${formatEuro(extraIrpefVersata)}`;
+                        versataDetail = `${dipLabel} + Altri redditi: ${formatEuro(extraIrpefVersata)}`;
                       } else if (hasDipIrpef) {
                         versataDetail =
                           activeProfile.altriRedditiItems.length > 0
-                            ? `Solo cedolini PDF (${formatEuro(dipIrpefVersata)}) — nessuna ritenuta indicata sugli altri redditi`
-                            : `Da cedolini PDF (${formatEuro(dipIrpefVersata)})`;
+                            ? `${dipLabel} — nessuna ritenuta indicata sugli altri redditi`
+                            : dipLabel;
                       } else if (extraIrpefVersata > 0) {
                         versataDetail = `Solo ritenute altri redditi (${formatEuro(extraIrpefVersata)}) — in modalità manuale manca l'IRPEF da busta paga`;
                       }

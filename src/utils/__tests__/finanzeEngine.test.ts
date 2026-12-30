@@ -186,6 +186,9 @@ describe('finanzeEngine (simplified multi-year AI model)', () => {
       currentYear: 2026,
     });
     expect(prompt.systemPrompt).toContain('imponibileFiscaleDipendente');
+    expect(prompt.systemPrompt).toContain('bonusCuneoErogatoCedolini');
+    expect(prompt.systemPrompt).toContain('ATTENZIONE AI SEGNI NEI CONGUAGLI');
+    expect(prompt.userMessage).toContain('"bonusCuneoErogatoCedolini": 1000.0');
     expect(prompt.userMessage).toContain('cedolini_2026.pdf');
 
     const rawAiJson = `\`\`\`json
@@ -202,6 +205,7 @@ describe('finanzeEngine (simplified multi-year AI model)', () => {
   "fondoPensioneAzienda": { "mode": "amount", "value": 650.96 },
   "irpefTrattenutaCedolini": 5721.4,
   "detrazioniApplicateCedolini": 2110.5,
+  "bonusCuneoErogatoCedolini": 1000.0,
   "addizionaleRegionaleTrattenuta": 520,
   "addizionaleComunaleTrattenuta": 240,
   "mesiRilevati": ["Gennaio", "Luglio", "Dicembre"],
@@ -221,6 +225,7 @@ describe('finanzeEngine (simplified multi-year AI model)', () => {
     expect(extracted.anno).toBe(2026);
     expect(extracted.imponibileFiscaleDipendente).toBeCloseTo(33591.93, 2);
     expect(extracted.irpefTrattenutaCedolini).toBeCloseTo(5721.4, 2);
+    expect(extracted.bonusCuneoErogatoCedolini).toBeCloseTo(1000, 2);
     expect(extracted.fondoPensioneDipendente).toEqual({ mode: 'amount', value: 342.53 });
     expect(extracted.fondoPensioneAzienda).toEqual({ mode: 'amount', value: 650.96 });
 
@@ -232,6 +237,7 @@ describe('finanzeEngine (simplified multi-year AI model)', () => {
     const merged = applyPdfExtractionToProfile(existing, extracted);
     expect(merged.employmentInputMode).toBe('pdf');
     expect(merged.pdfEmploymentData?.imponibileFiscaleDipendente).toBeCloseTo(33591.93, 2);
+    expect(merged.pdfEmploymentData?.bonusCuneoErogatoCedolini).toBeCloseTo(1000, 2);
     expect(merged.speseSanitarie).toBe(800);
     expect(merged.fondoPensioneVolontario).toBe(1200);
     expect(merged.riscattoLaureaImporto).toBe(2500);
@@ -240,6 +246,7 @@ describe('finanzeEngine (simplified multi-year AI model)', () => {
     const calcPrompt = buildFinanzeCalculationPrompt(merged);
     expect(calcPrompt.userMessage).toContain('33.591,93 €');
     expect(calcPrompt.userMessage).toContain('5.721,40 €');
+    expect(calcPrompt.userMessage).toContain('1.000,00 €');
     expect(calcPrompt.userMessage).toContain('800,00 €');
     expect(calcPrompt.userMessage).toContain('1.200,00 €');
     expect(calcPrompt.userMessage).toContain('2.500,00 €');
@@ -253,6 +260,7 @@ describe('finanzeEngine (simplified multi-year AI model)', () => {
     });
     expect(rehydrated.years['2026'].employmentInputMode).toBe('pdf');
     expect(rehydrated.years['2026'].pdfEmploymentData?.irpefTrattenutaCedolini).toBeCloseTo(5721.4, 2);
+    expect(rehydrated.years['2026'].pdfEmploymentData?.bonusCuneoErogatoCedolini).toBeCloseTo(1000, 2);
   });
 
   it('zeroes employee pension and income figures in PDF mode until payslips are extracted', () => {
@@ -502,6 +510,7 @@ describe('finanzeEngine (simplified multi-year AI model)', () => {
       fondoPensioneAzienda: { mode: 'amount', value: 650.96 },
       irpefTrattenutaCedolini: 5721.4,
       detrazioniApplicateCedolini: 2110.5,
+      bonusCuneoErogatoCedolini: 1000,
       addizionaleRegionaleTrattenuta: 520,
       addizionaleComunaleTrattenuta: 240,
       mesiRilevati: ['Dicembre'],
