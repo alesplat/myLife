@@ -70,7 +70,9 @@ import {
   cloneFinanzePayslipPdfs,
   deleteFinanzePayslipPdfs,
   deleteFinanzeYearPayslipPdfs,
+  FINANZE_PDF_TTL_MS,
   loadFinanzePayslipPdfs,
+  purgeExpiredFinanzePayslipPdfs,
   saveFinanzePayslipPdfs,
 } from '../utils/finanzePdfStorage';
 import { extractTextFromPdfFiles, fileToBase64 } from '../utils/pdfTextExtractor';
@@ -328,8 +330,10 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditError, setAuditError] = useState<string | null>(null);
 
-  // Stato Passaggio 1 AI: lettura cedolini PDF
+  // Stato Passaggio 1 AI: lettura cedolini PDF (conservati localmente max 1 ora)
   const [pdfFiles, setPdfFiles] = useState<File[]>([]);
+  const [pdfExpiresAt, setPdfExpiresAt] = useState<number | null>(null);
+  const [, setPdfClockTick] = useState(0);
   const [pdfDragging, setPdfDragging] = useState(false);
   const [pdfExtracting, setPdfExtracting] = useState(false);
   const [pdfProgressText, setPdfProgressText] = useState<string | null>(null);
@@ -351,6 +355,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
     const refresh = () => setAiConfig(loadAiConfig());
     window.addEventListener(AI_CONFIG_UPDATED_EVENT, refresh);
     void fetchWorkerAiStatus().then(setWorkerStatus);
+    void purgeExpiredFinanzePayslipPdfs();
     return () => window.removeEventListener(AI_CONFIG_UPDATED_EVENT, refresh);
   }, []);
 
@@ -396,6 +401,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
     setAuditError(null);
     setPdfError(null);
     setPdfFiles([]);
+    setPdfExpiresAt(null);
     setExtraCuFiles({});
     setExtraCuErrors({});
     setCustomPromptOverride(null);
@@ -405,9 +411,11 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
     setAddingSim(false);
     setConfirmReset(false);
     void loadFinanzePayslipPdfs(activeProfile.anno, activeProfile.activeSimulationId).then(
-      (storedFiles) => {
-        if (!cancelled && storedFiles.length > 0) {
-          setPdfFiles(storedFiles);
+      (loaded) => {
+        if (cancelled) return;
+        if (loaded.files.length > 0) {
+          setPdfFiles(loaded.files);
+          setPdfExpiresAt(loaded.expiresAt);
         }
       }
     );
@@ -415,6 +423,45 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
       cancelled = true;
     };
   }, [activeProfile.anno, activeProfile.activeSimulationId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Cancellazione automatica dei PDF locali dopo 1 ora (timer + controllo al rientro sulla scheda)
+  useEffect(() => {
+    if (pdfFiles.length === 0 || pdfExpiresAt === null) return;
+    const expireNow = () => {
+      setPdfFiles([]);
+      setPdfExpiresAt(null);
+      void purgeExpiredFinanzePayslipPdfs();
+      onNotify?.('PDF cedolini rimossi automaticamente dal browser dopo 1 ora.');
+    };
+    const remaining = pdfExpiresAt - Date.now();
+    if (remaining <= 0) {
+      expireNow();
+      return;
+    }
+    const timeoutId = window.setTimeout(expireNow, remaining);
+    const intervalId = window.setInterval(() => {
+      if (Date.now() >= pdfExpiresAt) {
+        expireNow();
+      } else {
+        setPdfClockTick((t) => t + 1);
+      }
+    }, 60_000);
+    const onVisChange = () => {
+      if (document.visibilityState === 'visible') {
+        if (Date.now() >= pdfExpiresAt) {
+          expireNow();
+        } else {
+          setPdfClockTick((t) => t + 1);
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => {
+      window.clearTimeout(timeoutId);
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisChange);
+    };
+  }, [pdfExpiresAt, pdfFiles.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const inputSummary = useMemo(() => computeInputSummary(activeProfile), [activeProfile]);
 
@@ -550,7 +597,12 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
     );
     if (modeToUse === 'clone' && createdSim) {
       if (pdfFiles.length > 0) {
-        await saveFinanzePayslipPdfs(activeProfile.anno, createdSim.id, pdfFiles);
+        await saveFinanzePayslipPdfs(
+          activeProfile.anno,
+          createdSim.id,
+          pdfFiles,
+          pdfExpiresAt ?? undefined
+        );
       } else {
         await cloneFinanzePayslipPdfs(activeProfile.anno, sourceSimId, activeProfile.anno, createdSim.id);
       }
@@ -672,6 +724,8 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
       return;
     }
     setPdfError(null);
+    const nextExpiresAt = Date.now() + FINANZE_PDF_TTL_MS;
+    setPdfExpiresAt(nextExpiresAt);
     setPdfFiles((prev) => {
       const seen = new Set(prev.map((f) => `${f.name}:${f.size}`));
       const merged = [...prev];
@@ -682,7 +736,12 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
           merged.push(f);
         }
       }
-      void saveFinanzePayslipPdfs(activeProfile.anno, activeProfile.activeSimulationId, merged);
+      void saveFinanzePayslipPdfs(
+        activeProfile.anno,
+        activeProfile.activeSimulationId,
+        merged,
+        nextExpiresAt
+      );
       return merged;
     });
   };
@@ -690,7 +749,15 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
   const handleRemovePdfFile = (index: number) => {
     setPdfFiles((prev) => {
       const next = prev.filter((_, i) => i !== index);
-      void saveFinanzePayslipPdfs(activeProfile.anno, activeProfile.activeSimulationId, next);
+      if (next.length === 0) {
+        setPdfExpiresAt(null);
+      }
+      void saveFinanzePayslipPdfs(
+        activeProfile.anno,
+        activeProfile.activeSimulationId,
+        next,
+        pdfExpiresAt ?? undefined
+      );
       return next;
     });
   };
@@ -783,8 +850,13 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
         data.years[targetKey] ?? createDefaultYearProfile(targetYear);
       const updatedProfile = applyPdfExtractionToProfile(baseTarget, extraction);
 
-      // Conserva i PDF originali anche sull'anno/simulazione di destinazione così il Passaggio 2 li rilegge direttamente
-      await saveFinanzePayslipPdfs(targetYear, updatedProfile.activeSimulationId, pdfFiles);
+      // Conserva i PDF originali (con scadenza 1 ora) anche sull'anno/simulazione di destinazione così il Passaggio 2 li rilegge direttamente
+      await saveFinanzePayslipPdfs(
+        targetYear,
+        updatedProfile.activeSimulationId,
+        pdfFiles,
+        pdfExpiresAt ?? undefined
+      );
 
       onChangeData({
         ...data,
@@ -795,7 +867,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
         },
       });
       onNotify?.(
-        `Dati lavoro dipendente estratti dai cedolini per il ${targetYear}. Al Passaggio 2 l'AI rileggerà direttamente i PDF originali.`
+        `Dati lavoro dipendente estratti dai cedolini per il ${targetYear}. Al Passaggio 2 l'AI rileggerà direttamente i PDF originali (cancellati in automatico dal browser dopo 1 ora).`
       );
     } catch (err) {
       const msg =
@@ -811,6 +883,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
 
   const handleClearPdfData = () => {
     setPdfFiles([]);
+    setPdfExpiresAt(null);
     setPdfError(null);
     void deleteFinanzePayslipPdfs(activeProfile.anno, activeProfile.activeSimulationId);
     updateActiveProfile((prev) => ({
@@ -1174,6 +1247,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
 
   const handleResetYear = () => {
     setPdfFiles([]);
+    setPdfExpiresAt(null);
     setExtraCuFiles({});
     void deleteFinanzePayslipPdfs(activeProfile.anno, activeProfile.activeSimulationId);
     updateActiveProfile((prev) => {
@@ -1750,6 +1824,16 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
                       ))}
                     </div>
 
+                    {pdfExpiresAt !== null && (
+                      <div className="finanze-hint-line">
+                        Rimozione automatica dei PDF dal browser tra circa{' '}
+                        <strong>
+                          {Math.max(1, Math.ceil((pdfExpiresAt - Date.now()) / 60_000))} min
+                        </strong>{' '}
+                        (scadenza 1 ora per privacy · mai caricati su Google Drive).
+                      </div>
+                    )}
+
                     <div className="finanze-pdf-actions-row">
                       {pdfExtracting ? (
                         <span className="finanze-pdf-progress">
@@ -1762,6 +1846,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
                           className="finanze-pill-btn tonal"
                           onClick={() => {
                             setPdfFiles([]);
+                            setPdfExpiresAt(null);
                             setPdfError(null);
                             void deleteFinanzePayslipPdfs(
                               activeProfile.anno,

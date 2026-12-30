@@ -532,4 +532,20 @@ describe('finanzeEngine (simplified multi-year AI model)', () => {
     expect(jsonIdx).toBeGreaterThan(checklistIdx);
     expect(calc.userMessage).toContain("IRPEF netta EFFETTIVA già versata");
   });
+
+  it('expires locally stored payslip PDF records after 1 hour (FINANZE_PDF_TTL_MS)', async () => {
+    const { FINANZE_PDF_TTL_MS, isPdfRecordExpired, resolveRecordExpiresAt } = await import(
+      '../finanzePdfStorage'
+    );
+    expect(FINANZE_PDF_TTL_MS).toBe(60 * 60 * 1000);
+    const t0 = 1_700_000_000_000;
+    const rec = { updatedAt: t0, expiresAt: t0 + FINANZE_PDF_TTL_MS };
+    expect(resolveRecordExpiresAt(rec)).toBe(t0 + 3_600_000);
+    expect(isPdfRecordExpired(rec, t0 + 59 * 60 * 1000)).toBe(false);
+    expect(isPdfRecordExpired(rec, t0 + 60 * 60 * 1000)).toBe(true);
+    // Legacy record without explicit expiresAt falls back to updatedAt + 1h
+    const legacy = { updatedAt: t0 };
+    expect(isPdfRecordExpired(legacy, t0 + 59 * 60 * 1000)).toBe(false);
+    expect(isPdfRecordExpired(legacy, t0 + 60 * 60 * 1000 + 1)).toBe(true);
+  });
 });
