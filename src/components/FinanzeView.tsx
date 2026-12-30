@@ -66,15 +66,7 @@ import {
   type RiscattoLaureaTipo,
 } from '../utils/finanzeEngine';
 import { downloadFinanzeXlsx } from '../utils/finanzeXlsxExport';
-import {
-  cloneFinanzePayslipPdfs,
-  deleteFinanzePayslipPdfs,
-  deleteFinanzeYearPayslipPdfs,
-  FINANZE_PDF_TTL_MS,
-  loadFinanzePayslipPdfs,
-  purgeExpiredFinanzePayslipPdfs,
-  saveFinanzePayslipPdfs,
-} from '../utils/finanzePdfStorage';
+import { purgeExpiredFinanzePayslipPdfs } from '../utils/finanzePdfStorage';
 import { extractTextFromPdfFiles, fileToBase64 } from '../utils/pdfTextExtractor';
 import { AI_CONFIG_UPDATED_EVENT } from '../services/aiPreferences';
 import {
@@ -323,17 +315,14 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
   const [confirmReset, setConfirmReset] = useState(false);
 
   const [generating, setGenerating] = useState(false);
-  const [genProgressText, setGenProgressText] = useState<string | null>(null);
   const [genError, setGenError] = useState<string | null>(null);
 
   const [auditQuestion, setAuditQuestion] = useState('');
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditError, setAuditError] = useState<string | null>(null);
 
-  // Stato Passaggio 1 AI: lettura cedolini PDF (conservati localmente max 1 ora)
+  // Stato Passaggio 1 AI: lettura cedolini PDF (solo in memoria durante l'elaborazione)
   const [pdfFiles, setPdfFiles] = useState<File[]>([]);
-  const [pdfExpiresAt, setPdfExpiresAt] = useState<number | null>(null);
-  const [, setPdfClockTick] = useState(0);
   const [pdfDragging, setPdfDragging] = useState(false);
   const [pdfExtracting, setPdfExtracting] = useState(false);
   const [pdfProgressText, setPdfProgressText] = useState<string | null>(null);
@@ -355,7 +344,8 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
     const refresh = () => setAiConfig(loadAiConfig());
     window.addEventListener(AI_CONFIG_UPDATED_EVENT, refresh);
     void fetchWorkerAiStatus().then(setWorkerStatus);
-    void purgeExpiredFinanzePayslipPdfs();
+    // Rimuove eventuali PDF rimasti in IndexedDB da versioni precedenti
+    void purgeExpiredFinanzePayslipPdfs(Number.MAX_SAFE_INTEGER);
     return () => window.removeEventListener(AI_CONFIG_UPDATED_EVENT, refresh);
   }, []);
 
@@ -395,13 +385,11 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
   );
 
   useEffect(() => {
-    let cancelled = false;
     setQuickRalValue(activeProfile.ralMensili[0] ?? 36000);
     setGenError(null);
     setAuditError(null);
     setPdfError(null);
     setPdfFiles([]);
-    setPdfExpiresAt(null);
     setExtraCuFiles({});
     setExtraCuErrors({});
     setCustomPromptOverride(null);
@@ -410,58 +398,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
     setRenamingSimId(null);
     setAddingSim(false);
     setConfirmReset(false);
-    void loadFinanzePayslipPdfs(activeProfile.anno, activeProfile.activeSimulationId).then(
-      (loaded) => {
-        if (cancelled) return;
-        if (loaded.files.length > 0) {
-          setPdfFiles(loaded.files);
-          setPdfExpiresAt(loaded.expiresAt);
-        }
-      }
-    );
-    return () => {
-      cancelled = true;
-    };
   }, [activeProfile.anno, activeProfile.activeSimulationId]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Cancellazione automatica dei PDF locali dopo 1 ora (timer + controllo al rientro sulla scheda)
-  useEffect(() => {
-    if (pdfFiles.length === 0 || pdfExpiresAt === null) return;
-    const expireNow = () => {
-      setPdfFiles([]);
-      setPdfExpiresAt(null);
-      void purgeExpiredFinanzePayslipPdfs();
-      onNotify?.('PDF cedolini rimossi automaticamente dal browser dopo 1 ora.');
-    };
-    const remaining = pdfExpiresAt - Date.now();
-    if (remaining <= 0) {
-      expireNow();
-      return;
-    }
-    const timeoutId = window.setTimeout(expireNow, remaining);
-    const intervalId = window.setInterval(() => {
-      if (Date.now() >= pdfExpiresAt) {
-        expireNow();
-      } else {
-        setPdfClockTick((t) => t + 1);
-      }
-    }, 60_000);
-    const onVisChange = () => {
-      if (document.visibilityState === 'visible') {
-        if (Date.now() >= pdfExpiresAt) {
-          expireNow();
-        } else {
-          setPdfClockTick((t) => t + 1);
-        }
-      }
-    };
-    document.addEventListener('visibilitychange', onVisChange);
-    return () => {
-      window.clearTimeout(timeoutId);
-      window.clearInterval(intervalId);
-      document.removeEventListener('visibilitychange', onVisChange);
-    };
-  }, [pdfExpiresAt, pdfFiles.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const inputSummary = useMemo(() => computeInputSummary(activeProfile), [activeProfile]);
 
@@ -482,7 +419,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
 
   const isPdfMode = activeProfile.employmentInputMode === 'pdf';
   const pdfData = activeProfile.pdfEmploymentData;
-  const canGenerate = !isPdfMode || pdfFiles.length > 0 || Boolean(pdfData);
+  const canGenerate = !isPdfMode || Boolean(pdfData);
 
   const updateActiveProfile = (updater: (prev: FinanzeYearProfile) => FinanzeYearProfile) => {
     const nextProfile = syncActiveSimulationInProfile(updater(activeProfile));
@@ -521,7 +458,6 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
       onNotify?.('Deve rimanere almeno un anno attivo.');
       return;
     }
-    void deleteFinanzeYearPayslipPdfs(year);
     const nextData = deleteYearFromWorkbook(data, year);
     dataRef.current = nextData;
     onChangeData(nextData);
@@ -585,28 +521,14 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
     onChangeData(nextData);
   };
 
-  const handleCreateSimulation = async () => {
-    const sourceSimId = activeProfile.activeSimulationId;
-    const modeToUse = newSimMode;
+  const handleCreateSimulation = () => {
     const nextProfile = createSimulationInProfile(activeProfile, {
       name: newSimName,
-      mode: modeToUse,
+      mode: newSimMode,
     });
     const createdSim = nextProfile.simulations.find(
       (s) => s.id === nextProfile.activeSimulationId
     );
-    if (modeToUse === 'clone' && createdSim) {
-      if (pdfFiles.length > 0) {
-        await saveFinanzePayslipPdfs(
-          activeProfile.anno,
-          createdSim.id,
-          pdfFiles,
-          pdfExpiresAt ?? undefined
-        );
-      } else {
-        await cloneFinanzePayslipPdfs(activeProfile.anno, sourceSimId, activeProfile.anno, createdSim.id);
-      }
-    }
     const nextData: FinanzeWorkbookData = {
       ...data,
       years: {
@@ -650,7 +572,6 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
       onNotify?.('Ogni anno deve avere almeno una simulazione.');
       return;
     }
-    void deleteFinanzePayslipPdfs(activeProfile.anno, simId);
     const targetName = activeSimulations.find((s) => s.id === simId)?.name ?? 'Simulazione';
     const nextProfile = deleteSimulationFromProfile(activeProfile, simId);
     const nextData: FinanzeWorkbookData = {
@@ -724,8 +645,6 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
       return;
     }
     setPdfError(null);
-    const nextExpiresAt = Date.now() + FINANZE_PDF_TTL_MS;
-    setPdfExpiresAt(nextExpiresAt);
     setPdfFiles((prev) => {
       const seen = new Set(prev.map((f) => `${f.name}:${f.size}`));
       const merged = [...prev];
@@ -736,30 +655,12 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
           merged.push(f);
         }
       }
-      void saveFinanzePayslipPdfs(
-        activeProfile.anno,
-        activeProfile.activeSimulationId,
-        merged,
-        nextExpiresAt
-      );
       return merged;
     });
   };
 
   const handleRemovePdfFile = (index: number) => {
-    setPdfFiles((prev) => {
-      const next = prev.filter((_, i) => i !== index);
-      if (next.length === 0) {
-        setPdfExpiresAt(null);
-      }
-      void saveFinanzePayslipPdfs(
-        activeProfile.anno,
-        activeProfile.activeSimulationId,
-        next,
-        pdfExpiresAt ?? undefined
-      );
-      return next;
-    });
+    setPdfFiles((prev) => prev.filter((_, i) => i !== index));
   };
 
   const handleExtractFromPdfs = async () => {
@@ -850,14 +751,6 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
         data.years[targetKey] ?? createDefaultYearProfile(targetYear);
       const updatedProfile = applyPdfExtractionToProfile(baseTarget, extraction);
 
-      // Conserva i PDF originali (con scadenza 1 ora) anche sull'anno/simulazione di destinazione così il Passaggio 2 li rilegge direttamente
-      await saveFinanzePayslipPdfs(
-        targetYear,
-        updatedProfile.activeSimulationId,
-        pdfFiles,
-        pdfExpiresAt ?? undefined
-      );
-
       onChangeData({
         ...data,
         activeYear: targetYear,
@@ -866,8 +759,9 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
           [targetKey]: updatedProfile,
         },
       });
+      setPdfFiles([]);
       onNotify?.(
-        `Dati lavoro dipendente estratti dai cedolini per il ${targetYear}. Al Passaggio 2 l'AI rileggerà direttamente i PDF originali (cancellati in automatico dal browser dopo 1 ora).`
+        `Dati lavoro dipendente estratti dai cedolini per il ${targetYear}. Aggiungi eventuali campi extra qui sotto e clicca «Genera calcolo».`
       );
     } catch (err) {
       const msg =
@@ -883,14 +777,12 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
 
   const handleClearPdfData = () => {
     setPdfFiles([]);
-    setPdfExpiresAt(null);
     setPdfError(null);
-    void deleteFinanzePayslipPdfs(activeProfile.anno, activeProfile.activeSimulationId);
     updateActiveProfile((prev) => ({
       ...prev,
       pdfEmploymentData: null,
     }));
-    onNotify?.('PDF e dati estratti rimossi.');
+    onNotify?.('Dati estratti dai PDF rimossi.');
   };
 
   const updateExtraIncomeItems = (updater: (prev: ExtraIncomeItem[]) => ExtraIncomeItem[]) => {
@@ -1044,15 +936,9 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
     const reqId = ++genRequestIdRef.current;
     const yearKey = String(activeProfile.anno);
     const profileSnapshot = activeProfile;
-    const activePdfFiles = profileSnapshot.employmentInputMode === 'pdf' ? pdfFiles : [];
 
     setGenError(null);
     setGenerating(true);
-    setGenProgressText(
-      activePdfFiles.length > 0
-        ? `Preparazione di ${activePdfFiles.length} PDF cedolini…`
-        : `Calcolo fiscale ${profileSnapshot.anno} in corso…`
-    );
 
     // Cancella immediatamente l'output precedente così l'utente non vede dati vecchi durante il nuovo calcolo
     if (profileSnapshot.lastCalculation !== null) {
@@ -1072,84 +958,11 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
     }
 
     try {
-      let attachments: AiInlineAttachment[] | undefined;
-      let directPayslipPdfText: string | undefined;
-      const directPayslipPdfNames =
-        activePdfFiles.length > 0 ? activePdfFiles.map((f) => f.name) : undefined;
-
-      if (activePdfFiles.length > 0) {
-        const MAX_NATIVE_PDF_BYTES = 14 * 1024 * 1024;
-        const totalBytes = activePdfFiles.reduce((sum, f) => sum + f.size, 0);
-        const sendNativeDirectly =
-          canUseNativePdf && totalBytes <= MAX_NATIVE_PDF_BYTES && activePdfFiles.length <= 15;
-
-        if (sendNativeDirectly) {
-          setGenProgressText(
-            `Invio diretto di ${activePdfFiles.length} PDF a ${getProviderDisplayName(activeProvider)} per il calcolo…`
-          );
-          attachments = await Promise.all(
-            activePdfFiles.map(async (file) => ({
-              mimeType: 'application/pdf',
-              dataBase64: await fileToBase64(file),
-            }))
-          );
-        } else {
-          const bundle = await extractTextFromPdfFiles(activePdfFiles, (info) => {
-            setGenProgressText(
-              `Rilettura PDF ${info.fileIndex + 1}/${info.totalFiles} · ${info.fileName} (pag. ${info.page}/${info.pages})…`
-            );
-          });
-          if (bundle.appearsScanned) {
-            if (activeProvider !== 'gemini') {
-              throw new Error(
-                'I PDF caricati sembrano scansioni immagine senza testo selezionabile. Passa al motore Gemini per inviare i PDF direttamente al modello.'
-              );
-            }
-            if (activeModelValue.toLowerCase().startsWith('gemma-')) {
-              throw new Error(
-                'I modelli Gemma non supportano PDF nativi/scansionati. Seleziona un modello Gemini (es. gemini-2.5-flash).'
-              );
-            }
-            if (totalBytes > MAX_NATIVE_PDF_BYTES || activePdfFiles.length > 15) {
-              throw new Error(
-                'I PDF scansionati superano il limite di 14 MB (o 15 file) per una singola chiamata. Riduci la dimensione o carica il PDF digitale originale.'
-              );
-            }
-            throw new Error(
-              'Il Worker condiviso non è ancora aggiornato per gli allegati PDF nativi. Aggiorna cloudflare-worker/worker.js su Cloudflare oppure inserisci una Gemini API Key nelle Impostazioni → AI.'
-            );
-          }
-          directPayslipPdfText = bundle.combinedText;
-        }
-      }
-
-      const { systemPrompt, userMessage } = buildFinanzeCalculationPrompt(profileSnapshot, {
-        directPayslipPdfNames,
-        directPayslipPdfText,
-      });
-
-      let effectiveUserMessage =
+      const { systemPrompt, userMessage } = buildFinanzeCalculationPrompt(profileSnapshot);
+      const effectiveUserMessage =
         customPromptOverride !== null && customPromptOverride.trim()
           ? customPromptOverride
           : userMessage;
-      // Se l'utente ha personalizzato il prompt ma siamo in fallback testuale (senza allegati binari),
-      // includiamo comunque il testo grezzo dei PDF così il modello legge sempre i cedolini.
-      if (
-        customPromptOverride !== null &&
-        customPromptOverride.trim() &&
-        directPayslipPdfText &&
-        !attachments &&
-        !effectiveUserMessage.includes('CONTENUTO DEI CEDOLINI PDF')
-      ) {
-        effectiveUserMessage = `${effectiveUserMessage}\n\nCONTENUTO DEI CEDOLINI PDF (${(directPayslipPdfNames ?? []).join(', ')}):\n${directPayslipPdfText}`;
-      }
-
-      setGenProgressText(
-        attachments && attachments.length > 0
-          ? `Calcolo fiscale ${profileSnapshot.anno} da ${attachments.length} PDF nativi in corso…`
-          : `Calcolo fiscale ${profileSnapshot.anno} in corso…`
-      );
-
       const rawResponse = await runAiPrompt({
         config: effective,
         providerOverride: activeProvider,
@@ -1157,7 +970,6 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
         systemPrompt,
         userMessage: effectiveUserMessage,
         temperature: 0.12,
-        ...(attachments ? { attachments } : {}),
       });
       if (genRequestIdRef.current !== reqId) return;
       const parsed = parseFinanzeAiResponse(rawResponse, {
@@ -1193,7 +1005,6 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
     } finally {
       if (genRequestIdRef.current === reqId) {
         setGenerating(false);
-        setGenProgressText(null);
       }
     }
   };
@@ -1247,9 +1058,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
 
   const handleResetYear = () => {
     setPdfFiles([]);
-    setPdfExpiresAt(null);
     setExtraCuFiles({});
-    void deleteFinanzePayslipPdfs(activeProfile.anno, activeProfile.activeSimulationId);
     updateActiveProfile((prev) => {
       const fresh = createDefaultYearProfile(prev.anno);
       return {
@@ -1274,14 +1083,8 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
   };
 
   const promptPreviewText = useMemo(
-    () =>
-      buildFinanzeCalculationPrompt(activeProfile, {
-        directPayslipPdfNames:
-          activeProfile.employmentInputMode === 'pdf' && pdfFiles.length > 0
-            ? pdfFiles.map((f) => f.name)
-            : undefined,
-      }).userMessage,
-    [activeProfile, pdfFiles]
+    () => buildFinanzeCalculationPrompt(activeProfile).userMessage,
+    [activeProfile]
   );
 
   const calc = activeProfile.lastCalculation;
@@ -1824,16 +1627,6 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
                       ))}
                     </div>
 
-                    {pdfExpiresAt !== null && (
-                      <div className="finanze-hint-line">
-                        Rimozione automatica dei PDF dal browser tra circa{' '}
-                        <strong>
-                          {Math.max(1, Math.ceil((pdfExpiresAt - Date.now()) / 60_000))} min
-                        </strong>{' '}
-                        (scadenza 1 ora per privacy · mai caricati su Google Drive).
-                      </div>
-                    )}
-
                     <div className="finanze-pdf-actions-row">
                       {pdfExtracting ? (
                         <span className="finanze-pdf-progress">
@@ -1846,12 +1639,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
                           className="finanze-pill-btn tonal"
                           onClick={() => {
                             setPdfFiles([]);
-                            setPdfExpiresAt(null);
                             setPdfError(null);
-                            void deleteFinanzePayslipPdfs(
-                              activeProfile.anno,
-                              activeProfile.activeSimulationId
-                            );
                           }}
                         >
                           <Trash2 size={13} />
@@ -2858,41 +2646,29 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
             <div className="finanze-generate-cta-row">
               <div className="finanze-live-chips">
                 {isPdfMode ? (
-                  pdfFiles.length > 0 ? (
+                  pdfData ? (
                     <>
                       <span>
-                        Fonte: <strong>Rilettura diretta da {pdfFiles.length} PDF</strong>
+                        Fonte: <strong>Cedolini PDF ({pdfData.fileNames.length})</strong>
                       </span>
-                      {inputSummary.fpVolontarioEuro > 0 && (
+                      {pdfData.imponibileFiscaleDipendente !== null ? (
                         <>
                           <span>·</span>
                           <span>
-                            FP volontario: <strong>{formatEuro(inputSummary.fpVolontarioEuro)}</strong>
+                            Imponibile reale: <strong>{formatEuro(pdfData.imponibileFiscaleDipendente)}</strong>
                           </span>
                         </>
-                      )}
-                      {inputSummary.altriRedditiTotaleEuro > 0 && (
+                      ) : (
                         <>
                           <span>·</span>
                           <span>
-                            Altri redditi: <strong>{formatEuro(inputSummary.altriRedditiTotaleEuro)}</strong>
+                            RAL {activeProfile.anno}: <strong>{formatEuro(inputSummary.ralAnnuaEffettiva)}</strong>
                           </span>
                         </>
                       )}
-                      {activeProfile.riscattoLaureaImporto > 0 && (
-                        <>
-                          <span>·</span>
-                          <span>
-                            Riscatto ({activeProfile.riscattoLaureaTipo}):{' '}
-                            <strong>{formatEuro(activeProfile.riscattoLaureaImporto)}</strong>
-                          </span>
-                        </>
-                      )}
-                    </>
-                  ) : pdfData ? (
-                    <>
+                      <span>·</span>
                       <span>
-                        Fonte: <strong>Dati estratti ({pdfData.fileNames.length} PDF)</strong> — ricarica i PDF sopra per farli rileggere direttamente
+                        Fondo Pensione totale: <strong>{formatEuro(inputSummary.fpTotaleVersatoEuro)}</strong>
                       </span>
                       {inputSummary.altriRedditiTotaleEuro > 0 && (
                         <>
@@ -2905,7 +2681,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
                     </>
                   ) : (
                     <span>
-                      Carica prima i cedolini PDF nella sezione 1, oppure passa a{' '}
+                      Carica ed estrai prima i cedolini PDF nella sezione 1, oppure passa a{' '}
                       <button
                         type="button"
                         className="finanze-link-inline"
@@ -2955,7 +2731,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
                 {generating ? (
                   <>
                     <Loader2 size={17} className="spin" />
-                    <span>{genProgressText || `Calcolo fiscale ${activeProfile.anno} in corso…`}</span>
+                    <span>Calcolo fiscale {activeProfile.anno} in corso…</span>
                   </>
                 ) : (
                   <>
