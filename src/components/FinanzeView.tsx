@@ -735,7 +735,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
         modelOverride: activeModelValue,
         systemPrompt,
         userMessage,
-        temperature: 0.1,
+        temperature: 0,
         ...(attachments ? { attachments } : {}),
       });
 
@@ -894,7 +894,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
         modelOverride: activeModelValue,
         systemPrompt,
         userMessage,
-        temperature: 0.08,
+        temperature: 0,
         attachments: attachments.length > 0 ? attachments : undefined,
       });
 
@@ -969,7 +969,7 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
         modelOverride: activeModelValue,
         systemPrompt,
         userMessage: effectiveUserMessage,
-        temperature: 0.12,
+        temperature: 0,
       });
       if (genRequestIdRef.current !== reqId) return;
       const parsed = parseFinanzeAiResponse(rawResponse, {
@@ -1743,6 +1743,13 @@ export const FinanzeView: React.FC<FinanzeViewProps> = ({ data, onChangeData, on
                           <strong>{formatEuro(pdfData.detrazioniApplicateCedolini)}</strong>
                         </div>
                       )}
+                      {pdfData.detrazioniOneriCedolini !== null &&
+                        pdfData.detrazioniOneriCedolini > 0 && (
+                          <div className="finanze-detr-pill">
+                            <span>Detrazioni oneri in busta</span>
+                            <strong>{formatEuro(pdfData.detrazioniOneriCedolini)}</strong>
+                          </div>
+                        )}
                       {pdfData.bonusCuneoErogatoCedolini !== null &&
                         pdfData.bonusCuneoErogatoCedolini > 0 && (
                           <div className="finanze-detr-pill">
