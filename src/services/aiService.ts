@@ -255,11 +255,34 @@ const LS_OAUTH_CFG_KEY = 'giorno_oauth_cfg_v1';
 export interface WorkerAiStatus {
   groq: boolean;
   gemini: boolean;
+  geminiPdfAttachments?: boolean;
 }
 
-const EMPTY_WORKER_AI_STATUS: WorkerAiStatus = { groq: false, gemini: false };
+const EMPTY_WORKER_AI_STATUS: WorkerAiStatus = {
+  groq: false,
+  gemini: false,
+  geminiPdfAttachments: false,
+};
 let cachedWorkerAiStatus: { url: string; status: WorkerAiStatus; ts: number } | null = null;
 let inFlightWorkerAiStatus: { url: string; promise: Promise<WorkerAiStatus> } | null = null;
+
+/**
+ * Restituisce true quando il provider/modello attivo supporta l'invio diretto di file PDF nativi
+ * (inlineData application/pdf) senza dover ricostruire il testo lato client con pdf.js.
+ */
+export function canSendNativePdfAttachments(params: {
+  config: AiConfig;
+  provider: AiProvider;
+  model: string;
+  workerStatus: WorkerAiStatus;
+}): boolean {
+  if (params.provider !== 'gemini') return false;
+  const modelLower = (params.model || '').trim().toLowerCase();
+  if (modelLower.startsWith('gemma-')) return false;
+  const hasPersonalGeminiKey = Boolean(params.config.geminiApiKey.trim());
+  if (hasPersonalGeminiKey) return true;
+  return Boolean(params.workerStatus.geminiPdfAttachments);
+}
 
 export function resolveAiWorkerUrl(): string {
   if (typeof window !== 'undefined') {
@@ -311,10 +334,12 @@ export async function fetchWorkerAiStatus(forceRefresh = false): Promise<WorkerA
       }
       const data = (await res.json()) as {
         providers?: { groq?: boolean; gemini?: boolean };
+        capabilities?: { geminiPdfAttachments?: boolean };
       };
       const status: WorkerAiStatus = {
         groq: Boolean(data?.providers?.groq),
         gemini: Boolean(data?.providers?.gemini),
+        geminiPdfAttachments: Boolean(data?.capabilities?.geminiPdfAttachments),
       };
       cachedWorkerAiStatus = { url: workerUrl, status, ts: Date.now() };
       return status;
@@ -738,48 +763,27 @@ export interface RunAiTransformParams {
   contextTitle?: string;
 }
 
-export async function runAiTransform(params: RunAiTransformParams): Promise<string> {
-  const { config, action, customPrompt, sourceText, contextTitle } = params;
+export interface AiInlineAttachment {
+  mimeType: string;
+  dataBase64: string;
+}
+
+export interface RunAiPromptParams {
+  config: AiConfig;
+  providerOverride?: AiProvider;
+  modelOverride?: string;
+  systemPrompt: string;
+  userMessage: string;
+  temperature?: number;
+  /** Allegati binari opzionali (es. PDF scansionati su Gemini diretto). */
+  attachments?: AiInlineAttachment[];
+}
+
+export async function runAiPrompt(params: RunAiPromptParams): Promise<string> {
+  const { config, systemPrompt, userMessage, temperature = 0.35, attachments } = params;
   const provider = params.providerOverride || config.provider;
   const model = (params.modelOverride || getActiveModelName(config, provider)).trim();
-  const cleanSource = sourceText.trim();
-
-  if (!cleanSource && action !== 'custom') {
-    throw new Error('Scrivi prima del testo nella nota o nel box data per poterlo elaborare.');
-  }
-
-  const instruction = buildInstructionForAction(action, customPrompt);
-  const isWordLookup = action === 'synonyms' || action === 'antonyms';
-  const isWordMeaning = action === 'meaning';
-  const isTranslate = action === 'translate';
-  const isSingleWordSource = !/\s/.test(cleanSource);
-  const systemPrompt = isWordLookup
-    ? "Sei un dizionario linguistico integrato nell'app di appunti myLife. " +
-      'Rispondi nella stessa lingua della parola fornita (di default italiano). ' +
-      'Restituisci SOLO una lista di 6-10 parole separate da virgola, senza alcuna premessa, spiegazione, numerazione o punteggiatura finale.'
-    : isWordMeaning
-      ? "Sei un dizionario integrato nell'app di appunti myLife. " +
-        'Spiega in italiano in modo chiaro, preciso e conciso il significato della parola richiesta, includendo una breve frase di esempio se utile. ' +
-        'Restituisci SOLO la spiegazione (puoi usare **grassetto** o *corsivo* in Markdown), senza saluti o premesse.'
-      : isTranslate
-        ? "Sei un traduttore preciso integrato nell'app di appunti myLife. " +
-          'Restituisci SOLO la traduzione nella lingua richiesta (preservando eventuale formattazione Markdown come elenchi, checklist e grassetti), senza saluti, premesse, virgolette o spiegazioni.'
-        : "Sei un assistente integrato nell'app di appunti myLife. " +
-          'Rispondi nella stessa lingua del testo (di default italiano). ' +
-          'Restituisci SOLO il testo finale pronto da inserire nella nota, senza saluti, premesse o spiegazioni (niente "Ecco il testo riscritto:"). ' +
-          'Puoi usare Markdown pulito (**grassetto**, elenchi "- ", checklist "- [ ] " per TODO, titoli "## ").';
-
-  const userMessage = [
-    contextTitle ? `Contesto: ${contextTitle}` : '',
-    `Richiesta: ${instruction}`,
-    cleanSource
-      ? isWordLookup || isWordMeaning || (isTranslate && isSingleWordSource)
-        ? `\nParola: ${cleanSource}`
-        : `\nTesto:\n${cleanSource}`
-      : '',
-  ]
-    .filter(Boolean)
-    .join('\n');
+  const hasAttachments = Boolean(attachments && attachments.length > 0);
 
   const personalKey =
     provider === 'groq' ? config.groqApiKey.trim() : config.geminiApiKey.trim();
@@ -794,6 +798,11 @@ export async function runAiTransform(params: RunAiTransformParams): Promise<stri
 
   // Fallback to shared Cloudflare Worker proxy when no personal API key is configured
   if (!personalKey) {
+    if (hasAttachments && provider !== 'gemini') {
+      throw new Error(
+        'Groq non supporta allegati PDF nativi. Passa a Gemini oppure usa l’estrazione testo.'
+      );
+    }
     const workerUrl = resolveAiWorkerUrl();
     const authHeaders = await resolveWorkerAiAuthHeaders();
     const res = await fetch(`${workerUrl}/ai/generate`, {
@@ -807,8 +816,10 @@ export async function runAiTransform(params: RunAiTransformParams): Promise<stri
         provider,
         model: resolvedModel,
         thinkingLevel: supportsThinking ? thinkingLevel : 'auto',
+        temperature,
         systemPrompt,
         userMessage,
+        ...(hasAttachments ? { attachments } : {}),
       }),
     });
     const data = (await res.json().catch(() => null)) as {
@@ -829,6 +840,11 @@ export async function runAiTransform(params: RunAiTransformParams): Promise<stri
   }
 
   if (provider === 'groq') {
+    if (hasAttachments) {
+      throw new Error(
+        'Groq non supporta allegati PDF scansionati senza testo selezionabile. Passa a Gemini con la tua API Key oppure carica il PDF digitale originale.'
+      );
+    }
     const groqEffort =
       supportsThinking && thinkingLevel !== 'auto' ? thinkingLevel : undefined;
     const sendGroq = (withEffort: boolean) =>
@@ -840,7 +856,7 @@ export async function runAiTransform(params: RunAiTransformParams): Promise<stri
         },
         body: JSON.stringify({
           model: resolvedModel,
-          temperature: 0.35,
+          temperature,
           ...(withEffort && groqEffort ? { reasoning_effort: groqEffort } : {}),
           messages: [
             { role: 'system', content: systemPrompt },
@@ -884,6 +900,12 @@ export async function runAiTransform(params: RunAiTransformParams): Promise<stri
   const sendGeminiRequest = (withThinking: boolean, inlineSystem = false) => {
     const mergedUserMessage =
       inlineSystem && systemPrompt ? `${systemPrompt}\n\n${userMessage}` : userMessage;
+    const attachmentParts = (attachments || []).map((att) => ({
+      inlineData: {
+        mimeType: att.mimeType,
+        data: att.dataBase64,
+      },
+    }));
     return fetch(url, {
       method: 'POST',
       headers: {
@@ -901,11 +923,11 @@ export async function runAiTransform(params: RunAiTransformParams): Promise<stri
         contents: [
           {
             role: 'user',
-            parts: [{ text: mergedUserMessage }],
+            parts: [...attachmentParts, { text: mergedUserMessage }],
           },
         ],
         generationConfig: {
-          temperature: 0.35,
+          temperature,
           ...(withThinking && thinkingConfig ? { thinkingConfig } : {}),
         },
       }),
@@ -947,6 +969,57 @@ export async function runAiTransform(params: RunAiTransformParams): Promise<stri
     .trim();
   if (!text) throw new Error('Gemini ha restituito una risposta vuota.');
   return text;
+}
+
+export async function runAiTransform(params: RunAiTransformParams): Promise<string> {
+  const { config, action, customPrompt, sourceText, contextTitle } = params;
+  const cleanSource = sourceText.trim();
+
+  if (!cleanSource && action !== 'custom') {
+    throw new Error('Scrivi prima del testo nella nota o nel box data per poterlo elaborare.');
+  }
+
+  const instruction = buildInstructionForAction(action, customPrompt);
+  const isWordLookup = action === 'synonyms' || action === 'antonyms';
+  const isWordMeaning = action === 'meaning';
+  const isTranslate = action === 'translate';
+  const isSingleWordSource = !/\s/.test(cleanSource);
+  const systemPrompt = isWordLookup
+    ? "Sei un dizionario linguistico integrato nell'app di appunti myLife. " +
+      'Rispondi nella stessa lingua della parola fornita (di default italiano). ' +
+      'Restituisci SOLO una lista di 6-10 parole separate da virgola, senza alcuna premessa, spiegazione, numerazione o punteggiatura finale.'
+    : isWordMeaning
+      ? "Sei un dizionario integrato nell'app di appunti myLife. " +
+        'Spiega in italiano in modo chiaro, preciso e conciso il significato della parola richiesta, includendo una breve frase di esempio se utile. ' +
+        'Restituisci SOLO la spiegazione (puoi usare **grassetto** o *corsivo* in Markdown), senza saluti o premesse.'
+      : isTranslate
+        ? "Sei un traduttore preciso integrato nell'app di appunti myLife. " +
+          'Restituisci SOLO la traduzione nella lingua richiesta (preservando eventuale formattazione Markdown come elenchi, checklist e grassetti), senza saluti, premesse, virgolette o spiegazioni.'
+        : "Sei un assistente integrato nell'app di appunti myLife. " +
+          'Rispondi nella stessa lingua del testo (di default italiano). ' +
+          'Restituisci SOLO il testo finale pronto da inserire nella nota, senza saluti, premesse o spiegazioni (niente "Ecco il testo riscritto:"). ' +
+          'Puoi usare Markdown pulito (**grassetto**, elenchi "- ", checklist "- [ ] " per TODO, titoli "## ").';
+
+  const userMessage = [
+    contextTitle ? `Contesto: ${contextTitle}` : '',
+    `Richiesta: ${instruction}`,
+    cleanSource
+      ? isWordLookup || isWordMeaning || (isTranslate && isSingleWordSource)
+        ? `\nParola: ${cleanSource}`
+        : `\nTesto:\n${cleanSource}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  return runAiPrompt({
+    config,
+    providerOverride: params.providerOverride,
+    modelOverride: params.modelOverride,
+    systemPrompt,
+    userMessage,
+    temperature: 0.35,
+  });
 }
 
 export async function testAiConnection(config: AiConfig): Promise<string> {

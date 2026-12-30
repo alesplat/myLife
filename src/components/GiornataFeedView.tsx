@@ -3713,6 +3713,22 @@ export const GiornataFeedView: React.FC<GiornataFeedViewProps> = ({
                               ) : (
                                 <div className="giornata-card-actions">
                                   <NoteTrashButton onDelete={() => onRequestDeleteNote(note)} />
+                                  <button
+                                    type="button"
+                                    className="icon-btn-sm"
+                                    title="Apri nota a tutto schermo"
+                                    aria-label="Apri nota a tutto schermo"
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onSelectDate(dayIso);
+                                      setFocusedNoteId(note.id);
+                                      onSelectNote(note.id);
+                                      setFullscreenNoteId(note.id);
+                                    }}
+                                  >
+                                    <Maximize2 size={12} />
+                                  </button>
                                 </div>
                               )}
                             </div>}
