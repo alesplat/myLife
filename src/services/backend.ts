@@ -13,6 +13,7 @@ import type {
   Section,
   SectionSortMode,
   SelectedGoogleCalendar,
+  StaticSurfaceColor,
   SyncResult,
   ThemeMode,
   UiSettings,
@@ -35,12 +36,20 @@ import {
   webFetchCalendarEventsWithMeta,
   webCheckCalendarCancellations,
   webListGoogleCalendars,
+  webListGoogleDriveFolders,
+  webCreateGoogleDriveFolder,
+  webUploadPdfToGoogleDrive,
+  webUploadAppDataPdf,
+  webDownloadAppDataPdf,
+  webDeleteAppDataPdf,
   webLoginGoogle,
   webLoginMicrosoft,
   webReconnectGoogleInteractive,
   webSyncGoogleDrive,
   type CalendarFetchResult,
   type DriveSyncMode,
+  type GoogleDriveFolder,
+  type GoogleDriveUploadResult,
   type NoteSyncBase,
 } from './webOAuth';
 import {
@@ -57,6 +66,8 @@ import {
   remapDateBlockLinks,
 } from '../utils/dateBlockSync';
 import { normalizeFinanzeData } from '../utils/finanzeEngine';
+import { drivePdfArchiveName, normalizeDocumentiData } from '../utils/documentiEngine';
+import { clearAllDocumentPdfBytes } from '../utils/documentiPdfStorage';
 
 import { createWebNoteStore } from './webNoteStore';
 import { clearAttachmentCache } from './noteAttachments';
@@ -71,6 +82,8 @@ export {
   preloadGoogleIdentityServices,
   type CalendarFetchResult,
   type DriveSyncMode,
+  type GoogleDriveFolder,
+  type GoogleDriveUploadResult,
 };
 
 export interface PendingSyncSummary {
@@ -372,6 +385,18 @@ function normalizeEnvironmentPreferences(raw: Partial<EnvironmentPreferences>): 
   if (raw.finanzeColor && Object.prototype.hasOwnProperty.call(SECTION_PALETTES, raw.finanzeColor)) {
     values.finanzeColor = raw.finanzeColor;
   }
+  if (raw.documentiColor && Object.prototype.hasOwnProperty.call(SECTION_PALETTES, raw.documentiColor)) {
+    values.documentiColor = raw.documentiColor;
+  }
+  if (typeof raw.hideTodoSection === 'boolean') {
+    values.hideTodoSection = raw.hideTodoSection;
+  }
+  if (typeof raw.hideFinanzeSection === 'boolean') {
+    values.hideFinanzeSection = raw.hideFinanzeSection;
+  }
+  if (typeof raw.hideDocumentiSection === 'boolean') {
+    values.hideDocumentiSection = raw.hideDocumentiSection;
+  }
   if (Array.isArray(raw.todoBuckets)) {
     const seen = new Set<string>();
     const clean: string[] = [];
@@ -486,37 +511,23 @@ function normalizeUiSettings(raw: Partial<UiSettings> | null | undefined): UiSet
   const sw = Number(raw.sidebarWidth);
   const nw = Number(raw.notesColWidth);
   const nfs = Number(raw.defaultNoteFontSize);
-  const validStaticColors = new Set([
-    'neutral',
-    'sage',
-    'blue',
-    'terracotta',
-    'lavender',
-    'ochre',
-    'rose',
-    'teal',
-    'coral',
-    'amber',
-    'indigo',
-    'emerald',
-    'plum',
-    'slate',
-    'sky',
-  ]);
+  const isValidStaticColor = (val: unknown): val is StaticSurfaceColor =>
+    val === 'neutral' ||
+    (typeof val === 'string' && Object.prototype.hasOwnProperty.call(SECTION_PALETTES, val));
   return {
     updatedAt: typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : base.updatedAt,
     aiPreferences: normalizeSyncedAiPreferences(raw.aiPreferences),
     ...(raw.finanzeData ? { finanzeData: normalizeFinanzeData(raw.finanzeData) } : {}),
+    ...(raw.documentiData ? { documentiData: normalizeDocumentiData(raw.documentiData) } : {}),
     hideGiornataDaysWithoutNotes: raw.hideGiornataDaysWithoutNotes === true,
     theme: raw.theme === 'dark' ? 'dark' : raw.theme === 'light' ? 'light' : base.theme,
     surfaceTintMode:
       raw.surfaceTintMode === 'static' || raw.surfaceTintMode === 'dynamic'
         ? raw.surfaceTintMode
         : base.surfaceTintMode,
-    staticSurfaceColor:
-      typeof raw.staticSurfaceColor === 'string' && validStaticColors.has(raw.staticSurfaceColor)
-        ? raw.staticSurfaceColor
-        : base.staticSurfaceColor,
+    staticSurfaceColor: isValidStaticColor(raw.staticSurfaceColor)
+      ? raw.staticSurfaceColor
+      : base.staticSurfaceColor,
     uiFontScale:
       raw.uiFontScale === 'xsmall' ||
       raw.uiFontScale === 'small' ||
@@ -1103,7 +1114,7 @@ export const backend = {
   patchUiSettings(patch: Partial<Omit<UiSettings, 'updatedAt'>>): UiSettings {
     hydrateUiSettingsMirrorIfNeeded();
     const changesGeneralSettings = Object.keys(patch).some(
-      (key) => key !== 'aiPreferences' && key !== 'finanzeData'
+      (key) => key !== 'aiPreferences' && key !== 'finanzeData' && key !== 'documentiData'
     );
     const updated: UiSettings = normalizeUiSettings({
       ...memUiSettings,
@@ -1979,6 +1990,7 @@ export const backend = {
     lastKnownDriveModifiedTime = null;
     clearGoogleCalendarMetaCache();
     clearAttachmentCache();
+    void clearAllDocumentPdfBytes();
     try {
       localStorage.removeItem(LS_SECTIONS);
       localStorage.removeItem(LS_NOTES);
@@ -2390,4 +2402,118 @@ export const backend = {
       window.open(parsed.toString(), '_blank', 'noopener,noreferrer');
     }
   },
+
+  async listGoogleDriveFolders(
+    parentId = 'root',
+    searchQuery = ''
+  ): Promise<GoogleDriveFolder[]> {
+    if (isTauriRuntime()) {
+      return invokeDrive<GoogleDriveFolder[]>('list_google_drive_folders', {
+        parentId,
+        searchQuery,
+      });
+    }
+    const cfg = await this.getOAuthConfig();
+    return webListGoogleDriveFolders(
+      cfg.googleClientId,
+      cfg.oauthWorkerUrl || '',
+      parentId,
+      searchQuery
+    );
+  },
+
+  async createGoogleDriveFolder(
+    name: string,
+    parentId = 'root'
+  ): Promise<GoogleDriveFolder> {
+    if (isTauriRuntime()) {
+      return invokeDrive<GoogleDriveFolder>('create_google_drive_folder', {
+        name,
+        parentId,
+      });
+    }
+    const cfg = await this.getOAuthConfig();
+    return webCreateGoogleDriveFolder(
+      cfg.googleClientId,
+      cfg.oauthWorkerUrl || '',
+      name,
+      parentId
+    );
+  },
+
+  async uploadPdfToGoogleDrive(
+    name: string,
+    parentId: string,
+    pdfBytes: Uint8Array
+  ): Promise<GoogleDriveUploadResult> {
+    if (isTauriRuntime()) {
+      return invokeDrive<GoogleDriveUploadResult>('upload_pdf_to_google_drive', {
+        name,
+        parentId: parentId || 'root',
+        dataBase64: bytesToBase64(pdfBytes),
+      });
+    }
+    const cfg = await this.getOAuthConfig();
+    return webUploadPdfToGoogleDrive(
+      cfg.googleClientId,
+      cfg.oauthWorkerUrl || '',
+      name,
+      parentId || 'root',
+      pdfBytes
+    );
+  },
+
+  async uploadDocumentPdfToSync(docId: string, pdfBytes: Uint8Array): Promise<void> {
+    if (isTauriRuntime()) {
+      const fileName = drivePdfArchiveName(docId, false);
+      await invokeDrive<void>('upload_app_data_binary', {
+        name: fileName,
+        mimeType: 'application/pdf',
+        dataBase64: bytesToBase64(pdfBytes),
+      });
+      return;
+    }
+    const cfg = await this.getOAuthConfig();
+    await webUploadAppDataPdf(cfg.googleClientId, cfg.oauthWorkerUrl || '', docId, pdfBytes);
+  },
+
+  async downloadDocumentPdfFromSync(docId: string): Promise<Uint8Array | null> {
+    if (isTauriRuntime()) {
+      const fileName = drivePdfArchiveName(docId, false);
+      const b64 = await invokeDrive<string | null>('download_app_data_binary', {
+        name: fileName,
+      });
+      return b64 ? base64ToBytes(b64) : null;
+    }
+    const cfg = await this.getOAuthConfig();
+    return webDownloadAppDataPdf(cfg.googleClientId, cfg.oauthWorkerUrl || '', docId);
+  },
+
+  async deleteDocumentPdfFromSync(docId: string): Promise<void> {
+    if (isTauriRuntime()) {
+      const fileName = drivePdfArchiveName(docId, false);
+      await invokeDrive<void>('delete_app_data_binary', { name: fileName });
+      return;
+    }
+    const cfg = await this.getOAuthConfig();
+    await webDeleteAppDataPdf(cfg.googleClientId, cfg.oauthWorkerUrl || '', docId);
+  },
 };
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}

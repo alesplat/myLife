@@ -2,6 +2,7 @@ import { format, isValid, parseISO } from 'date-fns';
 import { it } from 'date-fns/locale';
 import { SECTION_PALETTES } from '../theme';
 import { sanitizeNoteHtml } from './sanitizeHtml';
+import { buildNotePrintDocument, populateNotePrintPages, type NotePdfSource } from './notePdfPrint';
 import type { Note, Section } from '../types';
 
 const WINDOWS_RESERVED_FILENAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
@@ -743,7 +744,7 @@ export function exportSingleNoteMarkdown(note: Note, section: Section): void {
   triggerDownload(fname, chunks.join('\n'), 'text/markdown;charset=utf-8');
 }
 
-function renderNoteDocument(note: Note, section: Section, format: 'word' | 'pdf'): string {
+function renderWordDocument(note: Note, section: Section): string {
   const pal = SECTION_PALETTES[section.color] || SECTION_PALETTES.slate;
   const accent = pal.light.primary;
   const accentSubtle = pal.light.subtle;
@@ -760,10 +761,7 @@ function renderNoteDocument(note: Note, section: Section, format: 'word' | 'pdf'
     )} · ${escapeHtml(note.linkedEvent.title)}${timeStr ? ` (${escapeHtml(timeStr)})` : ''}</p>`;
   }
 
-  const isPdf = format === 'pdf';
-  const root = isPdf
-    ? '<!doctype html><html lang="it">'
-    : '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">';
+  const root = '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">';
   const wordSettings = `<!--[if gte mso 9]>
 <xml>
   <w:WordDocument>
@@ -773,42 +771,13 @@ function renderNoteDocument(note: Note, section: Section, format: 'word' | 'pdf'
   </w:WordDocument>
 </xml>
 <![endif]-->`;
-  const pdfPolicy = `<meta http-equiv="Content-Security-Policy"
-    content="default-src 'none'; img-src data: blob: https: http:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">`;
-  const pdfStyles = `
-  @page {
-    size: A4;
-    @top-center { content: ""; }
-    @bottom-center {
-      content: counter(page) " / " counter(pages);
-      font-family: Calibri, 'Segoe UI', Arial, sans-serif;
-      font-size: 9pt;
-      color: #5f6670;
-    }
-  }
-  body { overflow-wrap: anywhere; print-color-adjust: exact; }
-  h1, h2, h3, header { break-after: avoid; }
-  p { orphans: 3; widows: 3; }
-  img { max-height: 245mm; object-fit: contain; break-inside: avoid; }
-  table:not(.export-layout) { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 8px 0; }
-  table:not(.export-layout) > thead > tr > th,
-  table:not(.export-layout) > thead > tr > td,
-  table:not(.export-layout) > tbody > tr > th,
-  table:not(.export-layout) > tbody > tr > td,
-  table:not(.export-layout) > tfoot > tr > th,
-  table:not(.export-layout) > tfoot > tr > td,
-  table:not(.export-layout) > tr > th,
-  table:not(.export-layout) > tr > td { border: 1px solid #d9dce1; padding: 4px; vertical-align: top; }
-  pre { white-space: pre-wrap; }
-`;
-
   return `${root}
 <head>
 <meta charset="utf-8" />
-${isPdf ? pdfPolicy : wordSettings}
+${wordSettings}
 <title>${escapeHtml(titleText)}</title>
 <style>
-  @page { margin: 2cm; }
+  @page { size: A4; margin: 2.54cm; }
   body {
     font-family: Calibri, 'Segoe UI', Arial, sans-serif;
     font-size: 10.5pt;
@@ -822,7 +791,6 @@ ${isPdf ? pdfPolicy : wordSettings}
   h1 { font-size: 18pt; margin: 0 0 8pt 0; }
   h2 { font-size: 14pt; margin: 12pt 0 6pt 0; }
   h3 { font-size: 11.5pt; margin: 10pt 0 4pt 0; }
-${isPdf ? pdfStyles : ''}
 </style>
 </head>
 <body>
@@ -841,10 +809,10 @@ ${isPdf ? pdfStyles : ''}
 
 export function exportSingleNoteWord(note: Note, section: Section): void {
   const fname = `${note.dateIso}_${sanitizeFilename(note.title || 'nota')}.doc`;
-  triggerDownload(fname, `\ufeff${renderNoteDocument(note, section, 'word')}`, 'application/msword;charset=utf-8');
+  triggerDownload(fname, `\ufeff${renderWordDocument(note, section)}`, 'application/msword;charset=utf-8');
 }
 
-export function exportSingleNotePdf(note: Note, section: Section): void {
+export function exportSingleNotePdf(note: Note, section: Section, source?: NotePdfSource): void {
   // Print only the note. The sandbox lets the parent invoke printing without running note scripts.
   const frame = document.createElement('iframe');
   frame.title = 'Esporta nota in PDF';
@@ -862,14 +830,25 @@ export function exportSingleNotePdf(note: Note, section: Section): void {
     if (frame.isConnected) frame.remove();
   };
 
-  frame.srcdoc = renderNoteDocument(note, section, 'pdf');
-  frame.addEventListener('load', () => {
+  frame.srcdoc = buildNotePrintDocument(note, section, source);
+  frame.addEventListener('load', async () => {
     const printWindow = frame.contentWindow;
     if (!printWindow) {
       cleanup();
       return;
     }
 
+    // The iframe uses the same web fonts. Wait for its own font and image
+    // layout before opening print preview, including on slower connections.
+    const printDocument = frame.contentDocument;
+    if (printDocument) {
+      populateNotePrintPages(printDocument);
+      const images = Array.from(printDocument.images).map(image => image.decode().catch(() => {}));
+      await Promise.race([
+        Promise.all([printDocument.fonts.ready, ...images]),
+        new Promise(resolve => window.setTimeout(resolve, 8000)),
+      ]);
+    }
     printWindow.addEventListener('afterprint', cleanup, { once: true });
     cleanupTimer = window.setTimeout(cleanup, 60_000);
     try {

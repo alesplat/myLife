@@ -284,8 +284,9 @@ pub async fn login_google(db: &Database) -> Result<StoredToken, String> {
         .append_pair("response_type", "code")
         .append_pair(
             "scope",
-            "openid email profile https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/calendar.readonly",
+            "openid email profile https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/calendar.readonly",
         )
+        .append_pair("include_granted_scopes", "true")
         .append_pair("code_challenge", &challenge)
         .append_pair("code_challenge_method", "S256")
         .append_pair("access_type", "offline")

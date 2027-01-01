@@ -1333,6 +1333,25 @@ impl Database {
             if let (Some(settings), Some(ai)) = (merged.as_object_mut(), ai) {
                 settings.insert("aiPreferences".to_string(), ai.clone());
             }
+            for field in ["finanzeData", "documentiData"] {
+                let local_val = local_ui
+                    .as_ref()
+                    .and_then(|local| local.get(field))
+                    .filter(|value| value.is_object());
+                let remote_val = remote_ui.get(field).filter(|value| value.is_object());
+                let chosen = match (local_val, remote_val) {
+                    (Some(local), Some(remote))
+                        if cmp_rfc3339(&timestamp(local), &timestamp(remote)) == Ordering::Greater =>
+                    {
+                        Some(local)
+                    }
+                    (_, Some(remote)) => Some(remote),
+                    (local, None) => local,
+                };
+                if let (Some(settings), Some(val)) = (merged.as_object_mut(), chosen) {
+                    settings.insert(field.to_string(), val.clone());
+                }
+            }
             if local_ui.as_ref() != Some(&merged) {
                 Self::save_ui_settings_on(&tx, &merged)?;
             }

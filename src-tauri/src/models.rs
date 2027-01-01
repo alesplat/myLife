@@ -187,3 +187,23 @@ pub struct SyncResult {
     pub drive_file_id: String,
     pub remote_modified_time: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleDriveFolder {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub parents: Option<Vec<String>>,
+    #[serde(default)]
+    pub modified_time: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleDriveUploadResult {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub web_view_link: Option<String>,
+}

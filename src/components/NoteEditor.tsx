@@ -73,6 +73,7 @@ import { AiAssistButton } from './AiAssistButton';
 import { SelectionAiBubble } from './SelectionAiBubble';
 import { ScrollJumpButton } from './ScrollJumpButton';
 import { htmlToPlainText } from '../services/aiService';
+import { NotePagination, observeNotePagination, type PaperPage } from '../extensions/NotePagination';
 import { hasSyncedDateBlock, normalizeHtmlForEditorCompare } from '../utils/dateBlockSync';
 import { resolveCalendarBadge } from '../utils/calendarBadge';
 import type { CalendarEvent, GoogleCalendarInfo, Note, Section } from '../types';
@@ -200,6 +201,10 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
   const [headerMenu, setHeaderMenu] = useState<'move' | 'copy' | 'export' | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [mobileHeaderActionsOpen, setMobileHeaderActionsOpen] = useState(false);
+  // Expand the note within the browser/application window, rather than
+  // entering OS fullscreen (which hides the system taskbar).
+  const closeFullscreen = useCallback(() => setIsFullscreen(false), []);
+  const openFullscreen = () => setIsFullscreen(true);
 
   useEffect(() => {
     if (!isFullscreen) return;
@@ -213,11 +218,11 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
       ) {
         return;
       }
-      setIsFullscreen(false);
+      closeFullscreen();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [isFullscreen, openMenu, headerMenu, mobileHeaderActionsOpen]);
+  }, [isFullscreen, openMenu, headerMenu, mobileHeaderActionsOpen, closeFullscreen]);
   const [mobileToolsExpanded, setMobileToolsExpanded] = useState(false);
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 768px)').matches : false
@@ -251,14 +256,13 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
   // Always show a note from its beginning when opened (mobile uses native window scroll,
   // which would otherwise keep the previous note's scroll offset).
   useLayoutEffect(() => {
-    if (bodyScrollRef.current) bodyScrollRef.current.scrollTop = 0;
+    bodyScrollRef.current?.scrollTo({ top: 0, behavior: 'instant' });
     const root = document.documentElement;
     root.dataset.ignoreTopbarScrollUntil = String(performance.now() + 500);
-    window.scrollTo(0, 0);
+    window.scrollTo({ top: 0, behavior: 'instant' });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [note.id]);
   const aiSelectionRangeRef = useRef<{ from: number; to: number } | null>(null);
-  const hasAutoScrolledRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (autoFocusTitle && titleInputRef.current) {
@@ -345,7 +349,7 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
   }, []);
 
   const editor = useEditor({
-    extensions: EDITOR_EXTENSIONS,
+    extensions: [...EDITOR_EXTENSIONS, NotePagination],
     editorProps: {
       attributes: {
         autocapitalize: 'sentences',
@@ -387,6 +391,12 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
     },
   });
   editorInstanceRef.current = editor;
+  const [paperPages, setPaperPages] = useState<PaperPage[]>([{ top: 0, height: 1123 }]);
+
+  useLayoutEffect(() => {
+    if (!editor || editor.isDestroyed || isMobileViewport) return;
+    return observeNotePagination(editor, setPaperPages);
+  }, [editor, isMobileViewport]);
 
   useEffect(() => {
     const onHide = () => flushPendingHtml();
@@ -512,43 +522,6 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
     };
   }, [editor, lockedNoteId, searchJumpTarget]);
 
-  // Automatically bring the user to the end of the note once on open (unless jumping to a search/sync target or focusing title)
-  useEffect(() => {
-    if (hasAutoScrolledRef.current === lockedNoteId) return;
-    hasAutoScrolledRef.current = lockedNoteId;
-
-    if (autoFocusTitle) return;
-    const isJumping = Boolean(
-      searchJumpTarget &&
-        searchJumpTarget.noteId === lockedNoteId &&
-        (searchJumpTarget.query.trim() || searchJumpTarget.syncGroupId)
-    );
-    if (isJumping) return;
-
-    const scrollToBottom = () => {
-      if (document.documentElement.classList.contains('mobile-doc-scroll')) {
-        document.documentElement.dataset.ignoreTopbarScrollUntil = String(performance.now() + 500);
-        window.scrollTo(0, Math.max(0, document.documentElement.scrollHeight - window.innerHeight));
-        return;
-      }
-      const container = bodyScrollRef.current;
-      if (!container) return;
-      container.scrollTop = container.scrollHeight;
-    };
-
-    let raf2 = 0;
-    const raf1 = requestAnimationFrame(() => {
-      raf2 = requestAnimationFrame(scrollToBottom);
-    });
-    const timer = window.setTimeout(scrollToBottom, 120);
-
-    return () => {
-      cancelAnimationFrame(raf1);
-      cancelAnimationFrame(raf2);
-      window.clearTimeout(timer);
-    };
-  }, [lockedNoteId, autoFocusTitle, searchJumpTarget]);
-
   const dateBlockSort = useEditorState({
     editor,
     selector: ({ editor: current }) => {
@@ -633,7 +606,7 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
       {isFullscreen && (
         <div
           className="editor-fullscreen-backdrop"
-          onClick={() => setIsFullscreen(false)}
+          onClick={closeFullscreen}
           aria-hidden="true"
         />
       )}
@@ -649,7 +622,10 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
               <button
                 type="button"
                 className="mobile-back-btn"
-                onClick={onMobileBack}
+                onClick={() => {
+                  if (isFullscreen) closeFullscreen();
+                  onMobileBack();
+                }}
                 title="Torna all'elenco note"
               >
                 <ChevronLeft size={15} />
@@ -893,7 +869,10 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
                     onClick={() => {
                       setHeaderMenu(null);
                       setMobileHeaderActionsOpen(false);
-                      exportSingleNotePdf(getLiveNoteForExport(), section);
+                      exportSingleNotePdf(getLiveNoteForExport(), section, {
+                        element: editor?.view.dom,
+                        pages: isMobileViewport ? undefined : paperPages,
+                      });
                     }}
                   >
                     <span className="m3-dropdown-item-main">
@@ -1005,7 +984,7 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
               onClick={() => {
                 setHeaderMenu(null);
                 setMobileHeaderActionsOpen(false);
-                setIsFullscreen(false);
+                closeFullscreen();
                 onRequestDeleteNote(note);
               }}
             >
@@ -1021,7 +1000,8 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
               onClick={() => {
                 setHeaderMenu(null);
                 setMobileHeaderActionsOpen(false);
-                setIsFullscreen((v) => !v);
+                if (isFullscreen) closeFullscreen();
+                else openFullscreen();
               }}
             >
               {isFullscreen ? (
@@ -1417,7 +1397,25 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
         }
       >
         <NoteTypographyContext.Provider value={noteTypography}>
-          <EditorContent editor={editor} />
+          <div
+            className="note-paper"
+            style={{ '--note-paper-height': `${paperPages[paperPages.length - 1].top + paperPages[paperPages.length - 1].height}px` } as React.CSSProperties}
+            onClick={(event) => {
+              if (event.target === event.currentTarget) editor?.commands.focus('end');
+            }}
+          >
+            {!isMobileViewport && paperPages.map((page, index) => (
+              <div
+                key={index}
+                className="note-paper-page"
+                aria-hidden="true"
+                style={{ top: page.top, height: page.height }}
+              >
+                <span className="note-paper-page-number">{index + 1}</span>
+              </div>
+            ))}
+            <EditorContent editor={editor} className="note-paper-content" />
+          </div>
         </NoteTypographyContext.Provider>
         <SelectionAiBubble
           editor={editor}

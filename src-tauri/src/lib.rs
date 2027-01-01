@@ -5,8 +5,8 @@ mod sync;
 
 use db::Database;
 use models::{
-    AuthStatus, CalendarEventLookup, CalendarFetchResult, GoogleCalendarInfo, Note, OAuthConfig, Section,
-    SelectedGoogleCalendar, SyncResult,
+    AuthStatus, CalendarEventLookup, CalendarFetchResult, GoogleCalendarInfo, GoogleDriveFolder,
+    GoogleDriveUploadResult, Note, OAuthConfig, Section, SelectedGoogleCalendar, SyncResult,
 };
 use std::sync::Arc;
 use tauri::{Manager, State};
@@ -251,6 +251,76 @@ async fn fetch_calendar_events(
 }
 
 #[tauri::command]
+async fn list_google_drive_folders(
+    state: State<'_, AppState>,
+    parent_id: Option<String>,
+    search_query: Option<String>,
+) -> Result<Vec<GoogleDriveFolder>, String> {
+    sync::list_google_drive_folders(
+        &state.db,
+        parent_id.as_deref().unwrap_or("root"),
+        search_query.as_deref().unwrap_or(""),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn create_google_drive_folder(
+    state: State<'_, AppState>,
+    name: String,
+    parent_id: Option<String>,
+) -> Result<GoogleDriveFolder, String> {
+    sync::create_google_drive_folder(
+        &state.db,
+        &name,
+        parent_id.as_deref().unwrap_or("root"),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn upload_pdf_to_google_drive(
+    state: State<'_, AppState>,
+    name: String,
+    parent_id: Option<String>,
+    data_base64: String,
+) -> Result<GoogleDriveUploadResult, String> {
+    sync::upload_pdf_to_google_drive(
+        &state.db,
+        &name,
+        parent_id.as_deref().unwrap_or("root"),
+        &data_base64,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn upload_app_data_binary(
+    state: State<'_, AppState>,
+    name: String,
+    mime_type: String,
+    data_base64: String,
+) -> Result<(), String> {
+    sync::upload_app_data_binary(&state.db, &name, &mime_type, &data_base64).await
+}
+
+#[tauri::command]
+async fn download_app_data_binary(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<Option<String>, String> {
+    sync::download_app_data_binary(&state.db, &name).await
+}
+
+#[tauri::command]
+async fn delete_app_data_binary(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<(), String> {
+    sync::delete_app_data_binary(&state.db, &name).await
+}
+
+#[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
     let trimmed = url.trim();
     let parsed = url::Url::parse(trimmed).map_err(|_| "URL non valido.".to_string())?;
@@ -306,6 +376,12 @@ pub fn run() {
             fetch_calendar_events,
             check_calendar_cancellations,
             list_purged_note_ids,
+            list_google_drive_folders,
+            create_google_drive_folder,
+            upload_pdf_to_google_drive,
+            upload_app_data_binary,
+            download_app_data_binary,
+            delete_app_data_binary,
             open_external_url
         ])
         .run(tauri::generate_context!())

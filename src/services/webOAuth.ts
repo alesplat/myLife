@@ -14,6 +14,7 @@ import {
   archivePrefix, createArchiveFile, createDriveAttachmentStore, getArchiveDeviceId, listArchiveFiles,
 } from './driveNoteArchive';
 import { mergeNoteVersions, recordNoteBase, recoverNoteAfterRemotePurge, type NoteSyncBase } from './noteRevisions';
+import { drivePdfArchiveName, mergeDocumentiData } from '../utils/documentiEngine';
 export type { NoteSyncBase } from './noteRevisions';
 
 const LS_GOOGLE_TOKEN = 'giorno_web_google_token_v1';
@@ -86,8 +87,15 @@ async function checkDriveResponse(response: Response, operation: string): Promis
     if (/rateLimitExceeded|userRateLimitExceeded|sharingRateLimitExceeded/i.test(body)) {
       throw temporaryDriveError(response);
     }
-    if (/ACCESS_TOKEN_SCOPE_INSUFFICIENT|insufficientPermissions/i.test(body)) {
-      throw new DriveSyncError('permission', 'Autorizzazione Google Drive mancante. Consenti l’accesso a Drive per sincronizzare.');
+    if (
+      /ACCESS_TOKEN_SCOPE_INSUFFICIENT|insufficientPermissions|insufficientFilePermissions|insufficient authentication scopes|granted scopes do not give access|requested spaces|PERMISSION_DENIED|appNotAuthorizedToFile/i.test(
+        body
+      )
+    ) {
+      throw new DriveSyncError(
+        'permission',
+        'Autorizzazione Google Drive mancante. Consenti l’accesso a Drive per continuare.'
+      );
     }
   }
   if (response.status === 404) {
@@ -97,7 +105,7 @@ async function checkDriveResponse(response: Response, operation: string): Promis
 }
 
 const GOOGLE_SCOPES =
-  'openid email profile https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/calendar.readonly';
+  'openid email profile https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/calendar.readonly';
 
 export interface WebToken {
   accessToken: string;
@@ -841,6 +849,7 @@ export async function webLoginGoogle(
       redirect_uri: redirectUri,
       response_type: useAuthCode ? 'code' : 'token',
       scope: GOOGLE_SCOPES,
+      include_granted_scopes: 'true',
       state,
     });
 
@@ -1247,11 +1256,13 @@ export function mergeDriveUiSettings(
     localFinanze && (!remoteFinanze || (localFinanze.updatedAt || '') > (remoteFinanze.updatedAt || ''))
       ? localFinanze
       : remoteFinanze;
+  const documentiData = mergeDocumentiData(local.documentiData, remote.documentiData);
   return {
     ...preferred,
     environments,
     aiPreferences: ai && (!remoteAi || (ai.updatedAt || '') > (remoteAi.updatedAt || '')) ? ai : remoteAi,
     ...(finanzeData ? { finanzeData } : {}),
+    ...(documentiData ? { documentiData } : {}),
   };
 }
 
@@ -1561,9 +1572,14 @@ export async function webSyncGoogleDrive(
     mergedUiSettings = remoteUiSettings
       ? mergeDriveUiSettings(localUi, remoteUiSettings, preferLocal)
       : localUi;
+    const documentiChangedForUpload =
+      Boolean(mergedUiSettings.documentiData || remoteUiSettings?.documentiData) &&
+      JSON.stringify(mergedUiSettings.documentiData ?? null) !==
+        JSON.stringify(remoteUiSettings?.documentiData ?? null);
     const uiSettingsChangedForUpload = !remoteUiSettings || preferLocal ||
       mergedUiSettings.aiPreferences !== remoteUiSettings.aiPreferences ||
       mergedUiSettings.finanzeData !== remoteUiSettings.finanzeData ||
+      documentiChangedForUpload ||
       mergedUiSettings.environments !== remoteUiSettings.environments;
 
     needsUpload =
@@ -2323,3 +2339,206 @@ export async function webFetchCalendarEvents(
   );
   return res.events;
 }
+
+/* ==================== GOOGLE DRIVE FOLDERS & PDF UPLOAD ==================== */
+
+export interface GoogleDriveFolder {
+  id: string;
+  name: string;
+  parents?: string[];
+  modifiedTime?: string;
+}
+
+export interface GoogleDriveUploadResult {
+  id: string;
+  name: string;
+  webViewLink?: string;
+}
+
+function escapeDriveQueryString(raw: string): string {
+  return raw.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
+export async function webListGoogleDriveFolders(
+  googleClientId = '',
+  workerUrl = '',
+  parentId = 'root',
+  searchQuery = ''
+): Promise<GoogleDriveFolder[]> {
+  const request = await createDriveRequester(googleClientId, workerUrl);
+  const trimmedSearch = searchQuery.trim();
+  const qParts = [
+    "mimeType = 'application/vnd.google-apps.folder'",
+    'trashed = false',
+  ];
+  if (trimmedSearch) {
+    qParts.push(`name contains '${escapeDriveQueryString(trimmedSearch)}'`);
+  } else {
+    qParts.push(`'${escapeDriveQueryString(parentId || 'root')}' in parents`);
+  }
+
+  const folders: GoogleDriveFolder[] = [];
+  let pageToken = '';
+  let pageCount = 0;
+  do {
+    const query = new URLSearchParams({
+      q: qParts.join(' and '),
+      spaces: 'drive',
+      orderBy: 'name_natural',
+      pageSize: '100',
+      fields: 'nextPageToken,files(id,name,parents,modifiedTime)',
+      includeItemsFromAllDrives: 'true',
+      supportsAllDrives: 'true',
+    });
+    if (pageToken) query.set('pageToken', pageToken);
+    const res = await request(
+      `https://www.googleapis.com/drive/v3/files?${query.toString()}`,
+      'Elenco cartelle Google Drive'
+    );
+    const data = (await res.json()) as {
+      files?: GoogleDriveFolder[];
+      nextPageToken?: string;
+    };
+    folders.push(...(data.files ?? []));
+    pageToken = data.nextPageToken ?? '';
+    pageCount += 1;
+  } while (pageToken && pageCount < 5);
+
+  return folders;
+}
+
+export async function webCreateGoogleDriveFolder(
+  googleClientId = '',
+  workerUrl = '',
+  name: string,
+  parentId = 'root'
+): Promise<GoogleDriveFolder> {
+  const cleanName = name.trim();
+  if (!cleanName) {
+    throw new Error('Inserisci un nome valido per la cartella.');
+  }
+  const request = await createDriveRequester(googleClientId, workerUrl);
+  const res = await request(
+    'https://www.googleapis.com/drive/v3/files?fields=id,name,parents,modifiedTime&supportsAllDrives=true',
+    'Creazione cartella su Google Drive',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: cleanName,
+        mimeType: 'application/vnd.google-apps.folder',
+        parents: [parentId || 'root'],
+      }),
+    }
+  );
+  return (await res.json()) as GoogleDriveFolder;
+}
+
+export async function webUploadPdfToGoogleDrive(
+  googleClientId = '',
+  workerUrl = '',
+  name: string,
+  parentId = 'root',
+  pdfBytes: Uint8Array
+): Promise<GoogleDriveUploadResult> {
+  const request = await createDriveRequester(googleClientId, workerUrl);
+  const boundary = `mylife-pdf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const metadata = JSON.stringify({
+    name,
+    mimeType: 'application/pdf',
+    parents: [parentId || 'root'],
+  });
+  const safeCopy = new Uint8Array(pdfBytes.byteLength);
+  safeCopy.set(pdfBytes);
+  const body = new Blob([
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n`,
+    `--${boundary}\r\nContent-Type: application/pdf\r\n\r\n`,
+    safeCopy,
+    `\r\n--${boundary}--\r\n`,
+  ]);
+  const res = await request(
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink&supportsAllDrives=true',
+    'Caricamento PDF su Google Drive',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+      body,
+    }
+  );
+  return (await res.json()) as GoogleDriveUploadResult;
+}
+
+/* ==================== APPDATA SYNC FOR SAVED PDF BINARIES ==================== */
+
+export async function webUploadAppDataPdf(
+  googleClientId = '',
+  workerUrl = '',
+  docId: string,
+  pdfBytes: Uint8Array
+): Promise<void> {
+  const request = await createDriveRequester(googleClientId, workerUrl);
+  const fileName = drivePdfArchiveName(docId, isDevWebChannel());
+  const existing = await listArchiveFiles(
+    request,
+    `name = '${escapeDriveQueryString(fileName)}'`
+  );
+  const safeCopy = new Uint8Array(pdfBytes.byteLength);
+  safeCopy.set(pdfBytes);
+  const blob = new Blob([safeCopy], { type: 'application/pdf' });
+
+  if (existing.length > 0) {
+    await request(
+      `https://www.googleapis.com/upload/drive/v3/files/${existing[0].id}?uploadType=media&fields=id,modifiedTime`,
+      'Aggiornamento PDF sincronizzato',
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/pdf' },
+        body: blob,
+      }
+    );
+    return;
+  }
+
+  await createArchiveFile(request, fileName, blob, 'Sincronizzazione PDF in memoria');
+}
+
+export async function webDownloadAppDataPdf(
+  googleClientId = '',
+  workerUrl = '',
+  docId: string
+): Promise<Uint8Array | null> {
+  const request = await createDriveRequester(googleClientId, workerUrl);
+  const fileName = drivePdfArchiveName(docId, isDevWebChannel());
+  const existing = await listArchiveFiles(
+    request,
+    `name = '${escapeDriveQueryString(fileName)}'`
+  );
+  if (existing.length === 0) return null;
+  const res = await request(
+    `https://www.googleapis.com/drive/v3/files/${existing[0].id}?alt=media`,
+    'Download PDF sincronizzato'
+  );
+  const buf = await res.arrayBuffer();
+  return new Uint8Array(buf);
+}
+
+export async function webDeleteAppDataPdf(
+  googleClientId = '',
+  workerUrl = '',
+  docId: string
+): Promise<void> {
+  const request = await createDriveRequester(googleClientId, workerUrl);
+  const fileName = drivePdfArchiveName(docId, isDevWebChannel());
+  const existing = await listArchiveFiles(
+    request,
+    `name = '${escapeDriveQueryString(fileName)}'`
+  );
+  for (const entry of existing) {
+    await request(
+      `https://www.googleapis.com/drive/v3/files/${entry.id}`,
+      'Rimozione PDF sincronizzato',
+      { method: 'DELETE' }
+    ).catch(() => {});
+  }
+}
+
