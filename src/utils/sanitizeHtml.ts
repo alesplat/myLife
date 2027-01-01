@@ -109,6 +109,8 @@ const ALLOWED_DATA_ATTRS = new Set([
   'data-giorno-colgroup',
   'data-height',
   'data-highlight-color',
+  'data-heading-style',
+  'data-heading-name',
   'data-note-textbox',
   'data-original-order',
   'data-row-height',

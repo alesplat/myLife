@@ -1,3 +1,5 @@
+import { NoteStylesMenu } from './NoteStylesMenu';
+import { expandNoteOutlineHtml } from '../utils/noteOutline';
 import { BulkItemCheckbox, BulkSelectionBar, BulkSelectionToggle, bulkCalendarEventKey, type BulkSelectionControls } from './BulkSelection';
 import { unwrapPastedDateBlocks } from '../extensions/DateSectionBlock';
 import { calendarMonthDays, giornataCalendarRange } from '../utils/calendarMonthDays';
@@ -434,7 +436,7 @@ const FeedNoteStaticPreview: React.FC<FeedNoteStaticPreviewProps> = React.memo((
   onOverflowChange,
 }) => {
   const sanitizedHtml = useMemo(
-    () => (contentHtml ? sanitizeNoteHtml(contentHtml) : '<p></p>'),
+    () => (contentHtml ? expandNoteOutlineHtml(sanitizeNoteHtml(contentHtml)) : '<p></p>'),
     [contentHtml]
   );
   const onOverflowChangeRef = useRef(onOverflowChange);
@@ -876,6 +878,7 @@ const GiornataFormattingToolbar: React.FC<GiornataFormattingToolbarProps> = Reac
             onChangeFontSize={applySelectionFontSize}
             onChangeLineHeight={applySelectionLineHeight}
           />
+          <NoteStylesMenu editor={editor} />
           <span className="tb-divider" />
         </span>
       )}

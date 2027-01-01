@@ -1,3 +1,4 @@
+import type { NoteLayoutMode } from '../utils/noteOutline';
 import { M3Select } from './M3Select';
 import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -1995,6 +1996,8 @@ interface SettingsModalProps {
   defaultNoteFontSize: number;
   defaultNoteFontFamily: string;
   defaultNoteLineHeight: string;
+  noteLayoutMode: NoteLayoutMode;
+  onChangeNoteLayoutMode: (layout: NoteLayoutMode) => void;
   onChangeTheme: (theme: ThemeMode) => void;
   onChangeSurfaceTintMode: (mode: SurfaceTintMode) => void;
   onChangeStaticSurfaceColor: (color: StaticSurfaceColor) => void;
@@ -2071,6 +2074,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   defaultNoteFontSize,
   defaultNoteFontFamily,
   defaultNoteLineHeight,
+  noteLayoutMode,
+  onChangeNoteLayoutMode,
   onChangeTheme,
   onChangeSurfaceTintMode,
   onChangeStaticSurfaceColor,
@@ -2971,6 +2976,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
             )}
+
+            <div className="settings-group">
+              <div className="settings-group-label">Layout delle note</div>
+              <div className="settings-section-card">
+                <div className="settings-row">
+                  <div className="settings-row-lead">
+                    <span className="settings-row-icon"><Type size={15} /></span>
+                    <div className="settings-row-info">
+                      <div className="settings-row-title">Modalità note e box data</div>
+                      <div className="settings-row-desc">Documento A4 con margini e pagine, oppure nota continua a larghezza variabile.</div>
+                    </div>
+                  </div>
+                  <div className="note-layout-options" role="group" aria-label="Modalità note e box data">
+                    <button type="button" className={`pill-btn ${noteLayoutMode === 'document' ? 'tonal' : ''}`} aria-pressed={noteLayoutMode === 'document'} onClick={() => onChangeNoteLayoutMode('document')}>Documento</button>
+                    <button type="button" className={`pill-btn ${noteLayoutMode === 'note' ? 'tonal' : ''}`} aria-pressed={noteLayoutMode === 'note'} onClick={() => onChangeNoteLayoutMode('note')}>Nota</button>
+                  </div>
+                </div>
+              </div>
+            </div>
 
             {/* Default Note Typography */}
             <div className="settings-group">

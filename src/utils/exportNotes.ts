@@ -1,3 +1,4 @@
+import { expandNoteOutlineHtml } from './noteOutline';
 import { format, isValid, parseISO } from 'date-fns';
 import { it } from 'date-fns/locale';
 import { SECTION_PALETTES } from '../theme';
@@ -140,7 +141,7 @@ function extractCodeBoxText(el: HTMLElement): string {
 }
 
 export function htmlToPlainText(html: string): string {
-  const doc = new DOMParser().parseFromString(html || '', 'text/html');
+  const doc = new DOMParser().parseFromString(expandNoteOutlineHtml(html || ''), 'text/html');
   doc.querySelectorAll('script, style').forEach((el) => el.remove());
   const lines: string[] = [];
 
@@ -340,7 +341,7 @@ export function htmlToPlainText(html: string): string {
 }
 
 export function htmlToMarkdown(html: string): string {
-  const doc = new DOMParser().parseFromString(html || '', 'text/html');
+  const doc = new DOMParser().parseFromString(expandNoteOutlineHtml(html || ''), 'text/html');
   doc.querySelectorAll('script, style').forEach((el) => el.remove());
   const lines: string[] = [];
 
@@ -589,7 +590,7 @@ function sanitizeExportDom(root: HTMLElement): void {
 }
 
 function renderNoteContentHtml(html: string, accentColor: string, accentSubtle: string): string {
-  const doc = new DOMParser().parseFromString(sanitizeNoteHtml(html || ''), 'text/html');
+  const doc = new DOMParser().parseFromString(expandNoteOutlineHtml(sanitizeNoteHtml(html || '')), 'text/html');
   sanitizeExportDom(doc.body);
 
   // Transform TipTap task lists into Word-friendly clean checklists

@@ -1,3 +1,4 @@
+import { NoteStylesMenu } from '../components/NoteStylesMenu';
 import { multiSelectionPluginKey } from './MultiSelection';
 import type { EditorView } from '@tiptap/pm/view';
 import { calendarMonthDays } from '../utils/calendarMonthDays';
@@ -1549,6 +1550,7 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
               onChangeFontSize={applyFsFontSize}
               onChangeLineHeight={applyFsLineHeight}
             />
+            <NoteStylesMenu editor={editor} />
             <span className="tb-divider" />
             <button
               type="button"

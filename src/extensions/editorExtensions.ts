@@ -1,3 +1,4 @@
+import { NoteHeading, NoteTableOfContents } from './NoteHeadings';
 import { Node, createDocument, type Editor } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import Underline from '@tiptap/extension-underline';
@@ -259,6 +260,8 @@ export const EDITOR_EXTENSIONS = [
   StarterKit.configure({
     heading: false,
   }),
+  NoteHeading,
+  NoteTableOfContents,
   Underline,
   NoteCitation,
   SmartLink.configure({

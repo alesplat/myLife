@@ -1,3 +1,4 @@
+import { normalizeHeadingStyles } from '../utils/noteOutline';
 import type { CalendarEventLookup } from '../utils/calendarCancellation';
 import { SECTION_PALETTES } from '../theme';
 import { invoke } from '@tauri-apps/api/core';
@@ -364,6 +365,10 @@ export function resolveDefaultEnvironmentId(
 
 function normalizeEnvironmentPreferences(raw: Partial<EnvironmentPreferences>): Partial<EnvironmentPreferences> {
   const values: Partial<EnvironmentPreferences> = {};
+  if (raw.noteLayoutMode === 'document' || raw.noteLayoutMode === 'note') {
+    values.noteLayoutMode = raw.noteLayoutMode;
+  }
+  if (Array.isArray(raw.noteHeadingStyles)) values.noteHeadingStyles = normalizeHeadingStyles(raw.noteHeadingStyles);
   if (typeof raw.hideGiornataDaysWithoutNotes === 'boolean') {
     values.hideGiornataDaysWithoutNotes = raw.hideGiornataDaysWithoutNotes;
   }
