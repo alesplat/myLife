@@ -429,7 +429,40 @@ export const SECTION_PALETTES: Record<SectionColorKey, SectionPalette> = {
   },
 };
 
-export const SECTION_COLOR_LIST = Object.values(SECTION_PALETTES);
+const SECTION_COLOR_ORDER: SectionColorKey[] = [
+  // Rossi, coralli, aranci e ori
+  'crimson',
+  'coral',
+  'terracotta',
+  'peach',
+  'amber',
+  'gold',
+  // Ocra e verdi
+  'ochre',
+  'olive',
+  'sage',
+  'emerald',
+  'mint',
+  'teal',
+  // Ciano, blu e viola
+  'cyan',
+  'sky',
+  'blue',
+  'cobalt',
+  'indigo',
+  'violet',
+  // Lavanda, prugna, rosa e neutri
+  'lavender',
+  'plum',
+  'berry',
+  'rose',
+  'espresso',
+  'slate',
+];
+
+export const SECTION_COLOR_LIST: SectionPalette[] = SECTION_COLOR_ORDER.map(
+  (key) => SECTION_PALETTES[key]
+);
 
 function parseHexRgb(hex: string): [number, number, number] {
   const clean = hex.replace('#', '').trim();

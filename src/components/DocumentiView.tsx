@@ -955,6 +955,11 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
   const [textBold, setTextBold] = useState<boolean>(false);
   const [textItalic, setTextItalic] = useState<boolean>(false);
   const [textColorMenuOpen, setTextColorMenuOpen] = useState<boolean>(false);
+  const [toolHintDismissed, setToolHintDismissed] = useState<boolean>(false);
+
+  useEffect(() => {
+    setToolHintDismissed(false);
+  }, [tool]);
 
   const [selectedAnnId, setSelectedAnnId] = useState<string | null>(null);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
@@ -2209,16 +2214,25 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
         </div>
       ) : (
         <div ref={viewerScrollRef} className="documenti-viewer-scroll">
-          {tool !== 'select' && (
-            <div className="documenti-tool-hint-pill">
-              {tool === 'highlight'
-                ? highlightMode === 'rect'
-                  ? 'Trascina su una pagina per evidenziare un riquadro.'
-                  : 'Trascina a mano libera su una pagina per evidenziare.'
-                : 'Clicca in qualsiasi punto della pagina per inserire un box di testo.'}
+          {tool !== 'select' && !toolHintDismissed && (
+            <div className="documenti-tool-hint-anchor" aria-live="polite">
+              <div className="documenti-tool-hint-pill">
+                {tool === 'highlight'
+                  ? highlightMode === 'rect'
+                    ? 'Trascina su una pagina per evidenziare un riquadro.'
+                    : 'Trascina a mano libera su una pagina per evidenziare.'
+                  : 'Clicca in qualsiasi punto della pagina per inserire un box di testo.'}
+              </div>
             </div>
           )}
-          <div className="documenti-pages-stack">
+          <div
+            className="documenti-pages-stack"
+            onPointerDownCapture={() => {
+              if (tool !== 'select' && !toolHintDismissed) {
+                setToolHintDismissed(true);
+              }
+            }}
+          >
             {pageDims.map((dim, idx) => (
               <PdfPageStage
                 key={`${session.id}-p-${idx}`}
