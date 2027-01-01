@@ -1023,6 +1023,14 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
     };
   }, [pdfDoc]);
 
+  const updateSyncedData = useCallback(
+    (next: DocumentiSyncedData) => {
+      dataRef.current = next;
+      onChangeData(next);
+    },
+    [onChangeData]
+  );
+
   // Sync annotations to persisted document metadata whenever annotations change on a persisted doc
   const persistAnnotationsToSyncedData = useCallback(
     (docId: string, nextAnnotations: PdfAnnotation[]) => {
@@ -1039,13 +1047,13 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
             }
           : d
       );
-      onChangeData({
+      updateSyncedData({
         ...cur,
         updatedAt: now,
         savedDocuments: nextDocs,
       });
     },
-    [onChangeData]
+    [updateSyncedData]
   );
 
   // Sync remote annotation updates if the currently open persisted document was synced from another device
@@ -1068,6 +1076,7 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
         setUndoStack((prev) => [...prev.slice(-39), annotationsRef.current]);
         setRedoStack([]);
       }
+      annotationsRef.current = next;
       setAnnotations(next);
       if (sessionRef.current?.persisted) {
         persistAnnotationsToSyncedData(sessionRef.current.id, next);
@@ -1251,7 +1260,7 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
         createdAt: now,
         updatedAt: now,
       };
-      onChangeData({
+      updateSyncedData({
         ...dataRef.current,
         updatedAt: now,
         savedDocuments: [nextMeta, ...dataRef.current.savedDocuments],
@@ -1261,7 +1270,7 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
         void backend.uploadDocumentPdfToSync(opened.id, bytes).catch(() => {});
       }
     },
-    [openPdfBytes, googleConnected, onChangeData, onNotify]
+    [openPdfBytes, googleConnected, updateSyncedData, onNotify]
   );
 
   const handleOpenSavedDocument = useCallback(
@@ -1312,7 +1321,7 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
             ? { ...d, annotations: [], deleted: true, deletedAt: now, updatedAt: now }
             : d
         );
-        onChangeData({
+        updateSyncedData({
           ...dataRef.current,
           updatedAt: now,
           savedDocuments: nextDocs,
@@ -1337,7 +1346,7 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
           : `«${target.name}» rimosso.`
       );
     },
-    [googleConnected, onChangeData, onNotify]
+    [googleConnected, updateSyncedData, onNotify]
   );
 
   // Annotation handlers
@@ -1528,7 +1537,7 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
         updatedAt: now,
       };
       savedImageId = newSaved.id;
-      onChangeData({
+      updateSyncedData({
         ...dataRef.current,
         updatedAt: now,
         savedImages: [newSaved, ...dataRef.current.savedImages],
@@ -1555,7 +1564,7 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
     setRenameImageDraft('');
     if (!trimmed) return;
     const now = new Date().toISOString();
-    onChangeData({
+    updateSyncedData({
       ...dataRef.current,
       updatedAt: now,
       savedImages: dataRef.current.savedImages.map((img) =>
@@ -1579,7 +1588,7 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
     }
 
     const now = new Date().toISOString();
-    onChangeData({
+    updateSyncedData({
       ...dataRef.current,
       updatedAt: now,
       savedImages: dataRef.current.savedImages.map((img) =>
