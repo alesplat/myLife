@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Bookmark,
   BookmarkCheck,
   Bold,
   Check,
@@ -788,11 +787,6 @@ const PdfPageStage: React.FC<PdfPageCanvasProps> = React.memo(
                   }
                   startMoveAnnotation(e, txtAnn);
                 }}
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  onSelectAnnotation(txtAnn.id);
-                  onStartEditText(txtAnn.id);
-                }}
               >
                 {isSelected && (
                   <div
@@ -870,7 +864,11 @@ const PdfPageStage: React.FC<PdfPageCanvasProps> = React.memo(
                       fontStyle: txtAnn.italic ? 'italic' : 'normal',
                     }}
                   >
-                    {txtAnn.text || <span className="doc-ann-text-placeholder">Doppio clic per scrivere...</span>}
+                    {txtAnn.text || (
+                      <span className="doc-ann-text-placeholder">
+                        Usa la matita in alto per scrivere...
+                      </span>
+                    )}
                   </div>
                 )}
 
@@ -964,7 +962,6 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
 
   // Export / Drive / Confirm state
   const [exportingPdf, setExportingPdf] = useState<boolean>(false);
-  const [savingToMemory, setSavingToMemory] = useState<boolean>(false);
   const [showDriveModal, setShowDriveModal] = useState<boolean>(false);
   const [confirmDeleteDoc, setConfirmDeleteDoc] = useState<{
     id: string;
@@ -1145,7 +1142,7 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
         persisted: boolean;
         initialAnnotations: PdfAnnotation[];
       }
-    ) => {
+    ): Promise<{ id: string; name: string; sizeBytes: number; pageCount: number } | null> => {
       setLoadingPdf(true);
       try {
         const pdfjs = await loadPdfJsLib();
@@ -1160,11 +1157,12 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
           const vp = page.getViewport({ scale: 1 });
           dims.push({ width: vp.width || 595, height: vp.height || 842 });
         }
+        const cleanName = ensurePdfExtension(meta.name);
         setPdfDoc(doc);
         setPageDims(dims);
         setSession({
           id: meta.id,
-          name: ensurePdfExtension(meta.name),
+          name: cleanName,
           sizeBytes: bytes.byteLength,
           pageCount: doc.numPages,
           bytes,
@@ -1178,12 +1176,19 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
         setCurrentPage(1);
         setZoom(1);
         setTool('select');
+        return {
+          id: meta.id,
+          name: cleanName,
+          sizeBytes: bytes.byteLength,
+          pageCount: doc.numPages,
+        };
       } catch (err) {
         onNotify?.(
           err instanceof Error
             ? `Impossibile aprire il PDF: ${err.message}`
             : 'Impossibile leggere il file PDF selezionato.'
         );
+        return null;
       } finally {
         setLoadingPdf(false);
       }
@@ -1199,14 +1204,43 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
       }
       const buf = await file.arrayBuffer();
       const bytes = new Uint8Array(buf);
-      await openPdfBytes(bytes, {
-        id: createId('doc'),
+      const docId = createId('doc');
+      const opened = await openPdfBytes(bytes, {
+        id: docId,
         name: file.name,
-        persisted: false,
+        persisted: true,
         initialAnnotations: [],
       });
+      if (!opened) return;
+
+      // Salva automaticamente il PDF in memoria locale (IndexedDB) e sincronizza i metadati
+      const savedLocal = await saveDocumentPdfBytes(opened.id, opened.name, bytes);
+      if (!savedLocal) {
+        setSession((prev) => (prev && prev.id === opened.id ? { ...prev, persisted: false } : prev));
+        return;
+      }
+
+      const now = new Date().toISOString();
+      const nextMeta: DocumentiSavedDocumentMeta = {
+        id: opened.id,
+        name: opened.name,
+        sizeBytes: opened.sizeBytes,
+        pageCount: opened.pageCount,
+        annotations: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      onChangeData({
+        ...dataRef.current,
+        updatedAt: now,
+        savedDocuments: [nextMeta, ...dataRef.current.savedDocuments],
+      });
+
+      if (googleConnected) {
+        void backend.uploadDocumentPdfToSync(opened.id, bytes).catch(() => {});
+      }
     },
-    [openPdfBytes, onNotify]
+    [openPdfBytes, googleConnected, onChangeData, onNotify]
   );
 
   const handleOpenSavedDocument = useCallback(
@@ -1245,50 +1279,6 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
     },
     [session?.id, googleConnected, openPdfBytes, onNotify]
   );
-
-  const handleSaveCurrentPdfToMemory = useCallback(async () => {
-    if (!session) return;
-    setSavingToMemory(true);
-    try {
-      const savedLocal = await saveDocumentPdfBytes(session.id, session.name, session.bytes);
-      if (!savedLocal) {
-        onNotify?.('Impossibile salvare il PDF nella memoria locale del browser.');
-        return;
-      }
-      const now = new Date().toISOString();
-      const existingIdx = dataRef.current.savedDocuments.findIndex((d) => d.id === session.id);
-      const nextMeta: DocumentiSavedDocumentMeta = {
-        id: session.id,
-        name: session.name,
-        sizeBytes: session.sizeBytes,
-        pageCount: session.pageCount,
-        annotations: annotationsRef.current,
-        createdAt:
-          existingIdx >= 0 ? dataRef.current.savedDocuments[existingIdx].createdAt : now,
-        updatedAt: now,
-      };
-      const nextDocs =
-        existingIdx >= 0
-          ? dataRef.current.savedDocuments.map((d, i) => (i === existingIdx ? nextMeta : d))
-          : [nextMeta, ...dataRef.current.savedDocuments];
-
-      onChangeData({
-        ...dataRef.current,
-        updatedAt: now,
-        savedDocuments: nextDocs,
-      });
-      setSession((prev) => (prev ? { ...prev, persisted: true } : prev));
-
-      if (googleConnected) {
-        void backend.uploadDocumentPdfToSync(session.id, session.bytes).catch(() => {
-          // Local copy is already persisted; next sync/retry can still keep local access
-        });
-      }
-      onNotify?.(`«${session.name}» salvato in memoria.`);
-    } finally {
-      setSavingToMemory(false);
-    }
-  }, [session, googleConnected, onChangeData, onNotify]);
 
   const executeDeleteDocument = useCallback(
     async (target: { id: string; name: string; persisted: boolean }) => {
@@ -1666,7 +1656,7 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
             </div>
             <p className="documenti-subtitle">
               {session
-                ? `${session.pageCount} ${session.pageCount === 1 ? 'pagina' : 'pagine'} · ${formatFileSizeItalian(session.sizeBytes)} · ${annotations.length} ${annotations.length === 1 ? 'modifica' : 'modifiche'}`
+                ? `${session.pageCount} ${session.pageCount === 1 ? 'pagina' : 'pagine'} · ${formatFileSizeItalian(session.sizeBytes)} · ${annotations.length} ${annotations.length === 1 ? 'modifica' : 'modifiche'}${session.persisted ? ' · Salvato automaticamente in memoria' : ''}`
                 : 'Carica un PDF, evidenzia, aggiungi testi o immagini sincronizzate ed esporta in locale o su Google Drive'}
             </p>
           </div>
@@ -1697,37 +1687,6 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
 
             {session && (
               <>
-                <button
-                  type="button"
-                  className={`finanze-pill-btn ${session.persisted ? 'tonal doc-saved-pill' : ''}`}
-                  disabled={savingToMemory}
-                  onClick={() => {
-                    if (session.persisted) {
-                      setConfirmDeleteDoc({
-                        id: session.id,
-                        name: session.name,
-                        persisted: true,
-                      });
-                    } else {
-                      void handleSaveCurrentPdfToMemory();
-                    }
-                  }}
-                  title={
-                    session.persisted
-                      ? 'Salvato in memoria (sincronizzato). Clicca per rimuoverlo dalla memoria.'
-                      : 'Mantieni questo PDF e le sue modifiche in memoria'
-                  }
-                >
-                  {savingToMemory ? (
-                    <Loader2 size={14} className="spin" />
-                  ) : session.persisted ? (
-                    <BookmarkCheck size={14} />
-                  ) : (
-                    <Bookmark size={14} />
-                  )}
-                  <span>{session.persisted ? 'In memoria' : 'Salva in memoria'}</span>
-                </button>
-
                 <button
                   type="button"
                   className="finanze-pill-btn tonal"
