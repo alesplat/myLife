@@ -1,11 +1,14 @@
 use crate::db::Database;
 use crate::models::{
-    CalendarEvent, CalendarEventLookup, GoogleCalendarInfo, SelectedGoogleCalendar, SyncResult, SyncSnapshot,
+    CalendarEvent, CalendarEventLookup, GoogleCalendarInfo, GoogleDriveFolder,
+    GoogleDriveUploadResult, SelectedGoogleCalendar, SyncResult, SyncSnapshot,
 };
 use crate::oauth::{
     drive_temporary_error, ensure_valid_access_token, refresh_google_access_token,
     refresh_microsoft_access_token,
 };
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine as _;
 use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, Utc};
 use reqwest::Client;
 use serde::Deserialize;
@@ -1127,4 +1130,301 @@ pub async fn check_calendar_cancellations(db: Arc<Database>, lookups: Vec<Calend
     }
 
     confirmed
+}
+
+fn escape_drive_query(raw: &str) -> String {
+    raw.replace('\\', "\\\\").replace('\'', "\\'")
+}
+
+#[derive(Deserialize)]
+struct DriveFolderListResponse {
+    #[serde(default)]
+    files: Vec<GoogleDriveFolder>,
+    #[serde(rename = "nextPageToken")]
+    next_page_token: Option<String>,
+}
+
+pub async fn list_google_drive_folders(
+    db: &Database,
+    parent_id: &str,
+    search_query: &str,
+) -> Result<Vec<GoogleDriveFolder>, String> {
+    let mut token = ensure_valid_access_token(db, "google").await?;
+    let client = drive_client()?;
+    let trimmed = search_query.trim();
+    let q = if !trimmed.is_empty() {
+        format!(
+            "mimeType = 'application/vnd.google-apps.folder' and trashed = false and name contains '{}'",
+            escape_drive_query(trimmed)
+        )
+    } else {
+        let parent = if parent_id.trim().is_empty() { "root" } else { parent_id.trim() };
+        format!(
+            "mimeType = 'application/vnd.google-apps.folder' and trashed = false and '{}' in parents",
+            escape_drive_query(parent)
+        )
+    };
+
+    let mut folders = Vec::new();
+    let mut page_token: Option<String> = None;
+    for _ in 0..5 {
+        let mut query = vec![
+            ("q", q.clone()),
+            ("spaces", "drive".to_string()),
+            ("orderBy", "name_natural".to_string()),
+            ("pageSize", "100".to_string()),
+            (
+                "fields",
+                "nextPageToken,files(id,name,parents,modifiedTime)".to_string(),
+            ),
+            ("includeItemsFromAllDrives", "true".to_string()),
+            ("supportsAllDrives", "true".to_string()),
+        ];
+        if let Some(ref pt) = page_token {
+            query.push(("pageToken", pt.clone()));
+        }
+        let res = send_drive(
+            db,
+            &mut token,
+            client
+                .get("https://www.googleapis.com/drive/v3/files")
+                .query(&query),
+        )
+        .await?;
+        let parsed: DriveFolderListResponse = res.json().await.map_err(|e| e.to_string())?;
+        folders.extend(parsed.files);
+        match parsed.next_page_token {
+            Some(next) if !next.is_empty() => page_token = Some(next),
+            _ => break,
+        }
+    }
+    Ok(folders)
+}
+
+pub async fn create_google_drive_folder(
+    db: &Database,
+    name: &str,
+    parent_id: &str,
+) -> Result<GoogleDriveFolder, String> {
+    let clean = name.trim();
+    if clean.is_empty() {
+        return Err("Inserisci un nome valido per la cartella.".into());
+    }
+    let parent = if parent_id.trim().is_empty() { "root" } else { parent_id.trim() };
+    let mut token = ensure_valid_access_token(db, "google").await?;
+    let client = drive_client()?;
+    let body = json!({
+        "name": clean,
+        "mimeType": "application/vnd.google-apps.folder",
+        "parents": [parent],
+    });
+    let res = send_drive(
+        db,
+        &mut token,
+        client
+            .post("https://www.googleapis.com/drive/v3/files")
+            .query(&[
+                ("fields", "id,name,parents,modifiedTime"),
+                ("supportsAllDrives", "true"),
+            ])
+            .json(&body),
+    )
+    .await?;
+    res.json::<GoogleDriveFolder>()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+fn build_multipart_related_body(
+    metadata_json: &str,
+    mime_type: &str,
+    bytes: &[u8],
+) -> (String, Vec<u8>) {
+    let boundary = format!("mylife-bin-{}", Utc::now().timestamp_millis());
+    let mut body = Vec::with_capacity(metadata_json.len() + bytes.len() + 256);
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{metadata_json}\r\n--{boundary}\r\nContent-Type: {mime_type}\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    (format!("multipart/related; boundary={boundary}"), body)
+}
+
+pub async fn upload_pdf_to_google_drive(
+    db: &Database,
+    name: &str,
+    parent_id: &str,
+    data_base64: &str,
+) -> Result<GoogleDriveUploadResult, String> {
+    let bytes = BASE64_STANDARD
+        .decode(data_base64)
+        .map_err(|_| "Dati PDF non validi.".to_string())?;
+    let parent = if parent_id.trim().is_empty() { "root" } else { parent_id.trim() };
+    let metadata = json!({
+        "name": name,
+        "mimeType": "application/pdf",
+        "parents": [parent],
+    })
+    .to_string();
+    let (content_type, body) = build_multipart_related_body(&metadata, "application/pdf", &bytes);
+
+    let mut token = ensure_valid_access_token(db, "google").await?;
+    let client = drive_client()?;
+    let res = send_drive(
+        db,
+        &mut token,
+        client
+            .post("https://www.googleapis.com/upload/drive/v3/files")
+            .query(&[
+                ("uploadType", "multipart"),
+                ("fields", "id,name,webViewLink"),
+                ("supportsAllDrives", "true"),
+            ])
+            .header("Content-Type", content_type)
+            .body(body),
+    )
+    .await?;
+    res.json::<GoogleDriveUploadResult>()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn upload_app_data_binary(
+    db: &Database,
+    name: &str,
+    mime_type: &str,
+    data_base64: &str,
+) -> Result<(), String> {
+    let bytes = BASE64_STANDARD
+        .decode(data_base64)
+        .map_err(|_| "Dati binari non validi.".to_string())?;
+    let mut token = ensure_valid_access_token(db, "google").await?;
+    let client = drive_client()?;
+    let list_res = send_drive(
+        db,
+        &mut token,
+        client
+            .get("https://www.googleapis.com/drive/v3/files")
+            .query(&[
+                ("spaces", "appDataFolder".to_string()),
+                ("fields", "files(id)".to_string()),
+                (
+                    "q",
+                    format!("name = '{}' and trashed = false", escape_drive_query(name)),
+                ),
+            ]),
+    )
+    .await?;
+    let list: DriveFileList = list_res.json().await.map_err(|e| e.to_string())?;
+    if let Some(existing) = list.files.first() {
+        send_drive(
+            db,
+            &mut token,
+            client
+                .patch(format!(
+                    "https://www.googleapis.com/upload/drive/v3/files/{}?uploadType=media&fields=id",
+                    existing.id
+                ))
+                .header("Content-Type", mime_type)
+                .body(bytes),
+        )
+        .await?;
+        return Ok(());
+    }
+
+    let metadata = json!({
+        "name": name,
+        "parents": ["appDataFolder"],
+        "mimeType": mime_type,
+    })
+    .to_string();
+    let (content_type, body) = build_multipart_related_body(&metadata, mime_type, &bytes);
+    send_drive(
+        db,
+        &mut token,
+        client
+            .post("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id")
+            .header("Content-Type", content_type)
+            .body(body),
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn download_app_data_binary(
+    db: &Database,
+    name: &str,
+) -> Result<Option<String>, String> {
+    let mut token = ensure_valid_access_token(db, "google").await?;
+    let client = drive_client()?;
+    let list_res = send_drive(
+        db,
+        &mut token,
+        client
+            .get("https://www.googleapis.com/drive/v3/files")
+            .query(&[
+                ("spaces", "appDataFolder".to_string()),
+                ("orderBy", "modifiedTime desc".to_string()),
+                ("fields", "files(id)".to_string()),
+                (
+                    "q",
+                    format!("name = '{}' and trashed = false", escape_drive_query(name)),
+                ),
+            ]),
+    )
+    .await?;
+    let list: DriveFileList = list_res.json().await.map_err(|e| e.to_string())?;
+    let Some(entry) = list.files.first() else {
+        return Ok(None);
+    };
+    let dl_res = send_drive(
+        db,
+        &mut token,
+        client.get(format!(
+            "https://www.googleapis.com/drive/v3/files/{}?alt=media",
+            entry.id
+        )),
+    )
+    .await?;
+    let bytes = dl_res
+        .bytes()
+        .await
+        .map_err(|_| drive_temporary_error(None))?;
+    Ok(Some(BASE64_STANDARD.encode(&bytes)))
+}
+
+pub async fn delete_app_data_binary(db: &Database, name: &str) -> Result<(), String> {
+    let mut token = ensure_valid_access_token(db, "google").await?;
+    let client = drive_client()?;
+    let list_res = send_drive(
+        db,
+        &mut token,
+        client
+            .get("https://www.googleapis.com/drive/v3/files")
+            .query(&[
+                ("spaces", "appDataFolder".to_string()),
+                ("fields", "files(id)".to_string()),
+                (
+                    "q",
+                    format!("name = '{}' and trashed = false", escape_drive_query(name)),
+                ),
+            ]),
+    )
+    .await?;
+    let list: DriveFileList = list_res.json().await.map_err(|e| e.to_string())?;
+    for entry in list.files {
+        let _ = send_drive(
+            db,
+            &mut token,
+            client.delete(format!(
+                "https://www.googleapis.com/drive/v3/files/{}",
+                entry.id
+            )),
+        )
+        .await;
+    }
+    Ok(())
 }

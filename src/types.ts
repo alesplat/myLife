@@ -1,5 +1,6 @@
 import type { SyncedAiPreferences } from './services/aiPreferences';
 import type { FinanzeWorkbookData } from './utils/finanzeEngine';
+import type { DocumentiSyncedData } from './utils/documentiEngine';
 
 export type SectionColorKey =
   | 'sage'
@@ -150,6 +151,10 @@ export type EnvironmentPreferences = Pick<UiSettings,
   giornataColor?: SectionColorKey;
   todoColor?: SectionColorKey;
   finanzeColor?: SectionColorKey;
+  documentiColor?: SectionColorKey;
+  hideTodoSection?: boolean;
+  hideFinanzeSection?: boolean;
+  hideDocumentiSection?: boolean;
   todoBuckets?: string[];
   includeGiornataCalendarOnlyDays?: boolean;
 };
@@ -176,6 +181,7 @@ export interface UiSettings {
   hideGiornataDaysWithoutNotes: boolean;
   aiPreferences?: SyncedAiPreferences;
   finanzeData?: FinanzeWorkbookData;
+  documentiData?: DocumentiSyncedData;
   theme: ThemeMode;
   surfaceTintMode?: SurfaceTintMode;
   staticSurfaceColor?: StaticSurfaceColor;

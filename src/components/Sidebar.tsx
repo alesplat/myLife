@@ -13,6 +13,7 @@ import {
   GripVertical,
   MoreVertical,
   ChevronDown,
+  FileText,
   Layers,
   ListTodo,
   Landmark,
@@ -70,12 +71,20 @@ interface SidebarProps {
   isTodoView?: boolean;
   todoCount?: number;
   todoColor?: SectionColorKey;
+  hideTodoSection?: boolean;
   onSelectTodo?: () => void;
   onChangeTodoColor?: (color: SectionColorKey) => void;
   isFinanzeView?: boolean;
   finanzeColor?: SectionColorKey;
+  hideFinanzeSection?: boolean;
   onSelectFinanze?: () => void;
   onChangeFinanzeColor?: (color: SectionColorKey) => void;
+  isDocumentiView?: boolean;
+  documentiCount?: number;
+  documentiColor?: SectionColorKey;
+  hideDocumentiSection?: boolean;
+  onSelectDocumenti?: () => void;
+  onChangeDocumentiColor?: (color: SectionColorKey) => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -112,12 +121,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isTodoView = false,
   todoCount = 0,
   todoColor = 'teal',
+  hideTodoSection = false,
   onSelectTodo,
   onChangeTodoColor,
   isFinanzeView = false,
   finanzeColor = 'emerald',
+  hideFinanzeSection = false,
   onSelectFinanze,
   onChangeFinanzeColor,
+  isDocumentiView = false,
+  documentiCount = 0,
+  documentiColor = 'indigo',
+  hideDocumentiSection = false,
+  onSelectDocumenti,
+  onChangeDocumentiColor,
 }) => {
   const [showEnvMenu, setShowEnvMenu] = useState(false);
   const [renamingEnvId, setRenamingEnvId] = useState<string | null>(null);
@@ -515,7 +532,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="section-list">
         {sections.map((section) => {
           const isPinned = section.isDefault || section.id === 'giornata';
-          const isActive = !isTrashView && !isTodoView && !isFinanzeView && section.id === activeSectionId;
+          const isActive = !isTrashView && !isTodoView && !isFinanzeView && !isDocumentiView && section.id === activeSectionId;
           const palette = SECTION_PALETTES[section.color] || SECTION_PALETTES.sage;
           const count = countFor(section.id);
           const isDragging = draggedId === section.id;
@@ -792,7 +809,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
               )}
             </div>
-            {section.id === 'giornata' && onSelectTodo && (() => {
+            {section.id === 'giornata' && !hideTodoSection && onSelectTodo && (() => {
               const todoPalette = SECTION_PALETTES[todoColor] || SECTION_PALETTES.teal;
               return (
                 <div
@@ -868,7 +885,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
               );
             })()}
-            {section.id === 'giornata' && onSelectFinanze && (() => {
+            {section.id === 'giornata' && !hideFinanzeSection && onSelectFinanze && (() => {
               const finanzePalette = SECTION_PALETTES[finanzeColor] || SECTION_PALETTES.emerald;
               return (
                 <div
@@ -930,6 +947,82 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               onClick={(e) => {
                                 e.stopPropagation();
                                 onChangeFinanzeColor(pal.key);
+                                setColorMenuSectionId(null);
+                              }}
+                            >
+                              {isSelected && <Check size={11} strokeWidth={3} color="#ffffff" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+            {section.id === 'giornata' && !hideDocumentiSection && onSelectDocumenti && (() => {
+              const docPalette = SECTION_PALETTES[documentiColor] || SECTION_PALETTES.indigo;
+              return (
+                <div
+                  className={`section-item documenti-sidebar-item ${isDocumentiView ? 'active' : ''}`}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
+                    onSelectDocumenti();
+                    setShowExportMenu(false);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onSelectDocumenti();
+                    }
+                  }}
+                >
+                  <FileText size={15} style={{ flexShrink: 0, color: docPalette.dot }} />
+                  <span className="section-name">Documenti</span>
+                  {onChangeDocumentiColor && (
+                    <button
+                      type="button"
+                      data-section-menu-trigger="__documenti__"
+                      className={`section-color-btn ${colorMenuSectionId === '__documenti__' ? 'open' : ''}`}
+                      title="Cambia colore sezione"
+                      aria-label="Cambia colore per Documenti"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setColorMenuSectionId((cur) => (cur === '__documenti__' ? null : '__documenti__'));
+                      }}
+                    >
+                      <Palette size={12} />
+                    </button>
+                  )}
+                  {documentiCount > 0 && <span className="section-count">{documentiCount}</span>}
+
+                  {colorMenuSectionId === '__documenti__' && onChangeDocumentiColor && (
+                    <div
+                      ref={colorMenuRef}
+                      className="section-color-popover"
+                      role="dialog"
+                      aria-label="Opzioni per Documenti"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="section-color-popover-title">Colore «Documenti»</div>
+                      <div className="section-color-grid">
+                        {SECTION_COLOR_LIST.map((pal) => {
+                          const isSelected = documentiColor === pal.key;
+                          return (
+                            <button
+                              key={pal.key}
+                              type="button"
+                              className={`section-color-swatch ${isSelected ? 'selected' : ''}`}
+                              style={{ background: pal.dot }}
+                              title={pal.label}
+                              aria-label={pal.label}
+                              aria-pressed={isSelected}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onChangeDocumentiColor(pal.key);
                                 setColorMenuSectionId(null);
                               }}
                             >

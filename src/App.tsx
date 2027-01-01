@@ -58,11 +58,17 @@ import { GiornataFeedView } from './components/GiornataFeedView';
 import { TrashView } from './components/TrashView';
 import { TodoBoardView, type CreateTodoPayload } from './components/TodoBoardView';
 import { FinanzeView } from './components/FinanzeView';
+import { DocumentiView } from './components/DocumentiView';
 import {
   createDefaultFinanzeData,
   normalizeFinanzeData,
   type FinanzeWorkbookData,
 } from './utils/finanzeEngine';
+import {
+  createDefaultDocumentiData,
+  normalizeDocumentiData,
+  type DocumentiSyncedData,
+} from './utils/documentiEngine';
 import {
   DEFAULT_TODO_CHECKLIST_HTML,
   getEffectiveTodoStatus,
@@ -164,6 +170,7 @@ interface CitationReturnSnapshot {
   sectionId: string;
   isTodoView: boolean;
   isFinanzeView?: boolean;
+  isDocumentiView?: boolean;
   isTrashView: boolean;
   selectedDateIso: string;
   activeNoteId: string | null;
@@ -186,6 +193,9 @@ export const App: React.FC = () => {
   const [legacyPreferences, setLegacyPreferences] = useState(initialUi);
   const [finanzeData, setFinanzeData] = useState<FinanzeWorkbookData>(() =>
     initialUi.finanzeData ? normalizeFinanzeData(initialUi.finanzeData) : createDefaultFinanzeData()
+  );
+  const [documentiData, setDocumentiData] = useState<DocumentiSyncedData>(() =>
+    initialUi.documentiData ? normalizeDocumentiData(initialUi.documentiData) : createDefaultDocumentiData()
   );
   const [cloudBootStage, setCloudBootStage] = useState<CloudBootStage>('booting');
   const [cloudBootError, setCloudBootError] = useState<string | null>(null);
@@ -215,10 +225,12 @@ export const App: React.FC = () => {
   const [isTrashView, setIsTrashViewRaw] = useState<boolean>(false);
   const [isTodoView, setIsTodoView] = useState<boolean>(false);
   const [isFinanzeView, setIsFinanzeView] = useState<boolean>(false);
-  // Every navigation path already resets the trash view: reuse it to leave To-Do and Finanze too.
+  const [isDocumentiView, setIsDocumentiView] = useState<boolean>(false);
+  // Every navigation path already resets the trash view: reuse it to leave To-Do, Finanze, and Documenti too.
   const setIsTrashView = useCallback((value: boolean) => {
     setIsTodoView(false);
     setIsFinanzeView(false);
+    setIsDocumentiView(false);
     setIsTrashViewRaw(value);
   }, []);
   const [selectedDateIso, setSelectedDateIso] = useState<string>(() =>
@@ -1532,6 +1544,9 @@ export const App: React.FC = () => {
     if (ui.finanzeData) {
       setFinanzeData(normalizeFinanzeData(ui.finanzeData));
     }
+    if (ui.documentiData) {
+      setDocumentiData(normalizeDocumentiData(ui.documentiData));
+    }
     setNoteSortModesBySection(ui.noteSortModesBySection);
     setSidebarWidth(ui.sidebarWidth);
     setNotesColWidth(ui.notesColWidth);
@@ -2801,7 +2816,33 @@ export const App: React.FC = () => {
 
   const activeTodoColor: SectionColorKey = activeEnvironment.preferences?.todoColor || 'teal';
   const activeFinanzeColor: SectionColorKey = activeEnvironment.preferences?.finanzeColor || 'emerald';
-  const activeThemeColor: SectionColorKey = isFinanzeView
+  const activeDocumentiColor: SectionColorKey = activeEnvironment.preferences?.documentiColor || 'indigo';
+  const hideTodoSection = activeEnvironment.preferences?.hideTodoSection === true;
+  const hideFinanzeSection = activeEnvironment.preferences?.hideFinanzeSection === true;
+  const hideDocumentiSection = activeEnvironment.preferences?.hideDocumentiSection === true;
+
+  const documentiSavedCount = useMemo(
+    () => (documentiData.savedDocuments || []).filter((d) => !d.deleted).length,
+    [documentiData.savedDocuments]
+  );
+
+  // Leave a built-in section immediately if the user hides it or switches to an environment where it's hidden
+  useEffect(() => {
+    if (isTodoView && hideTodoSection) setIsTodoView(false);
+    if (isFinanzeView && hideFinanzeSection) setIsFinanzeView(false);
+    if (isDocumentiView && hideDocumentiSection) setIsDocumentiView(false);
+  }, [
+    isTodoView,
+    isFinanzeView,
+    isDocumentiView,
+    hideTodoSection,
+    hideFinanzeSection,
+    hideDocumentiSection,
+  ]);
+
+  const activeThemeColor: SectionColorKey = isDocumentiView
+    ? activeDocumentiColor
+    : isFinanzeView
     ? activeFinanzeColor
     : isTodoView
     ? activeTodoColor
@@ -2848,7 +2889,7 @@ export const App: React.FC = () => {
 
   const isGiornataActive = isPinnedSection(activeSection);
   const isMobileDocScrollView =
-    !isTrashView && !isTodoView && !isFinanzeView && (isGiornataActive || mobileEditorOpen);
+    !isTrashView && !isTodoView && !isFinanzeView && !isDocumentiView && (isGiornataActive || mobileEditorOpen);
 
   useLayoutEffect(() => {
     const syncDocScrollClass = () => {
@@ -2867,7 +2908,7 @@ export const App: React.FC = () => {
     };
   }, [isMobileDocScrollView]);
 
-  const mobileTopBarViewKey = `${activeEnvironment.id}|${isTrashView ? 'trash' : isTodoView ? 'todo' : isFinanzeView ? 'finanze' : activeSection.id}|${mobileNavOpen ? 'nav' : ''}|${mobileEditorOpen ? 'ed' : ''}|${isGiornataActive || isTodoView || isFinanzeView || isTrashView ? '' : (activeNoteId ?? '')}`;
+  const mobileTopBarViewKey = `${activeEnvironment.id}|${isTrashView ? 'trash' : isTodoView ? 'todo' : isFinanzeView ? 'finanze' : isDocumentiView ? 'documenti' : activeSection.id}|${mobileNavOpen ? 'nav' : ''}|${mobileEditorOpen ? 'ed' : ''}|${isGiornataActive || isTodoView || isFinanzeView || isDocumentiView || isTrashView ? '' : (activeNoteId ?? '')}`;
   useEffect(() => {
     resetMobileTopBarRef.current?.();
   }, [mobileTopBarViewKey]);
@@ -3939,6 +3980,7 @@ export const App: React.FC = () => {
     sectionId: activeSectionId,
     isTodoView,
     isFinanzeView,
+    isDocumentiView,
     isTrashView,
     selectedDateIso,
     activeNoteId,
@@ -3951,6 +3993,7 @@ export const App: React.FC = () => {
     sectionId: activeSectionId,
     isTodoView,
     isFinanzeView,
+    isDocumentiView,
     isTrashView,
     selectedDateIso,
     activeNoteId,
@@ -3968,17 +4011,25 @@ export const App: React.FC = () => {
       userSwitchedEnvInSessionRef.current = true;
       setActiveEnvironmentId(target.environmentId);
     }
-    if (target.isFinanzeView) {
+    if (target.isDocumentiView) {
       setIsTrashViewRaw(false);
       setIsTodoView(false);
+      setIsFinanzeView(false);
+      setIsDocumentiView(true);
+    } else if (target.isFinanzeView) {
+      setIsTrashViewRaw(false);
+      setIsTodoView(false);
+      setIsDocumentiView(false);
       setIsFinanzeView(true);
     } else if (target.isTodoView) {
       setIsTrashViewRaw(false);
       setIsFinanzeView(false);
+      setIsDocumentiView(false);
       setIsTodoView(true);
     } else if (target.isTrashView) {
       setIsTodoView(false);
       setIsFinanzeView(false);
+      setIsDocumentiView(false);
       setIsTrashViewRaw(true);
     } else {
       setIsTrashView(false);
@@ -3988,7 +4039,7 @@ export const App: React.FC = () => {
     setActiveNoteId(target.activeNoteId);
     setMobileNavOpen(target.mobileNavOpen);
     setMobileEditorOpen(target.mobileEditorOpen);
-    if (!target.isTodoView && !target.isFinanzeView && !target.isTrashView && target.activeNoteId) {
+    if (!target.isTodoView && !target.isFinanzeView && !target.isDocumentiView && !target.isTrashView && target.activeNoteId) {
       setSearchJumpTarget({
         noteId: target.activeNoteId,
         query: '',
@@ -4029,7 +4080,7 @@ export const App: React.FC = () => {
         const originDomNoteId =
           anchor.closest('[data-note-id]')?.getAttribute('data-note-id') || null;
         const originNoteId =
-          ctx.isTodoView || ctx.isFinanzeView || ctx.isTrashView
+          ctx.isTodoView || ctx.isFinanzeView || ctx.isDocumentiView || ctx.isTrashView
             ? ctx.activeNoteId
             : originDomNoteId || ctx.activeNoteId;
         const originNote = originNoteId
@@ -4039,6 +4090,7 @@ export const App: React.FC = () => {
         const isSameSpot =
           !ctx.isTodoView &&
           !ctx.isFinanzeView &&
+          !ctx.isDocumentiView &&
           !ctx.isTrashView &&
           targetEnvId === ctx.environmentId &&
           found.sectionId === ctx.sectionId &&
@@ -4046,7 +4098,9 @@ export const App: React.FC = () => {
 
         if (!isSameSpot) {
           let originLabel = ctx.activeSectionName || 'Nota';
-          if (ctx.isFinanzeView) {
+          if (ctx.isDocumentiView) {
+            originLabel = 'Documenti';
+          } else if (ctx.isFinanzeView) {
             originLabel = 'Finanze';
           } else if (ctx.isTodoView) {
             originLabel = 'To-Do';
@@ -4075,6 +4129,7 @@ export const App: React.FC = () => {
               sectionId: ctx.sectionId,
               isTodoView: ctx.isTodoView,
               isFinanzeView: ctx.isFinanzeView,
+              isDocumentiView: ctx.isDocumentiView,
               isTrashView: ctx.isTrashView,
               selectedDateIso: originNote?.dateIso || ctx.selectedDateIso,
               activeNoteId: originNoteId,
@@ -5076,6 +5131,28 @@ export const App: React.FC = () => {
     [scheduleDriveSync]
   );
 
+  const handleChangeDocumentiColor = useCallback(
+    (color: SectionColorKey) => {
+      const currentColor = activeEnvironmentRef.current.preferences?.documentiColor ?? 'indigo';
+      if (currentColor === color) return;
+      updateEnvironmentPreferences({ documentiColor: color });
+    },
+    [updateEnvironmentPreferences]
+  );
+
+  const handleChangeDocumentiData = useCallback(
+    (next: DocumentiSyncedData) => {
+      const stamped: DocumentiSyncedData = {
+        ...next,
+        updatedAt: new Date().toISOString(),
+      };
+      setDocumentiData(stamped);
+      backend.patchUiSettings({ documentiData: stamped });
+      scheduleDriveSync();
+    },
+    [scheduleDriveSync]
+  );
+
   const handleRenameSection = useCallback(
     async (sectionId: string, nextName: string) => {
       const trimmed = nextName.trim();
@@ -5416,6 +5493,17 @@ export const App: React.FC = () => {
       setAuthLoading(null);
     }
   }, [runGoogleDriveSync]);
+
+  const handleAuthorizeDriveForDocuments = useCallback(async (): Promise<boolean> => {
+    const st = auth.google.connected
+      ? await backend.reconnectGoogleInteractive(true)
+      : await backend.loginGoogle();
+    setAuth(st);
+    if (st.google.connected) {
+      void runGoogleDriveSync({ force: true }).catch(() => {});
+    }
+    return st.google.connected;
+  }, [auth.google.connected, runGoogleDriveSync]);
 
   const handleRetryInitialSync = useCallback(async () => {
     setCloudBootError(null);
@@ -5797,7 +5885,7 @@ export const App: React.FC = () => {
       <div
         ref={workspaceRef}
         className={`workspace ${
-          !isTrashView && !isTodoView && !isFinanzeView && !isGiornataActive
+          !isTrashView && !isTodoView && !isFinanzeView && !isDocumentiView && !isGiornataActive
             ? mobileEditorOpen && activeNote
               ? 'mobile-editor-open'
               : 'mobile-list-open'
@@ -5825,9 +5913,11 @@ export const App: React.FC = () => {
           isTodoView={isTodoView}
           todoCount={todoCount}
           todoColor={activeTodoColor}
+          hideTodoSection={hideTodoSection}
           onSelectTodo={() => {
             setIsTrashViewRaw(false);
             setIsFinanzeView(false);
+            setIsDocumentiView(false);
             setIsTodoView(true);
             setMobileNavOpen(false);
             setMobileEditorOpen(false);
@@ -5835,14 +5925,29 @@ export const App: React.FC = () => {
           onChangeTodoColor={handleChangeTodoColor}
           isFinanzeView={isFinanzeView}
           finanzeColor={activeFinanzeColor}
+          hideFinanzeSection={hideFinanzeSection}
           onSelectFinanze={() => {
             setIsTrashViewRaw(false);
             setIsTodoView(false);
+            setIsDocumentiView(false);
             setIsFinanzeView(true);
             setMobileNavOpen(false);
             setMobileEditorOpen(false);
           }}
           onChangeFinanzeColor={handleChangeFinanzeColor}
+          isDocumentiView={isDocumentiView}
+          documentiCount={documentiSavedCount}
+          documentiColor={activeDocumentiColor}
+          hideDocumentiSection={hideDocumentiSection}
+          onSelectDocumenti={() => {
+            setIsTrashViewRaw(false);
+            setIsTodoView(false);
+            setIsFinanzeView(false);
+            setIsDocumentiView(true);
+            setMobileNavOpen(false);
+            setMobileEditorOpen(false);
+          }}
+          onChangeDocumentiColor={handleChangeDocumentiColor}
           trashCount={trashedSections.length + trashedNotes.length}
           sortMode={sectionSortMode}
           onSortSections={handleSortSections}
@@ -5900,7 +6005,15 @@ export const App: React.FC = () => {
           />
         )}
 
-        {isFinanzeView ? (
+        {isDocumentiView ? (
+          <DocumentiView
+            data={documentiData}
+            onChangeData={handleChangeDocumentiData}
+            googleConnected={auth.google.connected}
+            onAuthorizeDrive={handleAuthorizeDriveForDocuments}
+            onNotify={showToast}
+          />
+        ) : isFinanzeView ? (
           <FinanzeView
             data={finanzeData}
             onChangeData={handleChangeFinanzeData}
@@ -6172,6 +6285,18 @@ export const App: React.FC = () => {
               includeGiornataCalendarOnlyDays: visibility === 'notes-and-events',
             });
           }}
+          hideTodoSection={hideTodoSection}
+          hideFinanzeSection={hideFinanzeSection}
+          hideDocumentiSection={hideDocumentiSection}
+          onToggleHideTodoSection={(hidden) =>
+            updateEnvironmentPreferences({ hideTodoSection: hidden })
+          }
+          onToggleHideFinanzeSection={(hidden) =>
+            updateEnvironmentPreferences({ hideFinanzeSection: hidden })
+          }
+          onToggleHideDocumentiSection={(hidden) =>
+            updateEnvironmentPreferences({ hideDocumentiSection: hidden })
+          }
           initialTab={settingsInitialTab}
           theme={theme}
           surfaceTintMode={surfaceTintMode}

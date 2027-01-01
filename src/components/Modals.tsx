@@ -44,6 +44,8 @@ import {
   Info,
   Sparkles,
   Palette,
+  ListTodo,
+  Landmark,
 } from 'lucide-react';
 import { SECTION_COLOR_LIST, SECTION_PALETTES } from '../theme';
 import {
@@ -2041,6 +2043,12 @@ interface SettingsModalProps {
   defaultDesktopEnvironmentId?: string;
   defaultMobileEnvironmentId?: string;
   onChangeDefaultEnvironment?: (device: 'desktop' | 'mobile', envId: string) => void;
+  hideTodoSection?: boolean;
+  hideFinanzeSection?: boolean;
+  hideDocumentiSection?: boolean;
+  onToggleHideTodoSection?: (hidden: boolean) => void;
+  onToggleHideFinanzeSection?: (hidden: boolean) => void;
+  onToggleHideDocumentiSection?: (hidden: boolean) => void;
 }
 
 const NOTE_GAP_PREVIEW: Record<string, string> = {
@@ -2098,6 +2106,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   defaultDesktopEnvironmentId,
   defaultMobileEnvironmentId,
   onChangeDefaultEnvironment,
+  hideTodoSection = false,
+  hideFinanzeSection = false,
+  hideDocumentiSection = false,
+  onToggleHideTodoSection,
+  onToggleHideFinanzeSection,
+  onToggleHideDocumentiSection,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsModalTab>(initialTab);
   const [envMenuOpen, setEnvMenuOpen] = useState(false);
@@ -2483,6 +2497,93 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
             </div>
+
+            {/* Built-in Sections Visibility (To-Do, Finanze, Documenti) */}
+            {(onToggleHideTodoSection || onToggleHideFinanzeSection || onToggleHideDocumentiSection) && (
+              <div className="settings-group">
+                <div className="settings-group-label">Sezioni visibili</div>
+                <div className="settings-section-card">
+                  {onToggleHideTodoSection && (
+                    <div className="settings-row">
+                      <div className="settings-row-lead">
+                        <span className="settings-row-icon">
+                          <ListTodo size={15} />
+                        </span>
+                        <div className="settings-row-info">
+                          <div className="settings-row-title">To-Do</div>
+                          <div className="settings-row-desc">
+                            Mostra la sezione To-Do nella barra laterale
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={!hideTodoSection}
+                        aria-label="Mostra sezione To-Do"
+                        className={`m3-switch ${!hideTodoSection ? 'checked' : ''}`}
+                        onClick={() => onToggleHideTodoSection(!hideTodoSection)}
+                      >
+                        <span className="m3-switch-thumb" />
+                      </button>
+                    </div>
+                  )}
+
+                  {onToggleHideFinanzeSection && (
+                    <div className="settings-row">
+                      <div className="settings-row-lead">
+                        <span className="settings-row-icon">
+                          <Landmark size={15} />
+                        </span>
+                        <div className="settings-row-info">
+                          <div className="settings-row-title">Finanze</div>
+                          <div className="settings-row-desc">
+                            Mostra la sezione Finanze nella barra laterale
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={!hideFinanzeSection}
+                        aria-label="Mostra sezione Finanze"
+                        className={`m3-switch ${!hideFinanzeSection ? 'checked' : ''}`}
+                        onClick={() => onToggleHideFinanzeSection(!hideFinanzeSection)}
+                      >
+                        <span className="m3-switch-thumb" />
+                      </button>
+                    </div>
+                  )}
+
+                  {onToggleHideDocumentiSection && (
+                    <div className="settings-row">
+                      <div className="settings-row-lead">
+                        <span className="settings-row-icon">
+                          <FileText size={15} />
+                        </span>
+                        <div className="settings-row-info">
+                          <div className="settings-row-title">Documenti</div>
+                          <div className="settings-row-desc">
+                            Mostra il lettore PDF Documenti nella barra laterale
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={!hideDocumentiSection}
+                        aria-label="Mostra sezione Documenti"
+                        className={`m3-switch ${!hideDocumentiSection ? 'checked' : ''}`}
+                        onClick={() => onToggleHideDocumentiSection(!hideDocumentiSection)}
+                      >
+                        <span className="m3-switch-thumb" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* Theme & UI Font Scale */}
             <div className="settings-group">
               <div className="settings-group-label">Aspetto</div>
