@@ -572,7 +572,11 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
       updatedAt: now,
     };
     if (fmt === 'word') exportSingleNoteWord(pseudoNote, currentSec);
-    else if (fmt === 'pdf') exportSingleNotePdf(pseudoNote, currentSec);
+    else if (fmt === 'pdf') {
+      const block = actionsWrapRef.current?.closest('.note-date-block');
+      const element = block?.querySelector<HTMLElement>('.note-date-block-content');
+      exportSingleNotePdf(pseudoNote, currentSec, { element });
+    }
     else if (fmt === 'md') exportSingleNoteMarkdown(pseudoNote, currentSec);
     else exportSingleNoteTxt(pseudoNote, currentSec);
   };

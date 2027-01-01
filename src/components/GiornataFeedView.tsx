@@ -1588,7 +1588,9 @@ const NoteQuickActions: React.FC<NoteQuickActionsProps> = React.memo(({
                 onClick={() => {
                   setMenu(null);
                   setMobileActionsOpen(false);
-                  exportSingleNotePdf(note, section);
+                  const host = wrapRef.current?.closest('.giornata-fullscreen-sheet, [data-note-id]');
+                  const element = host?.querySelector<HTMLElement>('.giornata-note-body .tiptap, .giornata-static-preview');
+                  exportSingleNotePdf(note, section, { element });
                 }}
               >
                 <span className="m3-dropdown-item-main">

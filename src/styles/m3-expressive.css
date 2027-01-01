@@ -3108,21 +3108,13 @@ body.is-resizing-pane iframe {
 
 .editor-sheet.editor-sheet-fullscreen {
   position: fixed;
-  inset: 18px;
-  max-width: 1120px;
-  margin: 0 auto;
-  z-index: 120;
-  border-radius: 24px;
-  border: 1px solid var(--outline);
-  box-shadow: var(--shadow-modal, 0 24px 64px rgba(0, 0, 0, 0.22));
-  background: var(--surface-sheet);
-}
-
-html:fullscreen .editor-sheet.editor-sheet-fullscreen {
   inset: 0;
   max-width: none;
-  border: none;
+  margin: 0;
+  z-index: 120;
   border-radius: 0;
+  border: none;
+  background: var(--surface-sheet);
 }
 
 @media (max-width: 768px) {
@@ -4154,6 +4146,9 @@ html:fullscreen .editor-sheet.editor-sheet-fullscreen {
 }
 
 /* Keep fullscreen editors clear of the desktop window controls. */
+html:has(.desktop-window-title-bar) .editor-sheet.editor-sheet-fullscreen {
+  top: 38px;
+}
 .app-shell:has(.desktop-window-top-bar) .editor-sheet.editor-sheet-fullscreen {
   top: 64px;
 }

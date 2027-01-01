@@ -73,7 +73,6 @@ import { AiAssistButton } from './AiAssistButton';
 import { SelectionAiBubble } from './SelectionAiBubble';
 import { ScrollJumpButton } from './ScrollJumpButton';
 import { htmlToPlainText } from '../services/aiService';
-import { isTauriRuntime } from '../services/backend';
 import { NotePagination, observeNotePagination, type PaperPage } from '../extensions/NotePagination';
 import { hasSyncedDateBlock, normalizeHtmlForEditorCompare } from '../utils/dateBlockSync';
 import { resolveCalendarBadge } from '../utils/calendarBadge';
@@ -202,50 +201,10 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
   const [headerMenu, setHeaderMenu] = useState<'move' | 'copy' | 'export' | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [mobileHeaderActionsOpen, setMobileHeaderActionsOpen] = useState(false);
-  const ownsBrowserFullscreen = useRef(false);
-
-  const closeFullscreen = useCallback(() => {
-    setIsFullscreen(false);
-    if (!ownsBrowserFullscreen.current) return;
-    ownsBrowserFullscreen.current = false;
-    if (document.fullscreenElement === document.documentElement) {
-      void document.exitFullscreen().catch(() => {});
-    }
-  }, []);
-
-  const openFullscreen = () => {
-    setIsFullscreen(true);
-    const root = document.documentElement;
-    if (isTauriRuntime() || !document.fullscreenEnabled || document.fullscreenElement || !root.requestFullscreen) return;
-    ownsBrowserFullscreen.current = true;
-    // Keep the entire app in fullscreen so note dialogs and portaled tools also remain visible.
-    void root.requestFullscreen().then(() => {
-      if (!ownsBrowserFullscreen.current && document.fullscreenElement === root) {
-        return document.exitFullscreen();
-      }
-    }).catch(() => {
-      ownsBrowserFullscreen.current = false;
-    });
-  };
-
-  useEffect(() => {
-    const onFullscreenChange = () => {
-      if (ownsBrowserFullscreen.current && !document.fullscreenElement) {
-        ownsBrowserFullscreen.current = false;
-        setIsFullscreen(false);
-      }
-    };
-    document.addEventListener('fullscreenchange', onFullscreenChange);
-    return () => {
-      document.removeEventListener('fullscreenchange', onFullscreenChange);
-      if (ownsBrowserFullscreen.current) {
-        ownsBrowserFullscreen.current = false;
-        if (document.fullscreenElement === document.documentElement) {
-          void document.exitFullscreen().catch(() => {});
-        }
-      }
-    };
-  }, []);
+  // Expand the note within the browser/application window, rather than
+  // entering OS fullscreen (which hides the system taskbar).
+  const closeFullscreen = useCallback(() => setIsFullscreen(false), []);
+  const openFullscreen = () => setIsFullscreen(true);
 
   useEffect(() => {
     if (!isFullscreen) return;
@@ -910,7 +869,10 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
                     onClick={() => {
                       setHeaderMenu(null);
                       setMobileHeaderActionsOpen(false);
-                      exportSingleNotePdf(getLiveNoteForExport(), section);
+                      exportSingleNotePdf(getLiveNoteForExport(), section, {
+                        element: editor?.view.dom,
+                        pages: isMobileViewport ? undefined : paperPages,
+                      });
                     }}
                   >
                     <span className="m3-dropdown-item-main">
