@@ -3641,7 +3641,7 @@ body.is-resizing-pane iframe {
 
 .section-color-grid {
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 5px;
   padding: 2px;
   justify-items: center;
@@ -15397,6 +15397,72 @@ html[data-theme='dark'] .finanze-view {
   background: var(--accent-container);
   color: var(--accent-on-container);
   border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.doc-color-picker-btn {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 9px;
+  border: 1px solid var(--outline-subtle);
+  background: var(--surface-sheet);
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.doc-color-picker-btn:hover,
+.doc-color-picker-btn.open {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-container) 35%, var(--surface-sheet));
+}
+
+.doc-color-picker-icon {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  line-height: 1;
+}
+
+.doc-color-picker-bar {
+  width: 14px;
+  height: 3px;
+  border-radius: 999px;
+}
+
+.doc-color-popover {
+  min-width: 196px !important;
+  padding: 8px 10px 10px !important;
+}
+
+.doc-color-popover-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  justify-items: center;
+  padding: 6px 2px 8px;
+}
+
+.doc-color-popover-grid .doc-color-swatch {
+  width: 26px;
+  height: 26px;
+}
+
+.doc-color-custom-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--outline-subtle);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
 }
 
 .doc-toolbar-right {

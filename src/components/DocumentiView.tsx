@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Baseline,
   BookmarkCheck,
   Bold,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Cloud,
@@ -60,6 +62,7 @@ import {
 import { downloadPdfBytes, exportAnnotatedPdf } from '../utils/documentiPdfExport';
 import { DriveUploadModal } from './DriveUploadModal';
 import { M3Select } from './M3Select';
+import { ToolbarPopover } from './ToolbarPopover';
 
 export interface DocumentiViewProps {
   data: DocumentiSyncedData;
@@ -479,7 +482,9 @@ const PdfPageStage: React.FC<PdfPageCanvasProps> = React.memo(
       e: React.PointerEvent,
       ann: PdfAnnotation
     ) => {
-      if (tool !== 'select') return;
+      const canInteract =
+        tool === 'select' || (tool === 'highlight' && ann.type === 'highlight');
+      if (!canInteract) return;
       e.stopPropagation();
       onSelectAnnotation(ann.id);
       if (ann.type !== 'text') {
@@ -631,7 +636,7 @@ const PdfPageStage: React.FC<PdfPageCanvasProps> = React.memo(
                   top: `${hl.y * 100}%`,
                   width: `${hl.width * 100}%`,
                   height: `${hl.height * 100}%`,
-                  pointerEvents: tool === 'select' ? 'auto' : 'none',
+                  pointerEvents: tool === 'select' || tool === 'highlight' ? 'auto' : 'none',
                 }}
                 onPointerDown={(e) => startMoveAnnotation(e, hl)}
               >
@@ -641,6 +646,15 @@ const PdfPageStage: React.FC<PdfPageCanvasProps> = React.memo(
                       className="doc-ann-floating-bar"
                       onPointerDown={(e) => e.stopPropagation()}
                     >
+                      <button
+                        type="button"
+                        className="doc-mini-action-btn"
+                        title="Trascina per spostare evidenziazione"
+                        aria-label="Sposta evidenziazione"
+                        onPointerDown={(e) => startMoveAnnotation(e, hl)}
+                      >
+                        <Move size={12} />
+                      </button>
                       {PDF_HIGHLIGHT_COLORS.map((sw) => (
                         <button
                           key={sw.value}
@@ -940,6 +954,7 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
   const [textColor, setTextColor] = useState<string>(PDF_TEXT_COLORS[0].value);
   const [textBold, setTextBold] = useState<boolean>(false);
   const [textItalic, setTextItalic] = useState<boolean>(false);
+  const [textColorMenuOpen, setTextColorMenuOpen] = useState<boolean>(false);
 
   const [selectedAnnId, setSelectedAnnId] = useState<string | null>(null);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
@@ -971,6 +986,7 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
 
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const textColorAnchorRef = useRef<HTMLDivElement | null>(null);
   const viewerScrollRef = useRef<HTMLDivElement | null>(null);
   const dataRef = useRef(data);
   dataRef.current = data;
@@ -1941,31 +1957,76 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
                 >
                   <Italic size={13} />
                 </button>
-                <div className="doc-swatch-strip" aria-label="Colore testo">
-                  {PDF_TEXT_COLORS.map((sw) => (
-                    <button
-                      key={sw.value}
-                      type="button"
-                      className={`doc-color-swatch ${textColor === sw.value ? 'active' : ''}`}
-                      style={{ background: sw.value }}
-                      title={sw.label}
-                      aria-label={`Colore testo ${sw.label}`}
-                      onClick={() => applyTextStylePatch({ color: sw.value })}
-                    >
-                      {textColor === sw.value && <Check size={10} strokeWidth={3} color="#ffffff" />}
-                    </button>
-                  ))}
-                  <label
-                    className="doc-custom-color-wrap"
-                    title="Scegli un colore personalizzato"
+                <div ref={textColorAnchorRef} className="m3-dropdown-anchor">
+                  <button
+                    type="button"
+                    className={`doc-color-picker-btn ${textColorMenuOpen ? 'open' : ''}`}
+                    title="Colore testo"
+                    aria-label="Scegli colore testo"
+                    aria-haspopup="menu"
+                    aria-expanded={textColorMenuOpen}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => setTextColorMenuOpen((v) => !v)}
                   >
-                    <input
-                      type="color"
-                      value={textColor}
-                      aria-label="Colore testo personalizzato"
-                      onChange={(e) => applyTextStylePatch({ color: e.target.value })}
+                    <span className="doc-color-picker-icon">
+                      <Baseline size={13} />
+                      <span
+                        className="doc-color-picker-bar"
+                        style={{ background: textColor }}
+                      />
+                    </span>
+                    <ChevronDown
+                      size={11}
+                      className={`m3-dropdown-chevron ${textColorMenuOpen ? 'open' : ''}`}
                     />
-                  </label>
+                  </button>
+
+                  <ToolbarPopover
+                    open={textColorMenuOpen}
+                    anchorRef={textColorAnchorRef}
+                    onClose={() => setTextColorMenuOpen(false)}
+                    className="m3-dropdown-menu doc-color-popover"
+                    role="menu"
+                    ariaLabel="Colore testo"
+                  >
+                    {() => (
+                      <>
+                        <div className="m3-dropdown-header">Colore testo</div>
+                        <div className="doc-color-popover-grid">
+                          {PDF_TEXT_COLORS.map((sw) => (
+                            <button
+                              key={sw.value}
+                              type="button"
+                              className={`doc-color-swatch ${textColor === sw.value ? 'active' : ''}`}
+                              style={{ background: sw.value }}
+                              title={sw.label}
+                              aria-label={`Colore testo ${sw.label}`}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => {
+                                applyTextStylePatch({ color: sw.value });
+                                setTextColorMenuOpen(false);
+                              }}
+                            >
+                              {textColor === sw.value && (
+                                <Check size={10} strokeWidth={3} color="#ffffff" />
+                              )}
+                            </button>
+                          ))}
+                        </div>
+                        <label className="doc-color-custom-row">
+                          <span>Colore personalizzato</span>
+                          <span className="doc-custom-color-wrap">
+                            <input
+                              type="color"
+                              value={textColor}
+                              aria-label="Colore testo personalizzato"
+                              onChange={(e) => applyTextStylePatch({ color: e.target.value })}
+                            />
+                          </span>
+                        </label>
+                      </>
+                    )}
+                  </ToolbarPopover>
                 </div>
               </div>
             )}

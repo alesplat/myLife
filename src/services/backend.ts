@@ -13,6 +13,7 @@ import type {
   Section,
   SectionSortMode,
   SelectedGoogleCalendar,
+  StaticSurfaceColor,
   SyncResult,
   ThemeMode,
   UiSettings,
@@ -510,23 +511,9 @@ function normalizeUiSettings(raw: Partial<UiSettings> | null | undefined): UiSet
   const sw = Number(raw.sidebarWidth);
   const nw = Number(raw.notesColWidth);
   const nfs = Number(raw.defaultNoteFontSize);
-  const validStaticColors = new Set([
-    'neutral',
-    'sage',
-    'blue',
-    'terracotta',
-    'lavender',
-    'ochre',
-    'rose',
-    'teal',
-    'coral',
-    'amber',
-    'indigo',
-    'emerald',
-    'plum',
-    'slate',
-    'sky',
-  ]);
+  const isValidStaticColor = (val: unknown): val is StaticSurfaceColor =>
+    val === 'neutral' ||
+    (typeof val === 'string' && Object.prototype.hasOwnProperty.call(SECTION_PALETTES, val));
   return {
     updatedAt: typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : base.updatedAt,
     aiPreferences: normalizeSyncedAiPreferences(raw.aiPreferences),
@@ -538,10 +525,9 @@ function normalizeUiSettings(raw: Partial<UiSettings> | null | undefined): UiSet
       raw.surfaceTintMode === 'static' || raw.surfaceTintMode === 'dynamic'
         ? raw.surfaceTintMode
         : base.surfaceTintMode,
-    staticSurfaceColor:
-      typeof raw.staticSurfaceColor === 'string' && validStaticColors.has(raw.staticSurfaceColor)
-        ? raw.staticSurfaceColor
-        : base.staticSurfaceColor,
+    staticSurfaceColor: isValidStaticColor(raw.staticSurfaceColor)
+      ? raw.staticSurfaceColor
+      : base.staticSurfaceColor,
     uiFontScale:
       raw.uiFontScale === 'xsmall' ||
       raw.uiFontScale === 'small' ||

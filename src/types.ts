@@ -16,7 +16,17 @@ export type SectionColorKey =
   | 'emerald'
   | 'plum'
   | 'slate'
-  | 'sky';
+  | 'sky'
+  | 'crimson'
+  | 'berry'
+  | 'violet'
+  | 'cobalt'
+  | 'cyan'
+  | 'mint'
+  | 'olive'
+  | 'gold'
+  | 'peach'
+  | 'espresso';
 
 export type SectionSortMode = 'manual' | 'name-asc' | 'name-desc' | 'created-asc' | 'created-desc';
 export type NoteSortMode = 'manual' | 'name-asc' | 'name-desc' | 'created-asc' | 'created-desc';
