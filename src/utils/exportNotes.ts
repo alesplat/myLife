@@ -777,7 +777,6 @@ function renderNoteDocument(note: Note, section: Section, format: 'word' | 'pdf'
     content="default-src 'none'; img-src data: blob: https: http:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">`;
   const pdfStyles = `
   @page {
-    size: A4;
     @top-center { content: ""; }
     @bottom-center {
       content: counter(page) " / " counter(pages);
@@ -808,7 +807,7 @@ function renderNoteDocument(note: Note, section: Section, format: 'word' | 'pdf'
 ${isPdf ? pdfPolicy : wordSettings}
 <title>${escapeHtml(titleText)}</title>
 <style>
-  @page { margin: 2cm; }
+  @page { size: A4; margin: 2.54cm; }
   body {
     font-family: Calibri, 'Segoe UI', Arial, sans-serif;
     font-size: 10.5pt;

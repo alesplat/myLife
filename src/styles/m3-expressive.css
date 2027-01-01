@@ -16520,6 +16520,7 @@ html[data-theme='dark'] .finanze-view {
 :root {
   --a4-page-width: 794px;
   --a4-page-min-height: 1123px;
+  --a4-page-margin: 2.54cm;
 }
 
 @media (min-width: 769px) {
@@ -16546,7 +16547,7 @@ html[data-theme='dark'] .finanze-view {
 
   .note-paper-content > .tiptap {
     min-height: calc(var(--a4-page-min-height) - 2px);
-    padding: 44px clamp(24px, 4.5vw, 54px) 64px;
+    padding: var(--a4-page-margin) min(var(--a4-page-margin), 24%);
   }
 
   .note-paper-guide {
@@ -16594,7 +16595,7 @@ html[data-theme='dark'] .finanze-view {
     width: min(var(--a4-page-width), 100%);
     min-height: var(--a4-page-min-height);
     margin: 0 auto;
-    padding: 40px clamp(24px, 4.5vw, 50px) 60px;
+    padding: var(--a4-page-margin) min(var(--a4-page-margin), 24%);
     background: var(--surface-sheet);
     border: 1px solid var(--outline-subtle);
     border-radius: 16px;
@@ -16607,7 +16608,7 @@ html[data-theme='dark'] .finanze-view {
   }
 
   .giornata-fullscreen-body .giornata-note-body .tiptap {
-    min-height: calc(var(--a4-page-min-height) - 100px);
+    min-height: calc(var(--a4-page-min-height) - 2 * var(--a4-page-margin) - 2px);
   }
 
   /* Box data inline dentro una nota classica: rispetta la larghezza del foglio A4 */
