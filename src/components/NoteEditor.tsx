@@ -251,14 +251,13 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
   // Always show a note from its beginning when opened (mobile uses native window scroll,
   // which would otherwise keep the previous note's scroll offset).
   useLayoutEffect(() => {
-    if (bodyScrollRef.current) bodyScrollRef.current.scrollTop = 0;
+    bodyScrollRef.current?.scrollTo({ top: 0, behavior: 'instant' });
     const root = document.documentElement;
     root.dataset.ignoreTopbarScrollUntil = String(performance.now() + 500);
-    window.scrollTo(0, 0);
+    window.scrollTo({ top: 0, behavior: 'instant' });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [note.id]);
   const aiSelectionRangeRef = useRef<{ from: number; to: number } | null>(null);
-  const hasAutoScrolledRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (autoFocusTitle && titleInputRef.current) {
@@ -511,43 +510,6 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
       cancelAnimationFrame(raf2);
     };
   }, [editor, lockedNoteId, searchJumpTarget]);
-
-  // Automatically bring the user to the end of the note once on open (unless jumping to a search/sync target or focusing title)
-  useEffect(() => {
-    if (hasAutoScrolledRef.current === lockedNoteId) return;
-    hasAutoScrolledRef.current = lockedNoteId;
-
-    if (autoFocusTitle) return;
-    const isJumping = Boolean(
-      searchJumpTarget &&
-        searchJumpTarget.noteId === lockedNoteId &&
-        (searchJumpTarget.query.trim() || searchJumpTarget.syncGroupId)
-    );
-    if (isJumping) return;
-
-    const scrollToBottom = () => {
-      if (document.documentElement.classList.contains('mobile-doc-scroll')) {
-        document.documentElement.dataset.ignoreTopbarScrollUntil = String(performance.now() + 500);
-        window.scrollTo(0, Math.max(0, document.documentElement.scrollHeight - window.innerHeight));
-        return;
-      }
-      const container = bodyScrollRef.current;
-      if (!container) return;
-      container.scrollTop = container.scrollHeight;
-    };
-
-    let raf2 = 0;
-    const raf1 = requestAnimationFrame(() => {
-      raf2 = requestAnimationFrame(scrollToBottom);
-    });
-    const timer = window.setTimeout(scrollToBottom, 120);
-
-    return () => {
-      cancelAnimationFrame(raf1);
-      cancelAnimationFrame(raf2);
-      window.clearTimeout(timer);
-    };
-  }, [lockedNoteId, autoFocusTitle, searchJumpTarget]);
 
   const dateBlockSort = useEditorState({
     editor,
