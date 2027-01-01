@@ -4530,6 +4530,21 @@ export const App: React.FC = () => {
     });
   }, [sections, notes, activeSection.id, resolvedActiveNoteId, environments.length, historyAvailable, openNoteHistory]);
 
+  // Opening a note always starts from its top
+  useEffect(() => {
+    if (!resolvedActiveNoteId) return;
+    const toTop = () => {
+      document
+        .querySelectorAll<HTMLElement>('.editor-body-scroll')
+        .forEach((el) => { el.scrollTop = 0; });
+      window.scrollTo({ top: 0 });
+    };
+    toTop();
+    const raf = requestAnimationFrame(toTop);
+    const t = window.setTimeout(toTop, 120);
+    return () => { cancelAnimationFrame(raf); window.clearTimeout(t); };
+  }, [resolvedActiveNoteId]);
+
   // Handle inline DateSectionBlock actions: confirm -> move to Trash, move/copy to section or note, jump, unlink
   useEffect(() => {
     const onDeleteDateBlock = (ev: Event) => {
