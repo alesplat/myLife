@@ -208,7 +208,7 @@ body { background:${background};user-select:text;print-color-adjust:exact;-webki
 .note-print-heading h1 {font-size:18px;line-height:1.15;font-weight:700;margin:3px 0;}
 .note-print-meta {font-size:10px;line-height:1.3;color:var(--text-secondary);}
 .note-print-flow .note-print-heading {margin:0 0 16px;break-after:avoid;}
-.note-print-page-number {position:absolute;top:8px;right:6px;color:var(--text-secondary);font:600 10px var(--font-sans);}
+.note-print-page-number {position:absolute;bottom:8px;left:50%;transform:translateX(-50%);min-width:17px;padding:2px;border-radius:6px;background:var(--surface-container-low);color:var(--text-secondary);font:600 10px var(--font-sans);text-align:center;}
 .note-print-flow p {orphans:1;widows:1;}
 .note-print-flow img {max-width:100%;max-height:245mm;object-fit:contain;break-inside:avoid;}
 .note-print-flow .note-date-block {break-inside:avoid;}

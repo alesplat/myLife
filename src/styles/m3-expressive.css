@@ -16577,8 +16577,9 @@ html[data-theme='dark'] .finanze-view {
 
   .note-paper-page-number {
     position: absolute;
-    top: 8px;
-    right: 5px;
+    bottom: 8px;
+    left: 50%;
+    transform: translateX(-50%);
     min-width: 17px;
     padding: 2px;
     border-radius: 6px;
