@@ -16521,6 +16521,11 @@ html[data-theme='dark'] .finanze-view {
   --a4-page-width: 794px;
   --a4-page-min-height: 1123px;
   --a4-page-margin: 2.54cm;
+  --a4-page-gap: 14px;
+}
+
+.note-page-break {
+  display: none;
 }
 
 @media (min-width: 769px) {
@@ -16528,17 +16533,14 @@ html[data-theme='dark'] .finanze-view {
   .editor-sheet:not(.giornata-sheet):not(.todo-board-view):not(.finanze-view):not(.documenti-view) > .editor-body-scroll {
     background: var(--surface-container-low);
     padding: 22px 24px 48px;
+    overflow-anchor: none;
   }
 
   .note-paper {
     position: relative;
     width: min(var(--a4-page-width), 100%);
-    min-height: calc(var(--a4-page-min-height) * var(--note-page-count, 1));
+    min-height: var(--note-paper-height, var(--a4-page-min-height));
     margin: 0 auto;
-    background: var(--surface-sheet);
-    border: 1px solid var(--outline-subtle);
-    border-radius: 16px;
-    box-shadow: 0 4px 22px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
   }
 
   .note-paper-content {
@@ -16546,21 +16548,36 @@ html[data-theme='dark'] .finanze-view {
   }
 
   .note-paper-content > .tiptap {
-    min-height: calc(var(--a4-page-min-height) - 2px);
+    min-height: var(--a4-page-min-height);
     padding: var(--a4-page-margin) min(var(--a4-page-margin), 24%);
   }
 
-  .note-paper-guide {
+  .note-paper-page {
     position: absolute;
     left: 0;
     right: 0;
-    height: 0;
     pointer-events: none;
-    border-top: 1px dashed var(--outline);
+    background: var(--surface-sheet);
+    border: 1px solid var(--outline-subtle);
+    border-radius: 8px;
+    box-shadow: 0 4px 22px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
   }
 
-  .note-paper-guide:first-child {
+  .note-paper-content .note-page-break {
+    display: block;
+    width: 100%;
+    padding: 0;
+    margin: 0;
     border: 0;
+    font-size: 0;
+    line-height: 0;
+    background: transparent;
+    pointer-events: none;
+    user-select: none;
+  }
+
+  .note-pagination-measuring .note-page-break {
+    display: none;
   }
 
   .note-paper-page-number {
@@ -16576,7 +16593,7 @@ html[data-theme='dark'] .finanze-view {
     text-align: center;
   }
 
-  html[data-theme='dark'] .note-paper {
+  html[data-theme='dark'] .note-paper-page {
     box-shadow: 0 6px 26px rgba(0, 0, 0, 0.28), 0 1px 3px rgba(0, 0, 0, 0.18);
   }
 

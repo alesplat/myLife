@@ -74,6 +74,7 @@ import { SelectionAiBubble } from './SelectionAiBubble';
 import { ScrollJumpButton } from './ScrollJumpButton';
 import { htmlToPlainText } from '../services/aiService';
 import { isTauriRuntime } from '../services/backend';
+import { NotePagination, observeNotePagination, type PaperPage } from '../extensions/NotePagination';
 import { hasSyncedDateBlock, normalizeHtmlForEditorCompare } from '../utils/dateBlockSync';
 import { resolveCalendarBadge } from '../utils/calendarBadge';
 import type { CalendarEvent, GoogleCalendarInfo, Note, Section } from '../types';
@@ -389,7 +390,7 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
   }, []);
 
   const editor = useEditor({
-    extensions: EDITOR_EXTENSIONS,
+    extensions: [...EDITOR_EXTENSIONS, NotePagination],
     editorProps: {
       attributes: {
         autocapitalize: 'sentences',
@@ -431,22 +432,11 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
     },
   });
   editorInstanceRef.current = editor;
-  const [paperPageCount, setPaperPageCount] = useState(1);
+  const [paperPages, setPaperPages] = useState<PaperPage[]>([{ top: 0, height: 1123 }]);
 
   useLayoutEffect(() => {
     if (!editor || editor.isDestroyed || isMobileViewport) return;
-    const content = editor.view.dom;
-    const measurePages = () => {
-      const height = content.offsetHeight;
-      const pageHeight = Number.parseFloat(getComputedStyle(content).getPropertyValue('--a4-page-min-height'));
-      if (height > 0 && pageHeight > 0) {
-        setPaperPageCount(Math.max(1, Math.ceil((height + 2) / pageHeight)));
-      }
-    };
-    measurePages();
-    const observer = new ResizeObserver(measurePages);
-    observer.observe(content);
-    return () => observer.disconnect();
+    return observeNotePagination(editor, setPaperPages);
   }, [editor, isMobileViewport]);
 
   useEffect(() => {
@@ -1447,17 +1437,17 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
         <NoteTypographyContext.Provider value={noteTypography}>
           <div
             className="note-paper"
-            style={{ '--note-page-count': paperPageCount } as React.CSSProperties}
+            style={{ '--note-paper-height': `${paperPages[paperPages.length - 1].top + paperPages[paperPages.length - 1].height}px` } as React.CSSProperties}
             onClick={(event) => {
               if (event.target === event.currentTarget) editor?.commands.focus('end');
             }}
           >
-            {!isMobileViewport && Array.from({ length: paperPageCount }, (_, index) => (
+            {!isMobileViewport && paperPages.map((page, index) => (
               <div
                 key={index}
-                className="note-paper-guide"
+                className="note-paper-page"
                 aria-hidden="true"
-                style={{ top: `calc(var(--a4-page-min-height) * ${index})` }}
+                style={{ top: page.top, height: page.height }}
               >
                 <span className="note-paper-page-number">{index + 1}</span>
               </div>
