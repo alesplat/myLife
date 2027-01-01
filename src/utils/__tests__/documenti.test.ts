@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { PDFDocument } from 'pdf-lib';
 import {
   ensurePdfExtension,
@@ -8,7 +8,11 @@ import {
   type PdfAnnotation,
 } from '../documentiEngine';
 import { exportAnnotatedPdf } from '../documentiPdfExport';
-import { mergeDriveUiSettings } from '../../services/webOAuth';
+import {
+  DriveSyncError,
+  mergeDriveUiSettings,
+  webListGoogleDriveFolders,
+} from '../../services/webOAuth';
 import type { UiSettings } from '../../types';
 
 // Minimal valid 1x1 transparent PNG
@@ -307,5 +311,47 @@ describe('mergeDriveUiSettings with Documenti & section visibility', () => {
     const merged = mergeDriveUiSettings(baseSettings, remoteSettings, false);
     expect(merged.documentiData?.savedImages).toHaveLength(2);
     expect(merged.environments[0].preferences?.hideFinanzeSection).toBe(true);
+  });
+
+  it('maps Google Drive HTTP 403 requested spaces error to DriveSyncError permission', async () => {
+    localStorage.setItem(
+      'giorno_web_google_token_v1',
+      JSON.stringify({
+        accessToken: 'appdata-only-token',
+        expiresAt: Date.now() + 3600_000,
+        email: 'user@example.com',
+      })
+    );
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 403,
+            message: 'The granted scopes do not give access to all of the requested spaces.',
+            errors: [
+              {
+                message: 'The granted scopes do not give access to all of the requested spaces.',
+                domain: 'global',
+                reason: 'forbidden',
+              },
+            ],
+          },
+        }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    try {
+      let caught: unknown;
+      try {
+        await webListGoogleDriveFolders('', '', 'root', '');
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(DriveSyncError);
+      expect((caught as DriveSyncError).kind).toBe('permission');
+    } finally {
+      fetchSpy.mockRestore();
+      localStorage.removeItem('giorno_web_google_token_v1');
+    }
   });
 });

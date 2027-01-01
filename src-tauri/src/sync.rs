@@ -113,7 +113,15 @@ async fn send_drive(
             let body = res.text().await.map_err(|_| temporary.clone())?.to_lowercase();
             if body.contains("ratelimitexceeded") {
                 Err(temporary)
-            } else if body.contains("access_token_scope_insufficient") || body.contains("insufficientpermissions") {
+            } else if body.contains("access_token_scope_insufficient")
+                || body.contains("insufficientpermissions")
+                || body.contains("insufficientfilepermissions")
+                || body.contains("insufficient authentication scopes")
+                || body.contains("granted scopes do not give access")
+                || body.contains("requested spaces")
+                || body.contains("permission_denied")
+                || body.contains("appnotauthorizedtofile")
+            {
                 Err("MYLIFE_DRIVE_PERMISSION".into())
             } else {
                 Err("Google Drive ha negato la richiesta (HTTP 403).".into())

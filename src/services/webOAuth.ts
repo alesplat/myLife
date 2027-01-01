@@ -87,8 +87,15 @@ async function checkDriveResponse(response: Response, operation: string): Promis
     if (/rateLimitExceeded|userRateLimitExceeded|sharingRateLimitExceeded/i.test(body)) {
       throw temporaryDriveError(response);
     }
-    if (/ACCESS_TOKEN_SCOPE_INSUFFICIENT|insufficientPermissions/i.test(body)) {
-      throw new DriveSyncError('permission', 'Autorizzazione Google Drive mancante. Consenti l’accesso a Drive per sincronizzare.');
+    if (
+      /ACCESS_TOKEN_SCOPE_INSUFFICIENT|insufficientPermissions|insufficientFilePermissions|insufficient authentication scopes|granted scopes do not give access|requested spaces|PERMISSION_DENIED|appNotAuthorizedToFile/i.test(
+        body
+      )
+    ) {
+      throw new DriveSyncError(
+        'permission',
+        'Autorizzazione Google Drive mancante. Consenti l’accesso a Drive per continuare.'
+      );
     }
   }
   if (response.status === 404) {
