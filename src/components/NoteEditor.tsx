@@ -73,6 +73,7 @@ import { AiAssistButton } from './AiAssistButton';
 import { SelectionAiBubble } from './SelectionAiBubble';
 import { ScrollJumpButton } from './ScrollJumpButton';
 import { htmlToPlainText } from '../services/aiService';
+import { isTauriRuntime } from '../services/backend';
 import { hasSyncedDateBlock, normalizeHtmlForEditorCompare } from '../utils/dateBlockSync';
 import { resolveCalendarBadge } from '../utils/calendarBadge';
 import type { CalendarEvent, GoogleCalendarInfo, Note, Section } from '../types';
@@ -200,6 +201,50 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
   const [headerMenu, setHeaderMenu] = useState<'move' | 'copy' | 'export' | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [mobileHeaderActionsOpen, setMobileHeaderActionsOpen] = useState(false);
+  const ownsBrowserFullscreen = useRef(false);
+
+  const closeFullscreen = useCallback(() => {
+    setIsFullscreen(false);
+    if (!ownsBrowserFullscreen.current) return;
+    ownsBrowserFullscreen.current = false;
+    if (document.fullscreenElement === document.documentElement) {
+      void document.exitFullscreen().catch(() => {});
+    }
+  }, []);
+
+  const openFullscreen = () => {
+    setIsFullscreen(true);
+    const root = document.documentElement;
+    if (isTauriRuntime() || !document.fullscreenEnabled || document.fullscreenElement || !root.requestFullscreen) return;
+    ownsBrowserFullscreen.current = true;
+    // Keep the entire app in fullscreen so note dialogs and portaled tools also remain visible.
+    void root.requestFullscreen().then(() => {
+      if (!ownsBrowserFullscreen.current && document.fullscreenElement === root) {
+        return document.exitFullscreen();
+      }
+    }).catch(() => {
+      ownsBrowserFullscreen.current = false;
+    });
+  };
+
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      if (ownsBrowserFullscreen.current && !document.fullscreenElement) {
+        ownsBrowserFullscreen.current = false;
+        setIsFullscreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+      if (ownsBrowserFullscreen.current) {
+        ownsBrowserFullscreen.current = false;
+        if (document.fullscreenElement === document.documentElement) {
+          void document.exitFullscreen().catch(() => {});
+        }
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!isFullscreen) return;
@@ -213,11 +258,11 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
       ) {
         return;
       }
-      setIsFullscreen(false);
+      closeFullscreen();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [isFullscreen, openMenu, headerMenu, mobileHeaderActionsOpen]);
+  }, [isFullscreen, openMenu, headerMenu, mobileHeaderActionsOpen, closeFullscreen]);
   const [mobileToolsExpanded, setMobileToolsExpanded] = useState(false);
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 768px)').matches : false
@@ -386,6 +431,23 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
     },
   });
   editorInstanceRef.current = editor;
+  const [paperPageCount, setPaperPageCount] = useState(1);
+
+  useLayoutEffect(() => {
+    if (!editor || editor.isDestroyed || isMobileViewport) return;
+    const content = editor.view.dom;
+    const measurePages = () => {
+      const height = content.offsetHeight;
+      const pageHeight = Number.parseFloat(getComputedStyle(content).getPropertyValue('--a4-page-min-height'));
+      if (height > 0 && pageHeight > 0) {
+        setPaperPageCount(Math.max(1, Math.ceil((height + 2) / pageHeight)));
+      }
+    };
+    measurePages();
+    const observer = new ResizeObserver(measurePages);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [editor, isMobileViewport]);
 
   useEffect(() => {
     const onHide = () => flushPendingHtml();
@@ -595,7 +657,7 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
       {isFullscreen && (
         <div
           className="editor-fullscreen-backdrop"
-          onClick={() => setIsFullscreen(false)}
+          onClick={closeFullscreen}
           aria-hidden="true"
         />
       )}
@@ -611,7 +673,10 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
               <button
                 type="button"
                 className="mobile-back-btn"
-                onClick={onMobileBack}
+                onClick={() => {
+                  if (isFullscreen) closeFullscreen();
+                  onMobileBack();
+                }}
                 title="Torna all'elenco note"
               >
                 <ChevronLeft size={15} />
@@ -967,7 +1032,7 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
               onClick={() => {
                 setHeaderMenu(null);
                 setMobileHeaderActionsOpen(false);
-                setIsFullscreen(false);
+                closeFullscreen();
                 onRequestDeleteNote(note);
               }}
             >
@@ -983,7 +1048,8 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
               onClick={() => {
                 setHeaderMenu(null);
                 setMobileHeaderActionsOpen(false);
-                setIsFullscreen((v) => !v);
+                if (isFullscreen) closeFullscreen();
+                else openFullscreen();
               }}
             >
               {isFullscreen ? (
@@ -1379,7 +1445,25 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
         }
       >
         <NoteTypographyContext.Provider value={noteTypography}>
-          <EditorContent editor={editor} />
+          <div
+            className="note-paper"
+            style={{ '--note-page-count': paperPageCount } as React.CSSProperties}
+            onClick={(event) => {
+              if (event.target === event.currentTarget) editor?.commands.focus('end');
+            }}
+          >
+            {!isMobileViewport && Array.from({ length: paperPageCount }, (_, index) => (
+              <div
+                key={index}
+                className="note-paper-guide"
+                aria-hidden="true"
+                style={{ top: `calc(var(--a4-page-min-height) * ${index})` }}
+              >
+                <span className="note-paper-page-number">{index + 1}</span>
+              </div>
+            ))}
+            <EditorContent editor={editor} className="note-paper-content" />
+          </div>
         </NoteTypographyContext.Provider>
         <SelectionAiBubble
           editor={editor}
