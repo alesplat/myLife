@@ -1,3 +1,4 @@
+import { parseGoogleEventId } from '../utils/googleEventIdentity';
 import type { NoteLayoutMode } from '../utils/noteOutline';
 import { M3Select } from './M3Select';
 import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
@@ -218,6 +219,8 @@ function matchesCalendarFilter(ev: CalendarEvent | null | undefined, filter: str
   if (filter.startsWith('cal:')) {
     const targetCalId = filter.slice(4);
     if (ev.calendarId) return ev.calendarId === targetCalId;
+    const full = parseGoogleEventId(ev.id);
+    if (full) return full.calendarId === targetCalId;
     if (targetCalId === 'ms_teams') return ev.id.startsWith('teams_');
     if (targetCalId === 'primary') {
       return ev.id.startsWith('gcal_') && !ev.id.slice(5).includes('_');
@@ -3689,8 +3692,8 @@ interface ConfirmModalProps {
   secondaryLabel?: string;
   danger?: boolean;
   onCancel: () => void;
-  onConfirm: () => void;
-  onSecondary?: () => void;
+  onConfirm: () => void | Promise<void>;
+  onSecondary?: () => void | Promise<void>;
 }
 
 export const ConfirmModal: React.FC<ConfirmModalProps> = ({
@@ -3703,12 +3706,32 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   onConfirm,
   onSecondary,
 }) => {
+  const runningRef = useRef(false);
+  const [running, setRunning] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const cancel = () => { if (!runningRef.current) onCancel(); };
+  const run = async (action: () => void | Promise<void>) => {
+    if (runningRef.current) return;
+    runningRef.current = true;
+    setRunning(true);
+    setError(null);
+    try {
+      await action();
+      onCancel();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure || 'Operazione non riuscita.'));
+    } finally {
+      runningRef.current = false;
+      setRunning(false);
+    }
+  };
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !e.defaultPrevented) {
         e.preventDefault();
         e.stopPropagation();
-        onCancel();
+        if (!runningRef.current) onCancel();
       }
     };
     document.addEventListener('keydown', onKey);
@@ -3716,7 +3739,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   }, [onCancel]);
 
   return (
-    <div className="modal-overlay" onClick={onCancel}>
+    <div className="modal-overlay" onClick={cancel}>
       <div
         className="modal-card"
         role="dialog"
@@ -3726,13 +3749,14 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
       >
         <div className="modal-header">
           <h2 className="modal-title">{title}</h2>
-          <button type="button" className="icon-btn-sm" aria-label="Chiudi" onClick={onCancel}>
+          <button type="button" className="icon-btn-sm" aria-label="Chiudi" disabled={running} onClick={cancel}>
             <X size={16} />
           </button>
         </div>
         <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
           {message}
         </p>
+        {error && <p role="alert" style={{ color: 'var(--danger)', fontSize: 13 }}>{error}</p>}
         <div
           style={{
             display: 'flex',
@@ -3742,17 +3766,15 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
             marginTop: 6,
           }}
         >
-          <button type="button" className="pill-btn" onClick={onCancel}>
+          <button type="button" className="pill-btn" disabled={running} onClick={cancel}>
             Annulla
           </button>
           {secondaryLabel && onSecondary && (
             <button
               type="button"
               className="pill-btn tonal"
-              onClick={() => {
-                onCancel();
-                onSecondary();
-              }}
+              disabled={running}
+              onClick={() => void run(onSecondary)}
             >
               {secondaryLabel}
             </button>
@@ -3761,12 +3783,10 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
             type="button"
             className="pill-btn primary"
             style={danger ? { background: 'var(--danger)', color: '#fff' } : undefined}
-            onClick={() => {
-              onCancel();
-              onConfirm();
-            }}
+            disabled={running}
+            onClick={() => void run(onConfirm)}
           >
-            {confirmLabel}
+            {running ? 'Operazione in corso…' : confirmLabel}
           </button>
         </div>
       </div>

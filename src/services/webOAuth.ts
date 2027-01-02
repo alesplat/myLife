@@ -1,3 +1,4 @@
+import { googleEventId } from '../utils/googleEventIdentity';
 import type {
   CalendarEvent,
   GoogleCalendarInfo,
@@ -86,10 +87,33 @@ function temporaryDriveError(response?: Response): DriveSyncError {
   );
 }
 
+const DRIVE_REQUEST_TIMEOUT_MS = 60_000;
+
 async function fetchForDrive(url: string, init?: RequestInit): Promise<Response> {
+  // Keep the timeout signal active through body consumption (not just until
+  // response headers arrive), and respect a caller's shorter timeout/abort.
+  const timeoutMs = /\/upload\/|[?&]alt=media(?:&|$)/.test(url) ? 180_000 : DRIVE_REQUEST_TIMEOUT_MS;
+  const parentSignal = init?.signal;
+  let signal: AbortSignal;
+  let cleanup: (() => void) | undefined;
+  if (typeof AbortSignal.timeout === 'function' && (!parentSignal || typeof AbortSignal.any === 'function')) {
+    const timeout = AbortSignal.timeout(timeoutMs);
+    signal = parentSignal ? AbortSignal.any([parentSignal, timeout]) : timeout;
+  } else {
+    // Older WebViews still support AbortController even without the static helpers.
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    const timer = setTimeout(abort, timeoutMs);
+    cleanup = () => { clearTimeout(timer); parentSignal?.removeEventListener('abort', abort); };
+    controller.signal.addEventListener('abort', cleanup, { once: true });
+    if (parentSignal?.aborted) abort();
+    else parentSignal?.addEventListener('abort', abort, { once: true });
+    signal = controller.signal;
+  }
   try {
-    return await fetch(url, init);
+    return await fetch(url, { ...init, signal });
   } catch {
+    cleanup?.();
     throw temporaryDriveError();
   }
 }
@@ -2219,10 +2243,7 @@ export async function webFetchCalendarEventsWithMeta(
               if (!startParsed.dateIso || startParsed.dateIso < startIso || startParsed.dateIso > endIso) continue;
               const endParsed = formatGcalDateTimeLocal(endRaw);
               const isAllDay = startRaw.length === 10;
-              const eventId =
-                cal.id === 'primary'
-                  ? `gcal_${item.id}`
-                  : `gcal_${cal.id.slice(0, 10)}_${item.id}`;
+              const eventId = googleEventId(cal.id, item.id);
               const fromDesc = parsePeopleFromDescription(item.description);
               const rawGcalAtt: Array<{ displayName?: string; email?: string; optional?: boolean }> =
                 item.attendees || [];
@@ -2594,7 +2615,7 @@ export async function webDeleteAppDataPdf(
       `https://www.googleapis.com/drive/v3/files/${entry.id}`,
       'Rimozione PDF sincronizzato',
       { method: 'DELETE' }
-    ).catch(() => {});
+    );
   }
 }
 

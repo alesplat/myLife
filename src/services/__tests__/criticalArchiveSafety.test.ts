@@ -8,6 +8,8 @@ const store = vi.hoisted(() => ({
   fail: false,
   pdfs: [] as StoredDocumentPdf[],
   markUploaded: vi.fn(),
+  markDeleted: vi.fn(),
+  queueDeletion: vi.fn(),
 }));
 
 vi.mock('../webNoteStore', () => ({
@@ -32,9 +34,11 @@ vi.mock('../../utils/documentiPdfStorage', () => ({
   clearAllDocumentPdfBytes: vi.fn(),
   listPendingDocumentPdfs: async () => store.pdfs,
   markDocumentPdfUploaded: store.markUploaded,
+  markDocumentPdfDeleted: store.markDeleted,
+  queueDocumentPdfDeletion: store.queueDeletion,
 }));
 
-import { backend } from '../backend';
+import { backend, UI_SETTINGS_SAVE_FAILED_EVENT } from '../backend';
 
 const timestamp = '2026-01-01T12:00:00.000Z';
 const makeNote = (id: string, deleted = false): Note => ({
@@ -48,6 +52,8 @@ describe('Critical archive operations', () => {
     store.pdfs = [];
     vi.restoreAllMocks();
     store.markUploaded.mockClear();
+    store.markDeleted.mockClear();
+    store.queueDeletion.mockClear();
   });
 
   it('does not purge the source when the destination disappeared', async () => {
@@ -106,4 +112,66 @@ describe('Critical archive operations', () => {
     expect(store.markUploaded).toHaveBeenCalledWith(pdf);
     expect((await backend.loadUiSettings()).documentiData?.savedDocuments.filter((doc) => doc.id === meta.id)).toHaveLength(1);
   });
+  it('keeps an environment and its notes if the atomic deletion fails', async () => {
+    const envId = 'env-medium-delete';
+    const current = await backend.loadUiSettings();
+    backend.patchUiSettings({ environments: [...current.environments, { id: envId, name: 'Test' }] });
+    await backend.loadUiSettings();
+    const note = await backend.upsertNote({ ...makeNote('env-delete-note'), environmentId: envId });
+    store.fail = true;
+    await expect(backend.deleteWorkspaceEnvironment(envId, [], [note.id], envId)).rejects.toThrow();
+    store.fail = false;
+    expect((await backend.loadUiSettings()).environments.some((e) => e.id === envId)).toBe(true);
+    expect((await backend.listAllNotes()).some((n) => n.id === note.id)).toBe(true);
+    await backend.deleteWorkspaceEnvironment(envId, [], [note.id], envId);
+    expect((await backend.loadUiSettings()).environments.some((e) => e.id === envId)).toBe(false);
+    expect((await backend.listAllNotes()).some((n) => n.id === note.id)).toBe(false);
+  });
+
+  it('rejects deleting an environment that gained a note after confirmation', async () => {
+    const envId = 'env-changed-after-confirm';
+    const current = await backend.loadUiSettings();
+    backend.patchUiSettings({ environments: [...current.environments, { id: envId, name: 'Concurrent' }] });
+    await backend.loadUiSettings();
+    await backend.upsertNote({ ...makeNote('new-env-note'), environmentId: envId });
+    await expect(backend.deleteWorkspaceEnvironment(envId, [], [], envId)).rejects.toThrow('cambiato');
+    expect((await backend.loadUiSettings()).environments.some((env) => env.id === envId)).toBe(true);
+  });
+
+  it('rejects transferred content against a stale source revision', async () => {
+    const original = await backend.upsertNote(makeNote('medium-transfer-source'));
+    await backend.patchNote(original.id, { contentHtml: '<p>newer</p>' });
+    await expect(backend.saveTransferredContent([], [{ ...original, contentHtml: '<p>stale</p>' }], {
+      sections: [], notes: [[original.id, original.updatedAt]],
+    })).rejects.toThrow('cambiata');
+    expect((await backend.listAllNotes()).find((n) => n.id === original.id)?.contentHtml).toBe('<p>newer</p>');
+  });
+
+  it('rolls back optimistic preferences and notifies the UI when the disk write fails', async () => {
+    const before = await backend.loadUiSettings();
+    const failure = new Promise<Event>((resolve) => window.addEventListener(UI_SETTINGS_SAVE_FAILED_EVENT, resolve, { once: true }));
+    store.fail = true;
+    const target = before.sidebarWidth === 240 ? 280 : 240;
+    backend.patchUiSettings({ sidebarWidth: target });
+    expect(backend.getUiSettings().sidebarWidth).toBe(target);
+    await failure;
+    store.fail = false;
+    expect(backend.getUiSettings().sidebarWidth).toBe(before.sidebarWidth);
+    expect((await backend.loadUiSettings()).sidebarWidth).toBe(before.sidebarWidth);
+  });
+
+  it('does not drop a pending PDF deletion on Drive failure and retries it', async () => {
+    const meta = { id: 'pdf-delete-medium', name: 'deleted.pdf', sizeBytes: 3, pageCount: 1, annotations: [], createdAt: timestamp, updatedAt: timestamp };
+    await backend.saveImportedDocumentMeta(meta);
+    const pending = { id: meta.id, name: meta.name, updatedAt: 1, sizeBytes: 3, data: Uint8Array.of(1,2,3).buffer, pendingDelete: true };
+    store.pdfs = [pending];
+    const remove = vi.spyOn(backend, 'deleteDocumentPdfFromSync').mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(undefined);
+    await expect(backend.flushPendingDocumentPdfs()).rejects.toThrow('offline');
+    expect(store.markDeleted).not.toHaveBeenCalled();
+    expect((await backend.loadUiSettings()).documentiData?.savedDocuments.find((doc) => doc.id === meta.id)?.deleted).toBe(true);
+    await backend.flushPendingDocumentPdfs();
+    expect(remove).toHaveBeenCalledTimes(2);
+    expect(store.markDeleted).toHaveBeenCalledWith(pending);
+  });
+
 });

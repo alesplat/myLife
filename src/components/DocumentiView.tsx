@@ -32,7 +32,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import { backend, type GoogleDriveUploadResult } from '../services/backend';
+import { backend, UI_SETTINGS_SAVE_FAILED_EVENT, type GoogleDriveUploadResult } from '../services/backend';
 import { createId } from '../utils/createId';
 import {
   ensurePdfExtension,
@@ -55,7 +55,6 @@ import {
   type PdfTextAnnotation,
 } from '../utils/documentiEngine';
 import {
-  deleteDocumentPdfBytes,
   loadDocumentPdfBytes,
   saveDocumentPdfBytes,
 } from '../utils/documentiPdfStorage';
@@ -68,6 +67,7 @@ export interface DocumentiViewProps {
   data: DocumentiSyncedData;
   onChangeData: (next: DocumentiSyncedData) => void;
   onImportDocument: (meta: DocumentiSavedDocumentMeta) => Promise<DocumentiSyncedData>;
+  onDeleteDocument: (docId: string) => Promise<DocumentiSyncedData>;
   googleConnected: boolean;
   onAuthorizeDrive: () => Promise<boolean>;
   onNotify?: (message: string) => void;
@@ -924,6 +924,7 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
   data,
   onChangeData,
   onImportDocument,
+  onDeleteDocument,
   googleConnected,
   onAuthorizeDrive,
   onNotify,
@@ -985,6 +986,8 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
   // Export / Drive / Confirm state
   const [exportingPdf, setExportingPdf] = useState<boolean>(false);
   const [showDriveModal, setShowDriveModal] = useState<boolean>(false);
+  const deletingDocumentRef = useRef(false);
+  const [deletingDocument, setDeletingDocument] = useState(false);
   const [confirmDeleteDoc, setConfirmDeleteDoc] = useState<{
     id: string;
     name: string;
@@ -1024,6 +1027,27 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
       }
     };
   }, [pdfDoc]);
+
+  useEffect(() => {
+    const rollback = (event: Event) => {
+      const keys = (event as CustomEvent<{ keys?: string[] }>).detail?.keys;
+      if (!keys?.includes('documentiData')) return;
+      const restored = backend.getUiSettings().documentiData;
+      if (restored) dataRef.current = restored;
+      const current = sessionRef.current;
+      if (!current?.persisted) return;
+      const saved = restored?.savedDocuments.find((doc) => doc.id === current.id && !doc.deleted);
+      if (saved) {
+        setAnnotations(saved.annotations || []);
+        setUndoStack([]);
+        setRedoStack([]);
+        setSelectedAnnId(null);
+        setEditingTextId(null);
+      }
+    };
+    window.addEventListener(UI_SETTINGS_SAVE_FAILED_EVENT, rollback);
+    return () => window.removeEventListener(UI_SETTINGS_SAVE_FAILED_EVENT, rollback);
+  }, []);
 
   const updateSyncedData = useCallback(
     (next: DocumentiSyncedData) => {
@@ -1310,23 +1334,20 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
 
   const executeDeleteDocument = useCallback(
     async (target: { id: string; name: string; persisted: boolean }) => {
-      setConfirmDeleteDoc(null);
-      if (target.persisted) {
-        await deleteDocumentPdfBytes(target.id);
-        const now = new Date().toISOString();
-        const nextDocs = dataRef.current.savedDocuments.map((d) =>
-          d.id === target.id
-            ? { ...d, annotations: [], deleted: true, deletedAt: now, updatedAt: now }
-            : d
-        );
-        updateSyncedData({
-          ...dataRef.current,
-          updatedAt: now,
-          savedDocuments: nextDocs,
-        });
-        if (googleConnected) {
-          void backend.deleteDocumentPdfFromSync(target.id).catch(() => {});
+      if (deletingDocumentRef.current) return;
+      deletingDocumentRef.current = true;
+      setDeletingDocument(true);
+      try {
+        if (target.persisted) {
+          dataRef.current = await onDeleteDocument(target.id);
         }
+        setConfirmDeleteDoc(null);
+      } catch (error) {
+        onNotify?.(error instanceof Error ? error.message : 'Eliminazione del PDF non riuscita.');
+        return;
+      } finally {
+        deletingDocumentRef.current = false;
+        setDeletingDocument(false);
       }
       if (sessionRef.current?.id === target.id) {
         setSession(null);
@@ -1340,11 +1361,11 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
       }
       onNotify?.(
         target.persisted
-          ? `«${target.name}» eliminato dalla memoria.`
+          ? `«${target.name}» rimosso localmente. Eliminazione da Drive in attesa di sincronizzazione.`
           : `«${target.name}» rimosso.`
       );
     },
-    [googleConnected, updateSyncedData, onNotify]
+    [onDeleteDocument, onNotify]
   );
 
   // Annotation handlers
@@ -2546,7 +2567,7 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
 
       {/* Delete PDF Confirmation Dialog */}
       {confirmDeleteDoc && (
-        <div className="modal-overlay" onClick={() => setConfirmDeleteDoc(null)}>
+        <div className="modal-overlay" onClick={() => { if (!deletingDocumentRef.current) setConfirmDeleteDoc(null); }}>
           <div
             className="modal-card"
             role="dialog"
@@ -2567,6 +2588,7 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
                 type="button"
                 className="pill-btn"
                 onClick={() => setConfirmDeleteDoc(null)}
+                disabled={deletingDocument}
               >
                 Annulla
               </button>
@@ -2574,6 +2596,7 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
                 type="button"
                 className="pill-btn danger"
                 onClick={() => void executeDeleteDocument(confirmDeleteDoc)}
+                disabled={deletingDocument}
               >
                 <Trash2 size={14} />
                 {confirmDeleteDoc.persisted ? 'Elimina definitivamente' : 'Chiudi e cancella'}

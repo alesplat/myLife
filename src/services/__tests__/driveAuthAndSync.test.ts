@@ -375,4 +375,22 @@ describe('Google OAuth permanent session & Drive sync resilience', () => {
     expect(getStoredWebSession('google')).toBeNull();
   });
 
+  it('aborts a stalled Drive request and reports a retryable error', async () => {
+    seedSession({ expiresAt: Date.now() + 3600_000 });
+    const ctrl = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(ctrl.signal);
+    let started: (() => void) | undefined;
+    const waitForFetch = new Promise<void>((resolve) => { started = resolve; });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('Timed out', 'AbortError')), { once: true });
+      started?.();
+    }));
+    const check = webCheckRemoteDriveModifiedTime(CLIENT_ID, WORKER_URL);
+    const outcome = expect(check).rejects.toMatchObject({ kind: 'temporary' });
+    await waitForFetch;
+    ctrl.abort();
+    await outcome;
+    expect(timeout).toHaveBeenCalledWith(60_000);
+  });
+
 });

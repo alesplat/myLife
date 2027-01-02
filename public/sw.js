@@ -1,5 +1,5 @@
 const CACHE_PREFIX = `mylife-pwa:${self.registration.scope}:`;
-const CACHE_NAME = `${CACHE_PREFIX}51`;
+const CACHE_NAME = `${CACHE_PREFIX}52`;
 const ASSETS_PREFIX = new URL('./assets/', self.registration.scope).href;
 const DEV_SCOPE_PREFIX = new URL('./dev/', self.registration.scope).href;
 const MAX_CACHED_ASSETS = 80;
@@ -110,13 +110,11 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  const isHtmlNav =
-    event.request.mode === 'navigate' ||
-    url.pathname.endsWith('/') ||
-    url.pathname.endsWith('/index.html');
-
-  if (isHtmlNav) {
-    const shellKey = new URL('./index.html', self.registration.scope);
+  const shellKey = new URL('./index.html', self.registration.scope);
+  const scopeUrl = new URL('./', self.registration.scope);
+  const isShellRoute = url.pathname === scopeUrl.pathname || url.pathname === shellKey.pathname;
+  if (isShellRoute && (event.request.mode === 'navigate' ||
+      url.pathname.endsWith('/') || url.pathname.endsWith('/index.html'))) {
     event.respondWith(
       caches.open(CACHE_NAME).then(async (cache) => {
         const cachedShell = await cache.match(shellKey);
@@ -126,7 +124,9 @@ self.addEventListener('fetch', (event) => {
           credentials: 'same-origin',
         })
           .then((res) => {
-            if (res && res.status === 200 && (res.type === 'basic' || res.type === 'cors')) {
+            if (res && res.status === 200 && (res.type === 'basic' || res.type === 'cors') &&
+                !res.redirected && new URL(res.url || event.request.url).pathname === url.pathname &&
+                (res.headers.get('content-type') || '').toLowerCase().includes('text/html')) {
               const resForCache = res.clone();
               const resForInspect = res.clone();
               event.waitUntil(
@@ -135,6 +135,8 @@ self.addEventListener('fetch', (event) => {
                     ? await cachedShell.clone().text().catch(() => '')
                     : '';
                   const nextHtml = await resForInspect.text().catch(() => '');
+                  // Only the actual app shell may replace the offline entrypoint.
+                  if (!nextHtml.includes('id="root"') || !extractAssetUrls(nextHtml).length) return;
                   await cache.put(shellKey, resForCache);
                   if (nextHtml && prevHtml !== nextHtml) {
                     const nextAssets = extractAssetUrls(nextHtml);

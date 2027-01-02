@@ -1,3 +1,4 @@
+import { migrateGoogleEventIdentities } from '../utils/googleEventIdentity';
 import type { CalendarEventLookup } from '../utils/calendarCancellation';
 import { SECTION_PALETTES } from '../theme';
 import { invoke } from '@tauri-apps/api/core';
@@ -69,7 +70,7 @@ import {
 } from '../utils/dateBlockSync';
 import { normalizeFinanzeData } from '../utils/finanzeEngine';
 import { drivePdfArchiveName, normalizeDocumentiData, type DocumentiSavedDocumentMeta, type DocumentiSyncedData } from '../utils/documentiEngine';
-import { clearAllDocumentPdfBytes, listPendingDocumentPdfs, markDocumentPdfUploaded } from '../utils/documentiPdfStorage';
+import { clearAllDocumentPdfBytes, listPendingDocumentPdfs, markDocumentPdfUploaded, queueDocumentPdfDeletion, markDocumentPdfDeleted } from '../utils/documentiPdfStorage';
 
 import { createWebNoteStore } from './webNoteStore';
 import { clearAttachmentCache } from './noteAttachments';
@@ -639,14 +640,17 @@ let memSections: Section[] = [];
 let memNotes: Note[] = [];
 let memPurged: PurgedIdsStore = { sections: [], notes: [] };
 let memUiSettings: UiSettings = buildDefaultUiSettings();
+let committedUiSettings: UiSettings = memUiSettings;
 const pendingDesktopUiPatches = new Set<Partial<UiSettings>>();
 let memDirty: DirtyRevisionsStore = emptyDirtyStore();
 let localRevision = 1;
 let lastKnownDriveModifiedTime: string | null = null;
 
-const storageListeners = new Set<() => void>();
+const storageListeners = new Set<() => void | Promise<void>>();
+export const UI_SETTINGS_SAVE_FAILED_EVENT = 'mylife:ui-settings-save-failed';
+export const ARCHIVE_READ_FAILED_EVENT = 'mylife:archive-read-failed';
 
-export function onExternalStorageChange(listener: () => void): () => void {
+export function onExternalStorageChange(listener: () => void | Promise<void>): () => void {
   storageListeners.add(listener);
   return () => {
     storageListeners.delete(listener);
@@ -791,6 +795,7 @@ function hydrateUiSettingsMirrorIfNeeded(): void {
   try {
     const rawUi = localStorage.getItem(LS_UI_SETTINGS);
     memUiSettings = normalizeUiSettings(rawUi ? JSON.parse(rawUi) : null);
+    committedUiSettings = memUiSettings;
   } catch {
     memUiSettings = buildDefaultUiSettings();
   }
@@ -819,6 +824,7 @@ function applyArchive(metadata: WebArchiveMetadata, notes: Note[]): void {
   memPurged = metadata.purged;
   memDirty = metadata.dirty;
   memUiSettings = normalizeUiSettings(metadata.uiSettings);
+  committedUiSettings = memUiSettings;
   localRevision = metadata.revision;
   lastSyncedAt = metadata.lastSyncedAt;
   syncedNotes = metadata.syncedNotes ?? {};
@@ -843,6 +849,7 @@ async function refreshWebArchive(): Promise<void> {
     applyArchive(current.state.metadata, current.notes);
     webGeneration = current.state.generation;
   }
+  if (current.state && !current.notes) memUiSettings = committedUiSettings;
   if (!current.state) {
     const notes = readLegacyArray<Note>(LS_NOTES);
     memSections = ensureDefaultGiornata(readLegacyArray<Section>(LS_SECTIONS));
@@ -876,17 +883,12 @@ async function refreshWebArchive(): Promise<void> {
   if (!archiveChannel && typeof BroadcastChannel !== 'undefined') {
     archiveChannel = new BroadcastChannel(`${STORAGE_PREFIX}archive`);
     archiveChannel.onmessage = () => {
-      void readWebArchive().then(() => storageListeners.forEach((listener) => listener()))
-        .catch((error: unknown) => safeReportError(error));
+      void readWebArchive().then(async () => {
+        await Promise.all([...storageListeners].map((listener) => Promise.resolve().then(listener)));
+      }).catch((error: unknown) => {
+        window.dispatchEvent(new CustomEvent(ARCHIVE_READ_FAILED_EVENT, { detail: error }));
+      });
     };
-  }
-}
-
-function safeReportError(error: unknown): void {
-  if (typeof window !== 'undefined' && typeof window.reportError === 'function') {
-    window.reportError(error);
-  } else {
-    console.error(error);
   }
 }
 
@@ -967,6 +969,7 @@ function writeWebArchive<T>(apply: () => T, clear = false): Promise<T> {
         assertWebAccountContext();
         if (await webNoteStore.write(webGeneration, metadata, changed, removed, clear)) {
           webGeneration += 1;
+          committedUiSettings = normalizeUiSettings(metadata.uiSettings);
           archiveChannel?.postMessage(webGeneration);
           return value;
         }
@@ -1028,10 +1031,11 @@ export interface ExtendedSyncResult extends SyncResult {
 
 function replaceSyncedUiSettings(raw: UiSettings, persist = true, previousAiOverride?: string): void {
   const previousAi = previousAiOverride ?? JSON.stringify(memUiSettings.aiPreferences);
+  committedUiSettings = normalizeUiSettings(raw);
   memUiSettings = normalizeUiSettings(
     Object.assign({}, raw, ...pendingDesktopUiPatches, ...pendingWebUiPatches)
   );
-  if (persist) persistUiSettingsMirrors(memUiSettings);
+  if (persist) persistUiSettingsMirrors(committedUiSettings);
   if (typeof window !== 'undefined' && previousAi !== JSON.stringify(memUiSettings.aiPreferences)) {
     window.dispatchEvent(new Event(AI_CONFIG_UPDATED_EVENT));
   }
@@ -1132,7 +1136,6 @@ export const backend = {
       updatedAt: changesGeneralSettings ? nextUpdatedAt(memUiSettings.updatedAt) : memUiSettings.updatedAt,
     });
     memUiSettings = updated;
-    persistUiSettingsMirrors(updated);
     if (isTauriRuntime()) {
       desktopDrivePending = true;
       const optimisticPatch = changesGeneralSettings ? { ...patch, updatedAt: updated.updatedAt } : patch;
@@ -1154,7 +1157,11 @@ export const backend = {
         } finally {
           pendingDesktopUiPatches.delete(optimisticPatch);
         }
-      }).catch((error: unknown) => safeReportError(error));
+      }).catch((error: unknown) => {
+        replaceSyncedUiSettings(committedUiSettings);
+        if ('aiPreferences' in patch) window.dispatchEvent(new Event(AI_CONFIG_UPDATED_EVENT));
+        window.dispatchEvent(new CustomEvent(UI_SETTINGS_SAVE_FAILED_EVENT, { detail: { error, keys: Object.keys(patch) } }));
+      });
     } else {
       const optimisticPatch = changesGeneralSettings ? { ...patch, updatedAt: updated.updatedAt } : patch;
       pendingWebUiPatches.add(optimisticPatch);
@@ -1168,13 +1175,13 @@ export const backend = {
       })
         .then(() => {
           pendingWebUiPatches.delete(optimisticPatch);
-          const merged = normalizeUiSettings(Object.assign({}, memUiSettings, ...pendingWebUiPatches));
-          memUiSettings = merged;
-          persistUiSettingsMirrors(merged);
+          replaceSyncedUiSettings(committedUiSettings);
         })
         .catch((error: unknown) => {
           pendingWebUiPatches.delete(optimisticPatch);
-          safeReportError(error);
+          replaceSyncedUiSettings(committedUiSettings);
+          if ('aiPreferences' in patch) window.dispatchEvent(new Event(AI_CONFIG_UPDATED_EVENT));
+          window.dispatchEvent(new CustomEvent(UI_SETTINGS_SAVE_FAILED_EVENT, { detail: { error, keys: Object.keys(patch) } }));
         });
     }
     return updated;
@@ -1274,10 +1281,69 @@ export const backend = {
     });
   },
 
+  async deleteWorkspaceEnvironment(
+    envId: string,
+    expectedSectionIds: string[],
+    expectedNoteIds: string[],
+    activeId: string
+  ): Promise<UiSettings> {
+    const plan = (sections: Section[], notes: Note[], settings: UiSettings) => {
+      if (settings.environments.length <= 1 || !settings.environments.some((env) => env.id === envId)) {
+        throw new Error('L’ambiente non è più disponibile o è l’ultimo rimasto.');
+      }
+      const sectionIds = new Set(sections.filter((section) =>
+        !section.isDefault && section.id !== 'giornata' && (section.environmentId || DEFAULT_ENVIRONMENT_ID) === envId
+      ).map((section) => section.id));
+      const sectionEnvs = new Map(sections.map((section) => [section.id, section.environmentId || DEFAULT_ENVIRONMENT_ID]));
+      const noteIds = new Set(notes.filter((note) => sectionIds.has(note.sectionId) ||
+        (note.sectionId === 'giornata' ? note.environmentId || DEFAULT_ENVIRONMENT_ID
+          : sectionEnvs.get(note.sectionId) || note.environmentId || DEFAULT_ENVIRONMENT_ID) === envId
+      ).map((note) => note.id));
+      if (sectionIds.size !== expectedSectionIds.length || noteIds.size !== expectedNoteIds.length ||
+          expectedSectionIds.some((id) => !sectionIds.has(id)) || expectedNoteIds.some((id) => !noteIds.has(id))) {
+        throw new Error('Il contenuto dell’ambiente è cambiato. Riapri la conferma di eliminazione.');
+      }
+      const environments = settings.environments.filter((env) => env.id !== envId);
+      const next = normalizeUiSettings({ ...settings, environments,
+        activeEnvironmentId: activeId === envId ? environments[0].id : activeId,
+        updatedAt: nextUpdatedAt(settings.updatedAt),
+      });
+      return { sectionIds, noteIds, next };
+    };
+    if (isTauriRuntime()) {
+      // Retain the environment until all native deletions have succeeded.
+      return enqueueTauriWrite(async () => {
+        const sections = await invoke<Section[]>('list_all_sections');
+        const notes = await invoke<Note[]>('list_all_notes');
+        const settings = normalizeUiSettings(await invoke<UiSettings | null>('get_ui_settings'));
+        const { sectionIds, noteIds, next } = plan(sections, notes, settings);
+        for (const id of sectionIds) await invoke('permanently_delete_section', { sectionId: id });
+        for (const note of notes) if (noteIds.has(note.id) && !sectionIds.has(note.sectionId)) {
+          await invoke('permanently_delete_note', { noteId: note.id });
+        }
+        await invoke('save_ui_settings', { settings: next });
+        desktopDrivePending = true;
+        replaceSyncedUiSettings(next);
+        return next;
+      });
+    }
+    const result = await writeWebArchive(() => {
+      const { sectionIds, noteIds, next } = plan(memSections, memNotes, memUiSettings);
+      memSections = ensureDefaultGiornata(memSections.filter((section) => !sectionIds.has(section.id)));
+      memNotes = memNotes.filter((note) => !noteIds.has(note.id));
+      recordPurgedIds([...sectionIds], [...noteIds]);
+      memUiSettings = next;
+      markUiSettingsDirty();
+      return next;
+    });
+    replaceSyncedUiSettings(result);
+    return result;
+  },
+
   async saveTransferredContent(
     sections: Section[],
     notes: Note[],
-    versions: { sections: [string, string][]; notes: [string, string][] } = { sections: [], notes: [] }
+    versions: { sections: [string, string][]; notes: [string, string][]; environmentIds?: string[] } = { sections: [], notes: [] }
   ): Promise<void> {
     if (isTauriRuntime()) {
       return enqueueTauriWrite(() => invoke<void>('save_transferred_content', {
@@ -1287,7 +1353,8 @@ export const backend = {
     return writeWebArchive(() => {
       const currentSections = new Map(memSections.map((section) => [section.id, section]));
       const currentNotes = new Map(memNotes.map((note) => [note.id, note]));
-      if (versions.sections.some(([id, revision]) => currentSections.get(id)?.updatedAt !== revision) ||
+      if (versions.environmentIds?.some((id) => !memUiSettings.environments.some((env) => env.id === id)) ||
+          versions.sections.some(([id, revision]) => currentSections.get(id)?.updatedAt !== revision) ||
           versions.notes.some(([id, revision]) => currentNotes.get(id)?.updatedAt !== revision)) {
         throw new Error('La selezione è cambiata. Riprova per applicare le modifiche alla versione più recente.');
       }
@@ -2034,9 +2101,48 @@ export const backend = {
     });
   },
 
+  async markSavedDocumentDeleted(docId: string): Promise<DocumentiSyncedData> {
+    const remove = (settings: UiSettings): DocumentiSyncedData => {
+      const current = normalizeDocumentiData(settings.documentiData);
+      const doc = current.savedDocuments.find((item) => item.id === docId);
+      if (!doc || doc.deleted) return current;
+      const now = nextUpdatedAt(doc.updatedAt, current.updatedAt);
+      return { ...current, updatedAt: now, savedDocuments: current.savedDocuments.map((item) =>
+        item.id === docId ? { ...item, annotations: [], deleted: true, deletedAt: now, updatedAt: now } : item) };
+    };
+    if (isTauriRuntime()) {
+      return enqueueTauriWrite(async () => {
+        const settings = normalizeUiSettings(await invoke<UiSettings | null>('get_ui_settings'));
+        const documentiData = remove(settings);
+        const next = { ...settings, documentiData };
+        await invoke('save_ui_settings', { settings: next });
+        desktopDrivePending = true;
+        replaceSyncedUiSettings(next);
+        return documentiData;
+      });
+    }
+    const result = await writeWebArchive(() => {
+      const documentiData = remove(memUiSettings);
+      if (memUiSettings.documentiData?.savedDocuments.some((doc) => doc.id === docId && !doc.deleted)) {
+        memUiSettings = { ...memUiSettings, documentiData };
+        markUiSettingsDirty();
+      }
+      return documentiData;
+    });
+    replaceSyncedUiSettings(committedUiSettings);
+    return result;
+  },
+
+  async queueSavedDocumentDeletion(docId: string): Promise<DocumentiSyncedData> {
+    // The intent survives a reload or failure between the PDF and metadata archives.
+    await queueDocumentPdfDeletion(docId);
+    return this.markSavedDocumentDeleted(docId);
+  },
+
   async recoverPendingDocumentMetadata(): Promise<void> {
     for (const record of await listPendingDocumentPdfs()) {
-      if (record.pendingMetadata) await this.saveImportedDocumentMeta(record.pendingMetadata);
+      if (record.pendingDelete) await this.markSavedDocumentDeleted(record.id);
+      else if (record.pendingMetadata) await this.saveImportedDocumentMeta(record.pendingMetadata);
     }
   },
 
@@ -2047,6 +2153,12 @@ export const backend = {
   async flushPendingDocumentPdfs(): Promise<void> {
     for (const record of await listPendingDocumentPdfs()) {
       assertWebAccountContext();
+      if (record.pendingDelete) {
+        await this.markSavedDocumentDeleted(record.id);
+        await this.deleteDocumentPdfFromSync(record.id);
+        await markDocumentPdfDeleted(record);
+        continue;
+      }
       // Recover an interrupted import: the same IndexedDB record contains both
       // the original PDF and its initial metadata. Existing tombstones win.
       const current = record.pendingMetadata
@@ -2370,6 +2482,30 @@ export const backend = {
     );
   },
 
+  async migrateCalendarEventIds(availableCalendarIds: string[]): Promise<{
+    notes: Note[]; uiSettings: UiSettings; changed: boolean; settingsChanged: boolean;
+  } | null> {
+    // dev is a web PWA. Native clients still emit legacy IDs.
+    if (isTauriRuntime()) return null;
+    const result = await writeWebArchive(() => {
+      const migrated = migrateGoogleEventIdentities(memNotes, memUiSettings, availableCalendarIds);
+      const changedIds = new Set(migrated.changedNotes.map((note) => note.id));
+      if (changedIds.size) {
+        memNotes = sortNotesStable(migrated.notes.map((note) => changedIds.has(note.id)
+          ? { ...note, updatedAt: nextUpdatedAt(note.updatedAt) } : note));
+        markNotesDirty([...changedIds]);
+      }
+      if (migrated.settingsChanged) {
+        memUiSettings = { ...migrated.settings, updatedAt: nextUpdatedAt(memUiSettings.updatedAt) };
+        markUiSettingsDirty();
+      }
+      return { notes: memNotes, uiSettings: memUiSettings,
+        changed: changedIds.size > 0 || migrated.settingsChanged, settingsChanged: migrated.settingsChanged };
+    });
+    if (result.settingsChanged) replaceSyncedUiSettings(committedUiSettings);
+    return result;
+  },
+
   async applyCalendarCancellations(environmentId: string, events: CalendarEvent[]): Promise<Note[]> {
     if (events.length === 0) return [];
 
@@ -2610,6 +2746,7 @@ export const backend = {
       return;
     }
     const cfg = await this.getOAuthConfig();
+    assertWebAccountContext();
     await webDeleteAppDataPdf(cfg.googleClientId, cfg.oauthWorkerUrl || '', docId);
   },
 };

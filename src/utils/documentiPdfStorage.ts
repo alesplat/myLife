@@ -22,6 +22,7 @@ export interface StoredDocumentPdf {
   updatedAt: number;
   data: ArrayBuffer;
   pendingUpload?: boolean;
+  pendingDelete?: boolean;
   pendingMetadata?: DocumentiSavedDocumentMeta;
 }
 
@@ -72,8 +73,17 @@ export async function saveDocumentPdfBytes(
     return await new Promise<boolean>((resolve) => {
       try {
         const tx = db.transaction(STORE_NAME, 'readwrite');
-        tx.objectStore(STORE_NAME).put(record);
-        tx.oncomplete = () => resolve(true);
+        const store = tx.objectStore(STORE_NAME);
+        let saved = false;
+        const req = store.get(id);
+        req.onsuccess = () => {
+          const existing = req.result as StoredDocumentPdf | undefined;
+          if (!existing?.pendingDelete) {
+            store.put(record);
+            saved = true;
+          }
+        };
+        tx.oncomplete = () => resolve(saved);
         tx.onerror = () => resolve(false);
         tx.onabort = () => resolve(false);
       } catch {
@@ -144,7 +154,7 @@ export async function clearAllDocumentPdfBytes(): Promise<void> {
       req.onsuccess = () => {
         const cursor = req.result;
         if (cursor) {
-          if ((cursor.value as StoredDocumentPdf).pendingUpload) {
+          if (cursor.value.pendingUpload || cursor.value.pendingDelete) {
             pending = true;
             tx.abort();
           } else cursor.continue();
@@ -171,7 +181,7 @@ export async function listPendingDocumentPdfs(): Promise<StoredDocumentPdf[]> {
       req.onsuccess = () => {
         const cursor = req.result;
         if (cursor) {
-          if ((cursor.value as StoredDocumentPdf).pendingUpload) records.push(cursor.value as StoredDocumentPdf);
+          if (cursor.value.pendingUpload || cursor.value.pendingDelete) records.push(cursor.value as StoredDocumentPdf);
           cursor.continue();
         }
       };
@@ -192,13 +202,59 @@ export async function markDocumentPdfUploaded(record: StoredDocumentPdf): Promis
       const req = store.get(record.id);
       req.onsuccess = () => {
         const current = req.result as StoredDocumentPdf | undefined;
-        if (current?.updatedAt === record.updatedAt && current.pendingUpload) {
+        if (current?.updatedAt === record.updatedAt && current.pendingUpload && !current.pendingDelete) {
           store.put({ ...current, pendingUpload: false, pendingMetadata: undefined });
         }
       };
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
       tx.onabort = () => reject(tx.error ?? new Error('Salvataggio PDF interrotto.'));
+    });
+  } finally { db.close(); }
+}
+
+// Store the delete intent even when the binary has not been downloaded yet.
+// Preserve any cached bytes until the remote deletion confirms.
+export async function queueDocumentPdfDeletion(id: string): Promise<void> {
+  const db = await openDb();
+  if (!db) throw new Error('Archivio PDF locale non disponibile.');
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.get(id);
+      req.onsuccess = () => {
+        const existing = req.result as StoredDocumentPdf | undefined;
+        store.put({
+          ...(existing ?? { id, name: '', sizeBytes: 0, data: new ArrayBuffer(0) }),
+          updatedAt: Math.max(Date.now(), (existing?.updatedAt ?? 0) + 1),
+          pendingUpload: false,
+          pendingDelete: true,
+          pendingMetadata: undefined,
+        });
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('Eliminazione PDF interrotta.'));
+    });
+  } finally { db.close(); }
+}
+
+export async function markDocumentPdfDeleted(record: StoredDocumentPdf): Promise<void> {
+  const db = await openDb();
+  if (!db) throw new Error('Archivio PDF locale non disponibile.');
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.get(record.id);
+      req.onsuccess = () => {
+        const current = req.result as StoredDocumentPdf | undefined;
+        if (current?.pendingDelete && current.updatedAt === record.updatedAt) store.delete(record.id);
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('Eliminazione PDF interrotta.'));
     });
   } finally { db.close(); }
 }
