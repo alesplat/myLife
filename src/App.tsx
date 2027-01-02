@@ -1,5 +1,4 @@
 import { NoteDisplayContext } from './utils/noteDisplayContext';
-import type { NoteHeadingStyle } from './utils/noteOutline';
 import { BulkActionDialog, bulkCalendarEventKey, type BulkAction, type BulkKind, type BulkSelectionControls } from './components/BulkSelection';
 import { exportRecoveryNote } from './utils/exportNotes';
 import type { CalendarEventLookup } from './utils/calendarCancellation';
@@ -1601,7 +1600,6 @@ export const App: React.FC = () => {
   } = { ...legacyPreferences, ...activeEnvironment.preferences };
 
   const noteLayoutMode = activeEnvironment.preferences?.noteLayoutMode ?? 'document';
-  const noteHeadingStyles = activeEnvironment.preferences?.noteHeadingStyles ?? [];
   useLayoutEffect(() => {
     document.documentElement.dataset.noteLayout = noteLayoutMode;
   }, [noteLayoutMode]);
@@ -1883,10 +1881,6 @@ export const App: React.FC = () => {
     scheduleDriveSync();
   }, [activeEnvironment.id, scheduleDriveSync]);
 
-  const createHeadingStyle = (style: NoteHeadingStyle) => {
-    const current = backend.getUiSettings().environments.find(env => env.id === activeEnvironment.id)?.preferences?.noteHeadingStyles ?? [];
-    updateEnvironmentPreferences({ noteHeadingStyles: [...current.filter(item => item.id !== style.id), style].slice(-50) });
-  };
   const handleToggleTheme = (nextTheme: ThemeMode) => updateEnvironmentPreferences({ theme: nextTheme });
   const handleChangeSurfaceTintMode = (mode: SurfaceTintMode) => updateEnvironmentPreferences({ surfaceTintMode: mode });
   const handleChangeStaticSurfaceColor = (color: StaticSurfaceColor) => updateEnvironmentPreferences({ staticSurfaceColor: color });
@@ -5802,7 +5796,7 @@ export const App: React.FC = () => {
   }
 
   return (
-    <NoteDisplayContext.Provider value={{ layout: noteLayoutMode, headingStyles: noteHeadingStyles, onCreateHeadingStyle: createHeadingStyle }}>
+    <NoteDisplayContext.Provider value={{ layout: noteLayoutMode }}>
     <div
       className="app-shell"
       style={accentVars}

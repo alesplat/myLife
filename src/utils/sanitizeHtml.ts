@@ -111,6 +111,7 @@ const ALLOWED_DATA_ATTRS = new Set([
   'data-highlight-color',
   'data-heading-style',
   'data-heading-name',
+  'data-note-style-presets',
   'data-note-textbox',
   'data-original-order',
   'data-row-height',

@@ -21,27 +21,43 @@ export const DEFAULT_HEADING_STYLES: readonly NoteHeadingStyle[] = [
   { id: 'heading-5', name: 'Titolo 5', level: 5, fontSize: 14, bold: true, italic: false, color: '' },
 ];
 
-export function normalizeHeadingStyles(value: unknown): NoteHeadingStyle[] {
+export interface NoteTextStyle extends Omit<NoteHeadingStyle, 'level'> { level: 0 }
+export type NotePresetStyle = NoteHeadingStyle | NoteTextStyle;
+
+export function defaultNoteStyles(baseFontSize = 13): NotePresetStyle[] {
+  return [{ id: 'text', name: 'Testo', level: 0, fontSize: baseFontSize, bold: false, italic: false, color: '' }, ...DEFAULT_HEADING_STYLES];
+}
+
+/** Persist only overrides of built-in styles, never arbitrary names or levels. */
+export function normalizeNoteStyleOverrides(value: unknown): NotePresetStyle[] {
   if (!Array.isArray(value)) return [];
-  const seen = new Set(DEFAULT_HEADING_STYLES.map(style => style.id));
-  const result: NoteHeadingStyle[] = [];
+  const result = new Map<string, NotePresetStyle>();
+  const defaults = defaultNoteStyles();
   for (const raw of value) {
     if (!raw || typeof raw !== 'object') continue;
-    const style = raw as Partial<NoteHeadingStyle>;
-    if (typeof style.id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(style.id) || seen.has(style.id) ||
-        typeof style.name !== 'string' || !style.name.trim() ||
-        !Number.isInteger(style.level) || Number(style.level) < 1 || Number(style.level) > 5 ||
-        typeof style.fontSize !== 'number' || !Number.isFinite(style.fontSize)) continue;
-    seen.add(style.id);
-    result.push({
-      id: style.id, name: style.name.trim().slice(0, 60), level: style.level as HeadingLevel,
-      fontSize: Math.min(48, Math.max(10, Math.round(style.fontSize))),
-      bold: style.bold !== false, italic: style.italic === true,
+    const style = raw as Partial<NotePresetStyle>;
+    const preset = defaults.find(item => item.id === style.id);
+    if (!preset || typeof style.fontSize !== 'number' || !Number.isFinite(style.fontSize)) continue;
+    result.set(preset.id, {
+      ...preset, fontSize: Math.min(48, Math.max(10, Math.round(style.fontSize))),
+      bold: style.bold === true, italic: style.italic === true,
       color: typeof style.color === 'string' && /^#[0-9a-f]{6}$/i.test(style.color) ? style.color : '',
     });
-    if (result.length >= 50) break;
   }
-  return result;
+  return [...result.values()];
+}
+
+export function readNoteStyleOverrides(doc: PMNode): NotePresetStyle[] {
+  let overrides: NotePresetStyle[] = [];
+  doc.forEach(node => {
+    if (node.type.name === 'noteStylePresets' && !overrides.length) overrides = normalizeNoteStyleOverrides(node.attrs.presets);
+  });
+  return overrides;
+}
+
+export function getNoteStyles(doc: PMNode, baseFontSize = 13): NotePresetStyle[] {
+  const overrides = readNoteStyleOverrides(doc);
+  return defaultNoteStyles(baseFontSize).map(style => overrides.find(item => item.id === style.id) ?? style);
 }
 
 export interface OutlineHeading {

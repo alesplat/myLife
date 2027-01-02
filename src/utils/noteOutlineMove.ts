@@ -21,6 +21,7 @@ export function outlineMovePlan(doc: PMNode, pos: number, targetGap: number) {
   const context = outlineMoveContext(doc, pos);
   if (!context || !Number.isInteger(targetGap)) return null;
   const { parent, blocks, index, start } = context;
+  if (targetGap === 0 && blocks[0]?.node.type.name === 'noteStylePresets') return null;
   if (targetGap < 0 || targetGap > blocks.length || targetGap === index || targetGap === index + 1) return null;
   const newIndex = targetGap > index ? targetGap - 1 : targetGap;
   const first = Math.min(index, newIndex);

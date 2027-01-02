@@ -16871,3 +16871,22 @@ button.note-toc-row:hover { color:var(--accent); background:var(--accent-subtle)
   .note-document-layout.is-continuous > .note-outline-nav { display:flex; width:calc(100% - 16px); }
   .note-document-layout.is-continuous:has(> .note-outline-nav) > .note-paper { grid-column:2; grid-row:1; min-width:0; }
 }
+
+/* Per-note built-in styles and non-rendering synchronized preset metadata. */
+[data-type='note-style-presets'] { display:none!important; }
+.tiptap > [data-type='note-style-presets']:first-child + p.is-editor-empty::before,
+.tiptap > [data-type='note-style-presets']:first-child + p.is-empty:last-child::before {
+  content:attr(data-placeholder); float:left; color:var(--text-muted); pointer-events:none; height:0;
+}
+.note-preset-row { display:flex; align-items:center; gap:2px; min-width:0; }
+.note-preset-row .note-preset-apply { flex:1; min-width:0; width:auto; }
+.note-preset-edit {
+  display:inline-flex; flex:none; align-items:center; justify-content:center;
+  width:30px; height:30px; margin-inline-end:4px;
+  border:0; border-radius:8px; background:transparent; color:var(--text-secondary);
+  cursor:pointer;
+}
+.note-preset-edit:hover { background:var(--surface-container-high); color:var(--accent); }
+.note-style-scope { font-size:.75rem; color:var(--text-secondary); }
+.note-style-reset { align-self:flex-start; background:transparent; color:var(--accent); border:0; padding:2px 0; font-size:.79rem; cursor:pointer; }
+@media (max-width:768px) { .note-preset-edit { width:36px; height:36px; } }

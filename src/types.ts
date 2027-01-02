@@ -1,4 +1,4 @@
-import type { NoteHeadingStyle, NoteLayoutMode } from './utils/noteOutline';
+import type { NoteLayoutMode } from './utils/noteOutline';
 import type { SyncedAiPreferences } from './services/aiPreferences';
 import type { FinanzeWorkbookData } from './utils/finanzeEngine';
 import type { DocumentiSyncedData } from './utils/documentiEngine';
@@ -160,7 +160,6 @@ export type EnvironmentPreferences = Pick<UiSettings,
   'hideGiornataDaysWithoutNotes'
 > & {
   noteLayoutMode?: NoteLayoutMode;
-  noteHeadingStyles?: NoteHeadingStyle[];
   giornataColor?: SectionColorKey;
   todoColor?: SectionColorKey;
   finanzeColor?: SectionColorKey;

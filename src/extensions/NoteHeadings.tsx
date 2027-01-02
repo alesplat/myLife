@@ -32,8 +32,8 @@ export const NoteHeading = Node.create({
   addAttributes() {
     return {
       level: { default: 1, rendered: false },
-      headingStyle: { default: null, parseHTML: el => el.getAttribute('data-heading-style'), rendered: false },
-      headingName: { default: null, parseHTML: el => el.getAttribute('data-heading-name'), rendered: false },
+      headingStyle: { default: null, parseHTML: el => 'heading-' + Math.min(5, Number(el.tagName.slice(1)) || 1), rendered: false },
+      headingName: { default: null, parseHTML: el => 'Titolo ' + Math.min(5, Number(el.tagName.slice(1)) || 1), rendered: false },
       headingSize: { default: null, parseHTML: el => {
         const value = el.style.fontSize;
         const size = parseFloat(value);
@@ -55,8 +55,8 @@ export const NoteHeading = Node.create({
     const italic = node.attrs.headingItalic ?? style.italic;
     const color = node.attrs.headingColor;
     return [`h${level}`, mergeAttributes(HTMLAttributes, {
-      'data-heading-style': node.attrs.headingStyle || style.id,
-      'data-heading-name': node.attrs.headingName || style.name,
+      'data-heading-style': style.id,
+      'data-heading-name': style.name,
       style: `font-size:${fontSize}px;font-weight:${bold ? 700 : 400};font-style:${italic ? 'italic' : 'normal'};${color ? `color:${color};` : ''}`,
     }), 0];
   },

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { numberOutline, normalizeHeadingStyles, expandNoteOutlineHtml } from '../noteOutline';
+import { numberOutline, normalizeNoteStyleOverrides, expandNoteOutlineHtml } from '../noteOutline';
 import { sanitizeNoteHtml } from '../sanitizeHtml';
 import { pageViewport } from '../../components/NotePageNavigator';
 
@@ -11,10 +11,10 @@ describe('document navigation and outline', () => {
       { level: 3, text: ' ' },
     ]).map(x => x.number)).toEqual(['1','1.1','1.1.1','1.2','2','2.1']);
   });
-  it('validates synchronized styles and rejects duplicates and invalid colors', () => {
-    const input = { id:'custom', name:' Capitolo ', level:2, fontSize:90, bold:true, italic:true, color:'red' };
-    expect(normalizeHeadingStyles([input,input,{...input,id:'heading-1'},{...input,id:'invalid',level:7}]))
-      .toEqual([{...input,name:'Capitolo',fontSize:48,color:''}]);
+  it('accepts only built-in overrides without changing their identity or level', () => {
+    const input = { id:'heading-2', name:' Capitolo ', level:4, fontSize:90, bold:true, italic:true, color:'red' };
+    expect(normalizeNoteStyleOverrides([input,{...input,id:'custom'}]))
+      .toEqual([{id:'heading-2',name:'Titolo 2',level:2,fontSize:48,bold:true,italic:true,color:''}]);
   });
   it('preserves heading metadata and hydrates a persisted outline without duplicating text', () => {
     const html = '<h1 data-heading-style="custom" data-heading-name="Capitolo" style="font-size:24px">Capitolo</h1><h2>Sezione</h2><div data-type="note-toc"></div>';
