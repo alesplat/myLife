@@ -132,6 +132,14 @@ function sortNotesDeterministic(list: Note[]): Note[] {
   );
 }
 
+function readOfflinePreference(): boolean {
+  try {
+    return localStorage.getItem(LS_OFFLINE_OK) === '1';
+  } catch {
+    return false;
+  }
+}
+
 const LS_SEEN_CAL_EVENTS = `${webStoragePrefix}seen_cal_events_v1`;
 
 type SeenCalEventsStore = Record<string, Record<string, CalendarEvent>>;
@@ -207,7 +215,7 @@ export const App: React.FC = () => {
   const [cloudBootStage, setCloudBootStage] = useState<CloudBootStage>('booting');
   const [cloudBootError, setCloudBootError] = useState<string | null>(null);
   const [offlineBypass, setOfflineBypass] = useState<boolean>(
-    () => localStorage.getItem(LS_OFFLINE_OK) === '1'
+    readOfflinePreference
   );
 
   // Store ALL sections and notes (including trashed ones so Cestino stays in sync)
@@ -1907,73 +1915,56 @@ export const App: React.FC = () => {
   const handleChangeUiFontScale = (scale: UiFontScale) => updateEnvironmentPreferences({ uiFontScale: scale });
   const handleChangeUiDensity = (density: UiDensity) => updateEnvironmentPreferences({ uiDensity: density });
 
-  const freezeLegacyTypographyInState = useCallback(
-    (defaults: {
-      defaultFontSize?: number;
-      defaultFontFamily?: string;
-      defaultLineHeight?: string;
-    }) => {
+  // Serialize typography changes (including the three changes made by "reset").
+  // Do not change the default until the previous typography is durably saved.
+  const typographyQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const changeDefaultNoteTypography = useCallback((
+    patch: Pick<Partial<EnvironmentPreferences>,
+      'defaultNoteFontSize' | 'defaultNoteFontFamily' | 'defaultNoteLineHeight'>
+  ) => {
+    typographyQueueRef.current = typographyQueueRef.current.then(async () => {
+      const ui = backend.getUiSettings();
+      const environment = ui.environments.find((env) => env.id === activeEnvironment.id);
+      if (!environment) throw new Error('L’ambiente non è più disponibile.');
+      const current = { ...ui, ...environment.preferences };
+      const defaults = {
+        ...(patch.defaultNoteFontSize !== undefined && patch.defaultNoteFontSize !== current.defaultNoteFontSize
+          ? { defaultFontSize: current.defaultNoteFontSize } : {}),
+        ...(patch.defaultNoteFontFamily !== undefined && patch.defaultNoteFontFamily !== current.defaultNoteFontFamily
+          ? { defaultFontFamily: current.defaultNoteFontFamily } : {}),
+        ...(patch.defaultNoteLineHeight !== undefined && patch.defaultNoteLineHeight !== current.defaultNoteLineHeight
+          ? { defaultLineHeight: current.defaultNoteLineHeight } : {}),
+      };
+      if (!Object.keys(defaults).length) return;
       const noteIds = new Set(allNotesRef.current
-        .filter((note) => getNoteEnvironmentId(note) === activeEnvironment.id)
+        .filter((note) => getNoteEnvironmentId(note) === environment.id)
         .map((note) => note.id));
-      let anyChanged = false;
-      const nextNotes = allNotesRef.current.map((n) => {
-        if (!noteIds.has(n.id)) return n;
-        let changed = false;
-        const copy: Note = { ...n };
-        if (defaults.defaultFontSize !== undefined && copy.defaultFontSize == null) {
-          copy.defaultFontSize = defaults.defaultFontSize;
-          changed = true;
-        }
-        if (defaults.defaultFontFamily !== undefined && copy.defaultFontFamily == null) {
-          copy.defaultFontFamily = defaults.defaultFontFamily;
-          changed = true;
-        }
-        if (defaults.defaultLineHeight !== undefined && copy.defaultLineHeight == null) {
-          copy.defaultLineHeight = defaults.defaultLineHeight;
-          changed = true;
-        }
-        if (changed) {
-          anyChanged = true;
-          copy.updatedAt = nextUpdatedAt(copy.updatedAt);
-          return copy;
-        }
-        return n;
-      });
-      if (anyChanged) {
-        allNotesRef.current = nextNotes;
-        setAllNotes(nextNotes);
-      }
-      void backend.freezeLegacyNotesTypography(defaults, noteIds);
-    },
-    [activeEnvironment.id, getNoteEnvironmentId]
-  );
+      const hasDrafts = () => [...localDrafts.current.values()]
+        .some((draft) => getNoteEnvironmentId(draft.note) === environment.id);
+      if (hasDrafts()) throw new Error('Attendi il salvataggio delle note e riprova.');
+      await backend.freezeLegacyNotesTypography(defaults, noteIds);
+      const notes = await backend.listAllNotes();
+      if (hasDrafts()) throw new Error('Attendi il salvataggio delle note e riprova.');
+      const next = sortNotesDeterministic(withLocalDrafts(notes));
+      allNotesRef.current = next;
+      setAllNotes(next);
+      updateEnvironmentPreferences(patch);
+    }).catch((error: unknown) => {
+      showToast(error instanceof Error ? error.message : 'Salvataggio della tipografia non riuscito. Riprova.');
+    });
+  }, [activeEnvironment.id, getNoteEnvironmentId, showToast, updateEnvironmentPreferences, withLocalDrafts]);
 
   const handleChangeDefaultNoteFontSize = useCallback(
-    (nextSize: number) => {
-      if (nextSize === defaultNoteFontSize) return;
-      freezeLegacyTypographyInState({ defaultFontSize: defaultNoteFontSize });
-      updateEnvironmentPreferences({ defaultNoteFontSize: nextSize });
-    },
-    [defaultNoteFontSize, freezeLegacyTypographyInState, updateEnvironmentPreferences]
+    (nextSize: number) => changeDefaultNoteTypography({ defaultNoteFontSize: nextSize }),
+    [changeDefaultNoteTypography]
   );
-
   const handleChangeDefaultNoteFontFamily = useCallback(
-    (nextFamily: string) => {
-      if (nextFamily === defaultNoteFontFamily) return;
-      freezeLegacyTypographyInState({ defaultFontFamily: defaultNoteFontFamily });
-      updateEnvironmentPreferences({ defaultNoteFontFamily: nextFamily });
-    },
-    [defaultNoteFontFamily, freezeLegacyTypographyInState, updateEnvironmentPreferences]
+    (nextFamily: string) => changeDefaultNoteTypography({ defaultNoteFontFamily: nextFamily }),
+    [changeDefaultNoteTypography]
   );
-
   const handleChangeDefaultNoteLineHeight = useCallback(
-    (nextLineHeight: string) => {
-      if (nextLineHeight === defaultNoteLineHeight) return;
-      freezeLegacyTypographyInState({ defaultLineHeight: defaultNoteLineHeight });
-      updateEnvironmentPreferences({ defaultNoteLineHeight: nextLineHeight });
-    },
-    [defaultNoteLineHeight, freezeLegacyTypographyInState, updateEnvironmentPreferences]
+    (nextLineHeight: string) => changeDefaultNoteTypography({ defaultNoteLineHeight: nextLineHeight }),
+    [changeDefaultNoteTypography]
   );
 
   const paneResizeCleanupRef = useRef<(() => void) | null>(null);
@@ -2088,7 +2079,7 @@ export const App: React.FC = () => {
         setOAuthConfig(cfg);
         setAuth(authSt);
 
-        if (authSt.google.connected || localStorage.getItem(LS_OFFLINE_OK) === '1') {
+        if (authSt.google.connected || readOfflinePreference()) {
           try {
             await backend.recoverPendingDocumentMetadata();
           } catch (error) {
@@ -2100,7 +2091,7 @@ export const App: React.FC = () => {
         }
 
         if (authSt.google.connected) {
-          localStorage.removeItem(LS_OFFLINE_OK);
+          try { localStorage.removeItem(LS_OFFLINE_OK); } catch { /* preference is optional */ }
           setOfflineBypass(false);
 
           // Load durable local IndexedDB cache immediately so returning users see the UI in ~50-100ms
@@ -2172,7 +2163,7 @@ export const App: React.FC = () => {
             if (!cancelled) setCloudBootStage('ready');
           }
         } else {
-          if (localStorage.getItem(LS_OFFLINE_OK) === '1') {
+          if (readOfflinePreference()) {
             await reloadLocalData();
           }
           if (!cancelled) setCloudBootStage('ready');
@@ -5890,13 +5881,19 @@ export const App: React.FC = () => {
           onSaveOAuthConfig={handleSaveOAuthConfig}
           onGoogleLogin={handleLoginGoogle}
           onContinueOffline={async () => {
-            await backend.seedOfflineDemoIfEmpty();
-            localStorage.setItem(LS_OFFLINE_OK, '1');
-            setOfflineBypass(true);
-            await reloadLocalData();
+            try {
+              await backend.seedOfflineDemoIfEmpty();
+              try { localStorage.setItem(LS_OFFLINE_OK, '1'); } catch { /* preference is optional */ }
+              await reloadLocalData();
+              setCloudBootError(null);
+              setAuthError(null);
+              setOfflineBypass(true);
+            } catch (error) {
+              setAuthError(error instanceof Error ? error.message : 'Impossibile aprire l’archivio locale.');
+            }
           }}
           loading={authLoading === 'google'}
-          error={authError}
+          error={authError || cloudBootError}
         />
       </div>
     );

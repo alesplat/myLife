@@ -29,21 +29,41 @@ export function isDevWebChannel(): boolean {
 
 // The account context stays fixed for the lifetime of a page. A different login
 // must reload before any archive or PDF can be read or synchronized.
-const webAccountId = typeof localStorage !== 'undefined'
-  ? getStoredWebSession('google')?.accountId ?? null : null;
+let initialAccountStorageUnavailable = false;
+const webAccountId = (() => {
+  if (typeof window === 'undefined') return null;
+  try {
+    return getStoredWebSession('google')?.accountId ?? null;
+  } catch {
+    // Let the login screen render, but never treat an unreadable account as an
+    // authorized anonymous archive. The account must be resolved on reload.
+    initialAccountStorageUnavailable = true;
+    return null;
+  }
+})();
 export const webStoragePrefix = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
   ? 'giorno_'
   : `giorno_${isDevWebChannel() ? 'dev_' : ''}v2_${webAccountId ? 'account_' + encodeURIComponent(webAccountId) : 'offline'}_`;
 const LS_MS_TOKEN = `${webStoragePrefix}web_ms_token_v2`;
 
 export function hasWebAccountContextChanged(): boolean {
-  return typeof window !== 'undefined' && !('__TAURI_INTERNALS__' in window) &&
-    (getStoredWebSession('google')?.accountId ?? null) !== webAccountId;
+  if (typeof window === 'undefined' || '__TAURI_INTERNALS__' in window) return false;
+  try {
+    const currentAccountId = getStoredWebSession('google')?.accountId ?? null;
+    return initialAccountStorageUnavailable || currentAccountId !== webAccountId;
+  } catch {
+    // An inaccessible store is not evidence that the account changed.
+    return false;
+  }
 }
 
 export function assertWebAccountContext(): void {
-  if (hasWebAccountContextChanged()) {
-    throw createAuthExpiredError('Account Google cambiato. Ricarica myLife.');
+  if (typeof window === 'undefined' || '__TAURI_INTERNALS__' in window) return;
+  // Read the stored identity before granting access to the account-specific
+  // archive. Unlike optional preferences, storage failures must fail closed.
+  const currentAccountId = getStoredWebSession('google')?.accountId ?? null;
+  if (initialAccountStorageUnavailable || currentAccountId !== webAccountId) {
+    throw createAuthExpiredError('Account Google non verificato o cambiato. Ricarica myLife.');
   }
 }
 
@@ -389,7 +409,12 @@ function openCenteredPopup(url: string, title: string): Window {
  * so the app does not abruptly log the user out after 1 hour before silent renewal runs.
  */
 export function getStoredWebSession(provider: 'google' | 'microsoft'): WebToken | null {
-  const raw = localStorage.getItem(provider === 'google' ? LS_GOOGLE_TOKEN : LS_MS_TOKEN);
+  let raw: string | null;
+  try {
+    raw = localStorage.getItem(provider === 'google' ? LS_GOOGLE_TOKEN : LS_MS_TOKEN);
+  } catch {
+    throw new Error('Il browser non consente l’accesso alla memoria locale. Abilita la memorizzazione dei dati del sito e ricarica myLife.');
+  }
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as WebToken;

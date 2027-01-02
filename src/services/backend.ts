@@ -277,6 +277,14 @@ function buildCleanDefaultUiSettings(): UiSettings {
   };
 }
 
+function readOptionalUiPreference(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
 function buildDefaultUiSettings(): UiSettings {
   let theme: ThemeMode = 'light';
   let sectionSortMode: SectionSortMode = 'manual';
@@ -287,8 +295,8 @@ function buildDefaultUiSettings(): UiSettings {
   let eventTimeOverrides: Record<string, EventTimeOverride> = {};
 
   if (typeof window !== 'undefined') {
-    if (localStorage.getItem(LS_THEME) === 'dark') theme = 'dark';
-    const savedSecSort = localStorage.getItem(LS_SECTION_SORT);
+    if (readOptionalUiPreference(LS_THEME) === 'dark') theme = 'dark';
+    const savedSecSort = readOptionalUiPreference(LS_SECTION_SORT);
     if (
       savedSecSort === 'name-asc' ||
       savedSecSort === 'name-desc' ||
@@ -298,23 +306,23 @@ function buildDefaultUiSettings(): UiSettings {
       sectionSortMode = savedSecSort;
     }
     try {
-      const rawNoteSorts = localStorage.getItem(LS_NOTE_SORT_MODES);
+      const rawNoteSorts = readOptionalUiPreference(LS_NOTE_SORT_MODES);
       if (rawNoteSorts) noteSortModesBySection = JSON.parse(rawNoteSorts);
     } catch {
       // ignore
     }
-    const sw = Number(localStorage.getItem(LS_SIDEBAR_WIDTH));
+    const sw = Number(readOptionalUiPreference(LS_SIDEBAR_WIDTH));
     if (Number.isFinite(sw) && sw >= 150 && sw <= 360) sidebarWidth = sw;
-    const nw = Number(localStorage.getItem(LS_NOTES_COL_WIDTH));
+    const nw = Number(readOptionalUiPreference(LS_NOTES_COL_WIDTH));
     if (Number.isFinite(nw) && nw >= 200 && nw <= 480) notesColWidth = nw;
     try {
-      const rawTitles = localStorage.getItem(LS_EVENT_TITLE_OVERRIDES);
+      const rawTitles = readOptionalUiPreference(LS_EVENT_TITLE_OVERRIDES);
       if (rawTitles) eventTitleOverrides = JSON.parse(rawTitles);
     } catch {
       // ignore
     }
     try {
-      const rawTimes = localStorage.getItem(LS_EVENT_TIME_OVERRIDES);
+      const rawTimes = readOptionalUiPreference(LS_EVENT_TIME_OVERRIDES);
       if (rawTimes) eventTimeOverrides = JSON.parse(rawTimes);
     } catch {
       // ignore
@@ -798,6 +806,7 @@ function hydrateUiSettingsMirrorIfNeeded(): void {
     committedUiSettings = memUiSettings;
   } catch {
     memUiSettings = buildDefaultUiSettings();
+    committedUiSettings = memUiSettings;
   }
 }
 
@@ -831,8 +840,16 @@ function applyArchive(metadata: WebArchiveMetadata, notes: Note[]): void {
   accountEpoch = metadata.accountEpoch ?? 0;
 }
 
+function readLegacyStorage(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    throw new Error('Il browser non consente di leggere l’archivio locale. Abilita la memorizzazione dei dati del sito e ricarica myLife.');
+  }
+}
+
 function readLegacyArray<T extends { id: string }>(key: string): T[] {
-  const raw = localStorage.getItem(key);
+  const raw = readLegacyStorage(key);
   if (raw === null) return [];
   const items = parseJsonArray<T>(raw);
   if (!items || items.some((item) => !item || typeof item.id !== 'string') ||
@@ -854,9 +871,9 @@ async function refreshWebArchive(): Promise<void> {
     const notes = readLegacyArray<Note>(LS_NOTES);
     memSections = ensureDefaultGiornata(readLegacyArray<Section>(LS_SECTIONS));
     memNotes = sortNotesStable(notes);
-    memPurged = parsePurgedStore(localStorage.getItem(LS_PURGED));
-    memDirty = parseDirtyStore(localStorage.getItem(LS_DIRTY_SYNC));
-    lastSyncedAt = localStorage.getItem(LS_LAST_SYNCED_AT);
+    memPurged = parsePurgedStore(readLegacyStorage(LS_PURGED));
+    memDirty = parseDirtyStore(readLegacyStorage(LS_DIRTY_SYNC));
+    lastSyncedAt = readLegacyStorage(LS_LAST_SYNCED_AT);
     updateLocalRevisionFromDirtyStore();
     if (notes.length) markNotesDirty(notes.filter((note) => !['progetto-alpha', 'clienti', 'note-welcome-teams'].includes(note.id)).map((note) => note.id));
     if (memSections.length > 1) markSectionsDirty(memSections.filter((section) => !['giornata', 'progetto-alpha', 'clienti'].includes(section.id)).map((section) => section.id));
@@ -869,16 +886,20 @@ async function refreshWebArchive(): Promise<void> {
   if (!legacyVerified) {
     // Drop the bulky legacy value only after all notes (including trash) have been read back.
     // If an older build wrote different content, retain that value for recovery.
-    const legacy = parseJsonArray<Note>(localStorage.getItem(LS_NOTES));
-    const byId = new Map(memNotes.map((note) => [note.id, note]));
-    if (legacy?.every((note) => {
-      const currentNote = byId.get(note?.id);
-      return currentNote && currentNote.updatedAt === note.updatedAt &&
-        currentNote.title === note.title && currentNote.contentHtml === note.contentHtml;
-    })) {
-      localStorage.removeItem(LS_NOTES);
+    try {
+      const legacy = parseJsonArray<Note>(localStorage.getItem(LS_NOTES));
+      const byId = new Map(memNotes.map((note) => [note.id, note]));
+      if (legacy?.every((note) => {
+        const currentNote = byId.get(note?.id);
+        return currentNote && currentNote.updatedAt === note.updatedAt &&
+          currentNote.title === note.title && currentNote.contentHtml === note.contentHtml;
+      })) {
+        localStorage.removeItem(LS_NOTES);
+      }
+      legacyVerified = true;
+    } catch {
+      // The durable archive is already available. Leave the legacy value untouched.
     }
-    legacyVerified = true;
   }
   if (!archiveChannel && typeof BroadcastChannel !== 'undefined') {
     archiveChannel = new BroadcastChannel(`${STORAGE_PREFIX}archive`);

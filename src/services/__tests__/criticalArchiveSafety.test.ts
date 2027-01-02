@@ -56,6 +56,18 @@ describe('Critical archive operations', () => {
     store.queueDeletion.mockClear();
   });
 
+  it('keeps legacy note typography unchanged if the write fails, then saves it on retry', async () => {
+    const note = await backend.upsertNote(makeNote('typography-freeze'));
+    store.fail = true;
+    await expect(backend.freezeLegacyNotesTypography(
+      { defaultFontSize: 13 }, new Set([note.id])
+    )).rejects.toThrow('IndexedDB write failed');
+    store.fail = false;
+    expect((await backend.listAllNotes()).find((n) => n.id === note.id)?.defaultFontSize).toBeUndefined();
+    await backend.freezeLegacyNotesTypography({ defaultFontSize: 13 }, new Set([note.id]));
+    expect((await backend.listAllNotes()).find((n) => n.id === note.id)?.defaultFontSize).toBe(13);
+  });
+
   it('does not purge the source when the destination disappeared', async () => {
     const source = await backend.upsertNote(makeNote('move-source'));
     const target = await backend.upsertNote(makeNote('move-target'));
