@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DriveSyncError,
+  LS_GOOGLE_TOKEN,
   clearStoredWebToken,
   ensureFreshGoogleToken,
   getStoredWebSession,
@@ -11,13 +12,13 @@ import {
   type WebToken,
 } from '../webOAuth';
 
-const LS_GOOGLE_TOKEN = 'giorno_web_google_token_v1';
 const WORKER_URL = 'https://mylife-oauth-test.workers.dev';
 const CLIENT_ID = 'test-google-client-id.apps.googleusercontent.com';
 
 function seedSession(overrides: Partial<WebToken> = {}): WebToken {
   const token: WebToken = {
     accessToken: 'expired-access-token',
+    accountId: 'google-sub-A',
     encryptedSession: 'enc_valid_refresh_session_xyz',
     expiresAt: Date.now() - 60_000, // expired 1 minute ago
     email: 'user@example.com',
@@ -70,6 +71,7 @@ describe('Google OAuth permanent session & Drive sync resilience', () => {
     seedSession();
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
+      if (url.includes('/oauth2/v3/userinfo')) return jsonRes({ sub: 'google-sub-A' });
       if (url === `${WORKER_URL}/oauth/refresh`) {
         return jsonRes({
           access_token: 'fresh-access-token-1',
@@ -89,7 +91,7 @@ describe('Google OAuth permanent session & Drive sync resilience', () => {
     const stored = getStoredWebSession('google');
     expect(stored?.accessToken).toBe('fresh-access-token-1');
     expect(stored?.encryptedSession).toBe('enc_rotated_session_abc');
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('auto-recovers from a single wake-from-sleep network blip on Worker refresh without erroring', async () => {
@@ -97,6 +99,7 @@ describe('Google OAuth permanent session & Drive sync resilience', () => {
     let refreshAttempts = 0;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
+      if (url.includes('/oauth2/v3/userinfo')) return jsonRes({ sub: 'google-sub-A' });
       if (url === `${WORKER_URL}/oauth/refresh`) {
         refreshAttempts += 1;
         if (refreshAttempts === 1) {
@@ -122,6 +125,7 @@ describe('Google OAuth permanent session & Drive sync resilience', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
+      if (url.includes('/oauth2/v3/userinfo')) return jsonRes({ sub: 'google-sub-A' });
       if (url === `${WORKER_URL}/oauth/refresh`) {
         return jsonRes({ error: 'temporarily_unavailable' }, 503);
       }
@@ -148,6 +152,7 @@ describe('Google OAuth permanent session & Drive sync resilience', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
+      if (url.includes('/oauth2/v3/userinfo')) return jsonRes({ sub: 'google-sub-A' });
       if (url === `${WORKER_URL}/health`) {
         throw new TypeError('Network offline');
       }
@@ -176,6 +181,7 @@ describe('Google OAuth permanent session & Drive sync resilience', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
+      if (url.includes('/oauth2/v3/userinfo')) return jsonRes({ sub: 'google-sub-A' });
       if (url === `${WORKER_URL}/oauth/refresh`) {
         return jsonRes({ code: 'invalid_grant', error: 'Token has been expired or revoked.' }, 401);
       }
@@ -202,6 +208,7 @@ describe('Google OAuth permanent session & Drive sync resilience', () => {
     let driveCalls = 0;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
+      if (url.includes('/oauth2/v3/userinfo')) return jsonRes({ sub: 'google-sub-A' });
       if (url.includes('googleapis.com/drive/v3/files')) {
         driveCalls += 1;
         const auth = new Headers(init?.headers).get('Authorization');
@@ -232,6 +239,7 @@ describe('Google OAuth permanent session & Drive sync resilience', () => {
     let workerCalls = 0;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
+      if (url.includes('/oauth2/v3/userinfo')) return jsonRes({ sub: 'google-sub-A' });
       if (url === `${WORKER_URL}/oauth/refresh`) {
         workerCalls += 1;
         return jsonRes({ access_token: 'should-not-be-needed', expires_in: 3600 });
@@ -315,6 +323,7 @@ describe('Google OAuth permanent session & Drive sync resilience', () => {
     let workerCalls = 0;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
+      if (url.includes('/oauth2/v3/userinfo')) return jsonRes({ sub: 'google-sub-A' });
       if (url === `${WORKER_URL}/oauth/refresh`) {
         workerCalls += 1;
         await new Promise((r) => setTimeout(r, 25));
@@ -334,4 +343,36 @@ describe('Google OAuth permanent session & Drive sync resilience', () => {
     expect(t2?.accessToken).toBe('single-flight-token');
     expect(t3?.accessToken).toBe('single-flight-token');
   });
+  it('refuses a refreshed access token belonging to another Google account', async () => {
+    seedSession();
+    mockGisInteractionRequired();
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === `${WORKER_URL}/oauth/refresh`) return jsonRes({ access_token: 'account-b-token', expires_in: 3600 });
+      if (url.includes('/oauth2/v3/userinfo')) return jsonRes({ sub: 'google-sub-B' });
+      throw new Error('Drive must not be accessed with the other account');
+    });
+    await expect(webCheckRemoteDriveModifiedTime(CLIENT_ID, WORKER_URL)).rejects.toThrow();
+    expect(getStoredWebSession('google')?.accountId).toBe('google-sub-A');
+    expect(getStoredWebSession('google')?.accessToken).toBe('expired-access-token');
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/drive/v3/'))).toBe(false);
+  });
+
+  it('never retries a Drive request with another account after HTTP 401', async () => {
+    seedSession({ expiresAt: Date.now() + 3600_000 });
+    let calls = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      calls++;
+      seedSession({ accountId: 'google-sub-B', accessToken: 'other', expiresAt: Date.now() + 3600_000 });
+      return jsonRes({ error: { code: 401 } }, 401);
+    });
+    await expect(webCheckRemoteDriveModifiedTime(CLIENT_ID, WORKER_URL)).rejects.toThrow();
+    expect(calls).toBe(1);
+  });
+
+  it('does not trust an old session without a verified Google subject', () => {
+    seedSession({ accountId: undefined });
+    expect(getStoredWebSession('google')).toBeNull();
+  });
+
 });

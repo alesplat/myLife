@@ -7,7 +7,11 @@
  * immediato offline) e sincronizzati anche su Google Drive appDataFolder.
  */
 
-const DB_NAME = 'mylife-documenti-pdfs-v1';
+import type { DocumentiSavedDocumentMeta } from './documentiEngine';
+import { webStoragePrefix, assertWebAccountContext } from '../services/webOAuth';
+
+const DB_NAME = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+  ? 'mylife-documenti-pdfs-v1' : `${webStoragePrefix}documenti-pdfs-v2`;
 const DB_VERSION = 1;
 const STORE_NAME = 'pdfs';
 
@@ -17,9 +21,12 @@ export interface StoredDocumentPdf {
   sizeBytes: number;
   updatedAt: number;
   data: ArrayBuffer;
+  pendingUpload?: boolean;
+  pendingMetadata?: DocumentiSavedDocumentMeta;
 }
 
 function openDb(): Promise<IDBDatabase | null> {
+  assertWebAccountContext();
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
   return new Promise((resolve) => {
     try {
@@ -32,6 +39,7 @@ function openDb(): Promise<IDBDatabase | null> {
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
     } catch {
       resolve(null);
     }
@@ -41,7 +49,9 @@ function openDb(): Promise<IDBDatabase | null> {
 export async function saveDocumentPdfBytes(
   id: string,
   name: string,
-  bytes: Uint8Array | ArrayBuffer
+  bytes: Uint8Array | ArrayBuffer,
+  pendingUpload = false,
+  pendingMetadata?: DocumentiSavedDocumentMeta
 ): Promise<boolean> {
   const db = await openDb();
   if (!db) return false;
@@ -56,6 +66,8 @@ export async function saveDocumentPdfBytes(
       sizeBytes: buffer.byteLength,
       updatedAt: Date.now(),
       data: buffer as ArrayBuffer,
+      pendingUpload,
+      pendingMetadata,
     };
     return await new Promise<boolean>((resolve) => {
       try {
@@ -122,20 +134,71 @@ export async function deleteDocumentPdfBytes(id: string): Promise<void> {
 
 export async function clearAllDocumentPdfBytes(): Promise<void> {
   const db = await openDb();
-  if (!db) return;
+  if (!db) throw new Error('Archivio PDF locale non disponibile.');
   try {
-    await new Promise<void>((resolve) => {
-      try {
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        tx.objectStore(STORE_NAME).clear();
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
-        tx.onabort = () => resolve();
-      } catch {
-        resolve();
-      }
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.openCursor();
+      let pending = false;
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (cursor) {
+          if ((cursor.value as StoredDocumentPdf).pendingUpload) {
+            pending = true;
+            tx.abort();
+          } else cursor.continue();
+        } else store.clear();
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(pending
+        ? new Error('Sono presenti PDF in attesa di sincronizzazione.')
+        : tx.error ?? new Error('Pulizia PDF interrotta.'));
     });
-  } finally {
-    db.close();
-  }
+  } finally { db.close(); }
+}
+
+/** A failed upload must remain pending across reloads. Read failures abort sync. */
+export async function listPendingDocumentPdfs(): Promise<StoredDocumentPdf[]> {
+  const db = await openDb();
+  if (!db) throw new Error('Archivio PDF locale non disponibile.');
+  try {
+    return await new Promise<StoredDocumentPdf[]>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const records: StoredDocumentPdf[] = [];
+      const req = tx.objectStore(STORE_NAME).openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (cursor) {
+          if ((cursor.value as StoredDocumentPdf).pendingUpload) records.push(cursor.value as StoredDocumentPdf);
+          cursor.continue();
+        }
+      };
+      tx.oncomplete = () => resolve(records);
+      req.onerror = () => reject(req.error);
+      tx.onabort = () => reject(tx.error ?? new Error('Lettura PDF interrotta.'));
+    });
+  } finally { db.close(); }
+}
+
+export async function markDocumentPdfUploaded(record: StoredDocumentPdf): Promise<void> {
+  const db = await openDb();
+  if (!db) throw new Error('Archivio PDF locale non disponibile.');
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.get(record.id);
+      req.onsuccess = () => {
+        const current = req.result as StoredDocumentPdf | undefined;
+        if (current?.updatedAt === record.updatedAt && current.pendingUpload) {
+          store.put({ ...current, pendingUpload: false, pendingMetadata: undefined });
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('Salvataggio PDF interrotto.'));
+    });
+  } finally { db.close(); }
 }

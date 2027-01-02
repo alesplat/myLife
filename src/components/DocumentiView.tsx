@@ -67,6 +67,7 @@ import { ToolbarPopover } from './ToolbarPopover';
 export interface DocumentiViewProps {
   data: DocumentiSyncedData;
   onChangeData: (next: DocumentiSyncedData) => void;
+  onImportDocument: (meta: DocumentiSavedDocumentMeta) => Promise<DocumentiSyncedData>;
   googleConnected: boolean;
   onAuthorizeDrive: () => Promise<boolean>;
   onNotify?: (message: string) => void;
@@ -922,6 +923,7 @@ PdfPageStage.displayName = 'PdfPageStage';
 export const DocumentiView: React.FC<DocumentiViewProps> = ({
   data,
   onChangeData,
+  onImportDocument,
   googleConnected,
   onAuthorizeDrive,
   onNotify,
@@ -1232,7 +1234,9 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
         onNotify?.('Seleziona un file PDF valido (.pdf).');
         return;
       }
-      const buf = await file.arrayBuffer();
+      let buf: ArrayBuffer;
+      try { buf = await file.arrayBuffer(); }
+      catch { onNotify?.('Impossibile leggere il file PDF.'); return; }
       const bytes = new Uint8Array(buf);
       const docId = createId('doc');
       const opened = await openPdfBytes(bytes, {
@@ -1242,13 +1246,6 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
         initialAnnotations: [],
       });
       if (!opened) return;
-
-      // Salva automaticamente il PDF in memoria locale (IndexedDB) e sincronizza i metadati
-      const savedLocal = await saveDocumentPdfBytes(opened.id, opened.name, bytes);
-      if (!savedLocal) {
-        setSession((prev) => (prev && prev.id === opened.id ? { ...prev, persisted: false } : prev));
-        return;
-      }
 
       const now = new Date().toISOString();
       const nextMeta: DocumentiSavedDocumentMeta = {
@@ -1260,17 +1257,18 @@ export const DocumentiView: React.FC<DocumentiViewProps> = ({
         createdAt: now,
         updatedAt: now,
       };
-      updateSyncedData({
-        ...dataRef.current,
-        updatedAt: now,
-        savedDocuments: [nextMeta, ...dataRef.current.savedDocuments],
-      });
-
-      if (googleConnected) {
-        void backend.uploadDocumentPdfToSync(opened.id, bytes).catch(() => {});
+      // Keep the PDF and its import metadata together until Drive confirms
+      // the binary upload. A crash between the two archives is recoverable.
+      try {
+        const savedLocal = await saveDocumentPdfBytes(opened.id, opened.name, bytes, true, nextMeta);
+        if (!savedLocal) throw new Error('Salvataggio locale del PDF fallito.');
+        dataRef.current = await onImportDocument(nextMeta);
+      } catch (error) {
+        setSession((prev) => (prev && prev.id === opened.id ? { ...prev, persisted: false } : prev));
+        onNotify?.(error instanceof Error ? error.message : 'Salvataggio del PDF non riuscito.');
       }
     },
-    [openPdfBytes, googleConnected, updateSyncedData, onNotify]
+    [openPdfBytes, onImportDocument, onNotify]
   );
 
   const handleOpenSavedDocument = useCallback(

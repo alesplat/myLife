@@ -29,6 +29,8 @@ import {
   getStoredWebSession,
   isAuthExpiredError,
   isDevWebChannel,
+  webStoragePrefix,
+  assertWebAccountContext,
   isGoogleTokenNearExpiry,
   preloadGoogleIdentityServices,
   probeOAuthWorker,
@@ -66,8 +68,8 @@ import {
   remapDateBlockLinks,
 } from '../utils/dateBlockSync';
 import { normalizeFinanzeData } from '../utils/finanzeEngine';
-import { drivePdfArchiveName, normalizeDocumentiData } from '../utils/documentiEngine';
-import { clearAllDocumentPdfBytes } from '../utils/documentiPdfStorage';
+import { drivePdfArchiveName, normalizeDocumentiData, type DocumentiSavedDocumentMeta, type DocumentiSyncedData } from '../utils/documentiEngine';
+import { clearAllDocumentPdfBytes, listPendingDocumentPdfs, markDocumentPdfUploaded } from '../utils/documentiPdfStorage';
 
 import { createWebNoteStore } from './webNoteStore';
 import { clearAttachmentCache } from './noteAttachments';
@@ -79,6 +81,8 @@ export {
   DriveSyncError,
   isAuthExpiredError,
   isDevWebChannel,
+  webStoragePrefix,
+  assertWebAccountContext,
   preloadGoogleIdentityServices,
   type CalendarFetchResult,
   type DriveSyncMode,
@@ -131,7 +135,7 @@ function enqueueTauriWrite<T>(task: () => Promise<T>): Promise<T> {
   return next;
 }
 
-const STORAGE_PREFIX = isDevWebChannel() ? 'giorno_dev_' : 'giorno_';
+const STORAGE_PREFIX = webStoragePrefix;
 
 const LS_SECTIONS = `${STORAGE_PREFIX}sections_v1`;
 const LS_NOTES = `${STORAGE_PREFIX}notes_v1`;
@@ -896,7 +900,7 @@ function queueWebArchive<T>(run: () => Promise<T>): Promise<T> {
 }
 
 function readWebArchive(): Promise<void> {
-  return queueWebArchive(refreshWebArchive);
+  return queueWebArchive(async () => { assertWebAccountContext(); await refreshWebArchive(); });
 }
 
 function shallowNumberRecordEqual(
@@ -917,7 +921,9 @@ function writeWebArchive<T>(apply: () => T, clear = false): Promise<T> {
   pendingWebWrites += 1;
   return queueWebArchive(async () => {
     for (let attempt = 0; attempt < 12; attempt++) {
+      assertWebAccountContext();
       await refreshWebArchive();
+      assertWebAccountContext();
       const saved: WebArchiveMetadata = {
         sections: memSections,
         purged: memPurged,
@@ -958,6 +964,7 @@ function writeWebArchive<T>(apply: () => T, clear = false): Promise<T> {
           saved.accountEpoch !== metadata.accountEpoch ||
           dirtyChanged;
         if (!clear && !changed.length && !removed.length && !metaChanged) return value;
+        assertWebAccountContext();
         if (await webNoteStore.write(webGeneration, metadata, changed, removed, clear)) {
           webGeneration += 1;
           archiveChannel?.postMessage(webGeneration);
@@ -1308,6 +1315,37 @@ export const backend = {
         ]);
         markNotesDirty(safeNotes.map((note) => note.id));
       }
+    });
+  },
+
+  async transferNoteContentAndPurge(source: Note, target: Note, contentHtml: string): Promise<void> {
+    if (source.id === target.id) throw new Error('La nota di destinazione non è valida.');
+    if (isTauriRuntime()) {
+      const current = await this.listAllNotes();
+      if (![source, target].every((note) => current.some((n) => n.id === note.id &&
+          n.updatedAt === note.updatedAt && Boolean(n.deleted) === Boolean(note.deleted))) || target.deleted) {
+        throw new Error('La selezione è cambiata. Riprova.');
+      }
+      const updated = await this.patchNote(target.id, { contentHtml, updatedAt: nextUpdatedAt(target.updatedAt) });
+      if (!updated) throw new Error('La nota di destinazione non esiste più.');
+      await this.permanentlyDeleteNote(source.id);
+      return;
+    }
+    await writeWebArchive(() => {
+      const currentSource = memNotes.find((note) => note.id === source.id);
+      const currentTarget = memNotes.find((note) => note.id === target.id);
+      if (!currentSource || !currentTarget || currentTarget.deleted ||
+          Boolean(currentSource.deleted) !== Boolean(source.deleted) ||
+          currentSource.updatedAt !== source.updatedAt || currentTarget.updatedAt !== target.updatedAt) {
+        throw new Error('La selezione è cambiata. Riprova.');
+      }
+      const { nextNotes, touchedNotes, primaryNote } = computeSyncedNotePatches(
+        memNotes, target.id, { contentHtml }, nextUpdatedAt(target.updatedAt), nextUpdatedAt
+      );
+      if (!primaryNote) throw new Error('La nota di destinazione non esiste più.');
+      memNotes = sortNotesStable(nextNotes.filter((note) => note.id !== source.id));
+      markNotesDirty(touchedNotes.filter((note) => note.id !== source.id).map((note) => note.id));
+      recordPurgedIds([], [source.id]);
     });
   },
 
@@ -1955,6 +1993,7 @@ export const backend = {
       return mod !== lastKnownDriveModifiedTime;
     }
     const cfg = await this.getOAuthConfig();
+    assertWebAccountContext();
     const meta = await webCheckRemoteDriveModifiedTime(
       cfg.googleClientId,
       cfg.oauthWorkerUrl || ''
@@ -1964,7 +2003,66 @@ export const backend = {
     return meta.modifiedTime !== lastKnownDriveModifiedTime;
   },
 
+  async saveImportedDocumentMeta(meta: DocumentiSavedDocumentMeta): Promise<DocumentiSyncedData> {
+    const add = (settings: UiSettings): DocumentiSyncedData => {
+      const current = normalizeDocumentiData(settings.documentiData);
+      if (current.savedDocuments.some((document) => document.id === meta.id)) return current;
+      return {
+        ...current,
+        updatedAt: nextUpdatedAt(current.updatedAt, meta.updatedAt),
+        savedDocuments: [meta, ...current.savedDocuments],
+      };
+    };
+    if (isTauriRuntime()) {
+      return enqueueTauriWrite(async () => {
+        const settings = normalizeUiSettings(await invoke<UiSettings | null>('get_ui_settings'));
+        const documentiData = add(settings);
+        const next = { ...settings, documentiData };
+        await invoke('save_ui_settings', { settings: next });
+        desktopDrivePending = true;
+        replaceSyncedUiSettings(next);
+        return documentiData;
+      });
+    }
+    return writeWebArchive(() => {
+      const documentiData = add(memUiSettings);
+      if (!memUiSettings.documentiData?.savedDocuments.some((document) => document.id === meta.id)) {
+        memUiSettings = { ...memUiSettings, documentiData };
+        markUiSettingsDirty();
+      }
+      return documentiData;
+    });
+  },
+
+  async recoverPendingDocumentMetadata(): Promise<void> {
+    for (const record of await listPendingDocumentPdfs()) {
+      if (record.pendingMetadata) await this.saveImportedDocumentMeta(record.pendingMetadata);
+    }
+  },
+
+  async hasPendingDocumentPdfs(): Promise<boolean> {
+    return (await listPendingDocumentPdfs()).length > 0;
+  },
+
+  async flushPendingDocumentPdfs(): Promise<void> {
+    for (const record of await listPendingDocumentPdfs()) {
+      assertWebAccountContext();
+      // Recover an interrupted import: the same IndexedDB record contains both
+      // the original PDF and its initial metadata. Existing tombstones win.
+      const current = record.pendingMetadata
+        ? await this.saveImportedDocumentMeta(record.pendingMetadata)
+        : normalizeDocumentiData((await this.loadUiSettings()).documentiData);
+      if (!current.savedDocuments.some((doc) => doc.id === record.id && doc.deleted)) {
+        await this.uploadDocumentPdfToSync(record.id, new Uint8Array(record.data));
+      }
+      await markDocumentPdfUploaded(record);
+    }
+  },
+
   async clearLocalAccountData(): Promise<void> {
+    if (await this.hasPendingDocumentPdfs()) {
+      throw new Error('Completa il caricamento dei PDF prima di disconnetterti.');
+    }
     if (isTauriRuntime()) {
       await enqueueTauriWrite(async () => {
         await invoke<void>('clear_local_account_data');
@@ -1993,7 +2091,7 @@ export const backend = {
     lastKnownDriveModifiedTime = null;
     clearGoogleCalendarMetaCache();
     clearAttachmentCache();
-    void clearAllDocumentPdfBytes();
+    await clearAllDocumentPdfBytes();
     try {
       localStorage.removeItem(LS_SECTIONS);
       localStorage.removeItem(LS_NOTES);
@@ -2009,7 +2107,7 @@ export const backend = {
       localStorage.removeItem(LS_EVENT_TITLE_OVERRIDES);
       localStorage.removeItem(LS_EVENT_TIME_OVERRIDES);
       localStorage.removeItem(LS_OFFLINE_OK);
-      localStorage.removeItem('giorno_seen_cal_events_v1');
+      localStorage.removeItem(`${STORAGE_PREFIX}seen_cal_events_v1`);
     } catch {
       // ignore storage errors
     }
@@ -2069,6 +2167,8 @@ export const backend = {
       const cfg = await this.getOAuthConfig();
       const session = getStoredWebSession('google');
       await this.clearLocalAccountData();
+      assertWebAccountContext();
+      clearStoredWebToken('microsoft');
       clearStoredWebToken('google');
       const workerBase = (cfg.oauthWorkerUrl || '').trim().replace(/\/+$/, '');
       if (workerBase) {
@@ -2095,6 +2195,7 @@ export const backend = {
 
   async syncGoogleDrive(mode: DriveSyncMode = 'normal'): Promise<ExtendedSyncResult> {
     if (isTauriRuntime()) {
+      await this.flushPendingDocumentPdfs();
       return enqueueTauriWrite(async () => {
         const res = await invokeDrive<SyncResult>('sync_google_drive', { mode }).catch(async (error) => {
           desktopDrivePending = await invoke<boolean>('has_pending_drive_changes').catch(() => desktopDrivePending);
@@ -2134,7 +2235,9 @@ export const backend = {
 
     const synchronize = async (): Promise<ExtendedSyncResult> => {
       await readWebArchive();
+      await this.flushPendingDocumentPdfs();
       const cfg = await this.getOAuthConfig();
+      assertWebAccountContext();
       const hasSyncedBefore = Boolean(lastSyncedAt);
       const syncAccountEpoch = accountEpoch;
 
@@ -2158,7 +2261,8 @@ export const backend = {
         readFresh,
         cfg.googleClientId,
         mode,
-        cfg.oauthWorkerUrl || ''
+        cfg.oauthWorkerUrl || '',
+        () => this.flushPendingDocumentPdfs()
       );
 
       const writeRes = await writeWebArchive(() => {
@@ -2253,6 +2357,7 @@ export const backend = {
       return invoke<GoogleCalendarInfo[]>('list_google_calendars');
     }
     const cfg = await this.getOAuthConfig();
+    assertWebAccountContext();
     return webListGoogleCalendars(cfg.googleClientId, cfg.oauthWorkerUrl || '');
   },
 
@@ -2361,6 +2466,7 @@ export const backend = {
       });
     }
     const cfg = await this.getOAuthConfig();
+    assertWebAccountContext();
     const res = await webFetchCalendarEventsWithMeta(
       startIso,
       endIso,
@@ -2417,6 +2523,7 @@ export const backend = {
       });
     }
     const cfg = await this.getOAuthConfig();
+    assertWebAccountContext();
     return webListGoogleDriveFolders(
       cfg.googleClientId,
       cfg.oauthWorkerUrl || '',
@@ -2436,6 +2543,7 @@ export const backend = {
       });
     }
     const cfg = await this.getOAuthConfig();
+    assertWebAccountContext();
     return webCreateGoogleDriveFolder(
       cfg.googleClientId,
       cfg.oauthWorkerUrl || '',
@@ -2457,6 +2565,7 @@ export const backend = {
       });
     }
     const cfg = await this.getOAuthConfig();
+    assertWebAccountContext();
     return webUploadPdfToGoogleDrive(
       cfg.googleClientId,
       cfg.oauthWorkerUrl || '',
@@ -2477,6 +2586,7 @@ export const backend = {
       return;
     }
     const cfg = await this.getOAuthConfig();
+    assertWebAccountContext();
     await webUploadAppDataPdf(cfg.googleClientId, cfg.oauthWorkerUrl || '', docId, pdfBytes);
   },
 
@@ -2489,6 +2599,7 @@ export const backend = {
       return b64 ? base64ToBytes(b64) : null;
     }
     const cfg = await this.getOAuthConfig();
+    assertWebAccountContext();
     return webDownloadAppDataPdf(cfg.googleClientId, cfg.oauthWorkerUrl || '', docId);
   },
 

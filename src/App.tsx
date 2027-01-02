@@ -1,3 +1,4 @@
+import { hasWebAccountContextChanged, LS_GOOGLE_TOKEN, webStoragePrefix } from './services/webOAuth';
 import { NoteDisplayContext } from './utils/noteDisplayContext';
 import { BulkActionDialog, bulkCalendarEventKey, type BulkAction, type BulkKind, type BulkSelectionControls } from './components/BulkSelection';
 import { exportRecoveryNote } from './utils/exportNotes';
@@ -35,6 +36,7 @@ import {
   computeSyncedNotePatches,
   encodeTrashedDateBlockContent,
   extractAllDateBlocksWithIndex,
+  normalizeHtmlForEditorCompare,
   insertDateBlockAtIndexInHtml,
   parseTrashedDateBlockContent,
   remapDateBlockLinks,
@@ -69,6 +71,7 @@ import {
   createDefaultDocumentiData,
   normalizeDocumentiData,
   type DocumentiSyncedData,
+  type DocumentiSavedDocumentMeta,
 } from './utils/documentiEngine';
 import {
   DEFAULT_TODO_CHECKLIST_HTML,
@@ -126,7 +129,7 @@ function sortNotesDeterministic(list: Note[]): Note[] {
   );
 }
 
-const LS_SEEN_CAL_EVENTS = 'giorno_seen_cal_events_v1';
+const LS_SEEN_CAL_EVENTS = `${webStoragePrefix}seen_cal_events_v1`;
 
 type SeenCalEventsStore = Record<string, Record<string, CalendarEvent>>;
 
@@ -1542,12 +1545,8 @@ export const App: React.FC = () => {
 
   const applyUiSettingsToState = useCallback((ui: UiSettings) => {
     setLegacyPreferences(ui);
-    if (ui.finanzeData) {
-      setFinanzeData(normalizeFinanzeData(ui.finanzeData));
-    }
-    if (ui.documentiData) {
-      setDocumentiData(normalizeDocumentiData(ui.documentiData));
-    }
+    setFinanzeData(ui.finanzeData ? normalizeFinanzeData(ui.finanzeData) : createDefaultFinanzeData());
+    setDocumentiData(ui.documentiData ? normalizeDocumentiData(ui.documentiData) : createDefaultDocumentiData());
     setNoteSortModesBySection(ui.noteSortModesBySection);
     setSidebarWidth(ui.sidebarWidth);
     setNotesColWidth(ui.notesColWidth);
@@ -2067,6 +2066,17 @@ export const App: React.FC = () => {
         if (cancelled) return;
         setOAuthConfig(cfg);
         setAuth(authSt);
+
+        if (authSt.google.connected || localStorage.getItem(LS_OFFLINE_OK) === '1') {
+          try {
+            await backend.recoverPendingDocumentMetadata();
+          } catch (error) {
+            if (!cancelled) showToast(error instanceof Error ? error.message : 'Recupero dei PDF locali non riuscito.');
+          }
+          const ui = await backend.loadUiSettings();
+          if (cancelled) return;
+          applyUiSettingsToState(ui);
+        }
 
         if (authSt.google.connected) {
           localStorage.removeItem(LS_OFFLINE_OK);
@@ -3471,31 +3481,31 @@ export const App: React.FC = () => {
       if (!sourceNote || !targetNote || sourceNote.id === targetNote.id) return;
 
       const targetSec = allSectionsRef.current.find((s) => s.id === targetNote.sectionId);
-      const now = nextUpdatedAt(sourceNote.updatedAt, targetNote.updatedAt);
-      const blockTitle = getEffectiveNoteTitle(sourceNote);
-
-      const nextTargetHtml = appendDateBlockToHtml(targetNote.contentHtml, {
-        dateIso: sourceNote.dateIso,
-        title: blockTitle,
-        innerHtml: sourceNote.contentHtml,
-        syncGroupId: sourceNote.syncGroupId || null,
-        startTime: sourceNote.linkedEvent?.startTime || null,
-        endTime: sourceNote.linkedEvent?.endTime || null,
-      });
-
-      setAllNotes((prev) =>
-        prev
-          .filter((n) => n.id !== sourceNote.id)
-          .map((n) =>
-            n.id === targetNote.id
-              ? {
-                  ...n,
-                  contentHtml: nextTargetHtml,
-                  updatedAt: nextUpdatedAt(n.updatedAt, now),
-                }
-              : n
-          )
-      );
+      try {
+        if (localDrafts.current.size) {
+          throw new Error('Attendi il salvataggio delle note prima di riprovare.');
+        }
+        // Build from the durable versions, not optimistic UI timestamps.
+        const stored = await backend.listAllNotes();
+        const source = stored.find((note) => note.id === sourceNote.id && !note.deleted);
+        const target = stored.find((note) => note.id === targetNote.id && !note.deleted);
+        if (!source || !target || localDrafts.current.size) {
+          throw new Error('La selezione è cambiata. Riprova.');
+        }
+        const nextTargetHtml = appendDateBlockToHtml(target.contentHtml, {
+          dateIso: source.dateIso,
+          title: getEffectiveNoteTitle(source),
+          innerHtml: source.contentHtml,
+          syncGroupId: source.syncGroupId || null,
+          startTime: source.linkedEvent?.startTime || null,
+          endTime: source.linkedEvent?.endTime || null,
+        });
+        await backend.transferNoteContentAndPurge(source, target, nextTargetHtml);
+        setAllNotes(sortNotesDeterministic(withLocalDrafts(await backend.listAllNotes())));
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : 'Spostamento della nota non riuscito.');
+        return;
+      }
 
       const environmentId = getNoteEnvironmentId(targetNote);
       if (environmentId !== activeEnvironment.id) {
@@ -3509,13 +3519,11 @@ export const App: React.FC = () => {
       setMobileNavOpen(false);
       setMobileEditorOpen(true);
 
-      await backend.patchNote(targetNote.id, { contentHtml: nextTargetHtml, updatedAt: now });
-      await backend.permanentlyDeleteNote(sourceNote.id);
       const label = targetNote.title.trim() || targetSec?.name || 'Nota';
       showToast(`Nota spostata come box data in «${label}»`);
       scheduleDriveSync();
     },
-    [activeEnvironment.id, getNoteEnvironmentId, scheduleDriveSync, showToast]
+    [activeEnvironment.id, getNoteEnvironmentId, scheduleDriveSync, showToast, withLocalDrafts]
   );
 
   // Move a note into a brand-new empty note created on the spot inside a target section as a DateSectionBlock
@@ -4556,6 +4564,7 @@ export const App: React.FC = () => {
     const onDeleteDateBlock = (ev: Event) => {
       const detail = (ev as CustomEvent<DeleteDateBlockEventDetail>).detail;
       if (!detail) return;
+      const expectedParent = allNotesRef.current.find((n) => n.id === detail.parentNoteId && !n.deleted);
       const displayLabel = detail.title.trim()
         ? `${detail.title.trim()} (${detail.dateHeading})`
         : detail.dateHeading;
@@ -4565,36 +4574,59 @@ export const App: React.FC = () => {
         message: `Il blocco «${displayLabel}» verrà spostato nel Cestino. Potrai recuperarlo entro 30 giorni prima della cancellazione automatica.`,
         confirmLabel: 'Sposta nel Cestino',
         onConfirm: async () => {
-          detail.onConfirmRemove();
-          const now = nextUpdatedAt();
-          const encodedContent = resolvedActiveNoteId
-            ? encodeTrashedDateBlockContent(
-                {
-                  parentNoteId: resolvedActiveNoteId,
-                  blockIndex: detail.blockIndex,
-                  dateIso: detail.dateIso,
-                  title: detail.title,
-                  syncGroupId: detail.syncGroupId,
-                  startTime: detail.startTime || null,
-                  endTime: detail.endTime || null,
-                },
-                detail.contentHtml || ''
-              )
-            : detail.contentHtml || '';
-          const trashedNote: Note = {
-            id: createId('note'),
-            sectionId: activeSection.id,
-            dateIso: detail.dateIso,
-            title: detail.title.trim() || `Blocco data · ${detail.dateHeading}`,
-            contentHtml: encodedContent,
-            linkedEvent: null,
-            createdAt: now,
-            updatedAt: now,
-            deleted: true,
-            deletedAt: now,
-          };
-          setAllNotes((prev) => sortNotesDeterministic([trashedNote, ...prev]));
-          await backend.upsertNote(trashedNote);
+          try {
+            if (!expectedParent || !detail.parentNoteId || detail.dateBlockIndex < 0 ||
+                !detail.isCurrent() || localDrafts.current.has(detail.parentNoteId)) {
+              throw new Error('Attendi il salvataggio della nota e riprova.');
+            }
+            const storedNotes = await backend.listAllNotes();
+            const parent = storedNotes.find((n) => n.id === detail.parentNoteId && !n.deleted);
+            if (!parent ||
+                normalizeHtmlForEditorCompare(parent.contentHtml) !== normalizeHtmlForEditorCompare(expectedParent.contentHtml) ||
+                !detail.isCurrent() || localDrafts.current.has(parent.id)) {
+              throw new Error('La nota è cambiata. Riapri il blocco e riprova.');
+            }
+            const remainingHtml = removeDateBlockAtIndex(detail.expectedHtml, detail.dateBlockIndex);
+            if (remainingHtml === null) throw new Error('Il blocco data non è più disponibile.');
+            const now = nextUpdatedAt(parent.updatedAt);
+            const encodedContent = encodeTrashedDateBlockContent({
+              parentNoteId: parent.id,
+              blockIndex: detail.blockIndex,
+              dateIso: detail.dateIso,
+              title: detail.title,
+              syncGroupId: detail.syncGroupId,
+              startTime: detail.startTime || null,
+              endTime: detail.endTime || null,
+            }, detail.contentHtml || '');
+            const trashedNote: Note = {
+              id: createId('note'),
+              sectionId: parent.sectionId,
+              environmentId: parent.environmentId,
+              dateIso: detail.dateIso,
+              title: detail.title.trim() || `Blocco data · ${detail.dateHeading}`,
+              contentHtml: encodedContent,
+              linkedEvent: null,
+              createdAt: now,
+              updatedAt: now,
+              deleted: true,
+              deletedAt: now,
+            };
+            const { touchedNotes, primaryNote } = computeSyncedNotePatches(
+              storedNotes, parent.id, { contentHtml: remainingHtml }, now, nextUpdatedAt
+            );
+            if (!primaryNote || touchedNotes.some((note) => localDrafts.current.has(note.id))) {
+              throw new Error('Attendi il salvataggio delle note collegate e riprova.');
+            }
+            const touchedIds = new Set(touchedNotes.map((note) => note.id));
+            await backend.saveTransferredContent([], [...touchedNotes, trashedNote], {
+              sections: [],
+              notes: storedNotes.filter((note) => touchedIds.has(note.id)).map((note) => [note.id, note.updatedAt]),
+            });
+            setAllNotes(sortNotesDeterministic(withLocalDrafts(await backend.listAllNotes())));
+          } catch (error) {
+            showToast(error instanceof Error ? error.message : 'Impossibile spostare il blocco nel Cestino.');
+            return;
+          }
           scheduleDriveSync();
         },
       });
@@ -5174,6 +5206,17 @@ export const App: React.FC = () => {
     [scheduleDriveSync]
   );
 
+  const handleImportDocument = useCallback(async (meta: DocumentiSavedDocumentMeta) => {
+    try {
+      const saved = await backend.saveImportedDocumentMeta(meta);
+      setDocumentiData(saved);
+      return saved;
+    } finally {
+      // The durable PDF queue can recover an interrupted metadata write.
+      scheduleDriveSync();
+    }
+  }, [scheduleDriveSync]);
+
   const handleRenameSection = useCallback(
     async (sectionId: string, nextName: string) => {
       const trimmed = nextName.trim();
@@ -5326,39 +5369,31 @@ export const App: React.FC = () => {
           (n) => n.id === parsedBlock.meta.parentNoteId && !n.deleted
         );
         if (parentNote) {
-          const now = nextUpdatedAt(parentNote.updatedAt);
-          const restoredParentHtml = insertDateBlockAtIndexInHtml(
-            parentNote.contentHtml,
-            parsedBlock.meta.blockIndex,
-            {
-              dateIso: parsedBlock.meta.dateIso,
-              title: parsedBlock.meta.title,
-              innerHtml: parsedBlock.innerHtml,
-              syncGroupId: parsedBlock.meta.syncGroupId || null,
-              startTime: parsedBlock.meta.startTime || null,
-              endTime: parsedBlock.meta.endTime || null,
+          try {
+            if (localDrafts.current.size) {
+              throw new Error('Attendi il salvataggio della nota prima di riprovare.');
             }
-          );
-
-          setAllNotes((prev) =>
-            prev
-              .filter((n) => n.id !== noteId)
-              .map((n) =>
-                n.id === parentNote.id
-                  ? {
-                      ...n,
-                      contentHtml: restoredParentHtml,
-                      updatedAt: nextUpdatedAt(n.updatedAt, now),
-                    }
-                  : n
-              )
-          );
-
-          await backend.patchNote(parentNote.id, {
-            contentHtml: restoredParentHtml,
-            updatedAt: now,
-          });
-          await backend.permanentlyDeleteNote(noteId);
+            const stored = await backend.listAllNotes();
+            const source = stored.find((n) => n.id === trashed.id && n.deleted);
+            const target = stored.find((n) => n.id === parentNote.id && !n.deleted);
+            const block = parseTrashedDateBlockContent(source?.contentHtml);
+            if (!source || !target || !block || block.meta.parentNoteId !== target.id || localDrafts.current.size) {
+              throw new Error('La selezione è cambiata. Riprova.');
+            }
+            const restoredParentHtml = insertDateBlockAtIndexInHtml(target.contentHtml, block.meta.blockIndex, {
+              dateIso: block.meta.dateIso,
+              title: block.meta.title,
+              innerHtml: block.innerHtml,
+              syncGroupId: block.meta.syncGroupId || null,
+              startTime: block.meta.startTime || null,
+              endTime: block.meta.endTime || null,
+            });
+            await backend.transferNoteContentAndPurge(source, target, restoredParentHtml);
+            setAllNotes(sortNotesDeterministic(withLocalDrafts(await backend.listAllNotes())));
+          } catch (error) {
+            showToast(error instanceof Error ? error.message : 'Ripristino del blocco non riuscito.');
+            return;
+          }
           scheduleDriveSync();
           showToast(
             `Blocco data ripristinato in «${parentNote.title.trim() || 'Nota senza titolo'}»`,
@@ -5474,9 +5509,20 @@ export const App: React.FC = () => {
     });
   }, [activeEnvironment.id, activeEnvironment.name, getNoteEnvironmentId, scheduleDriveSync]);
 
+  useEffect(() => {
+    const onAccountChange = (event: StorageEvent) => {
+      if ((event.key === LS_GOOGLE_TOKEN || event.key === null) && hasWebAccountContextChanged()) {
+        window.location.reload();
+      }
+    };
+    window.addEventListener('storage', onAccountChange);
+    return () => window.removeEventListener('storage', onAccountChange);
+  }, []);
+
   const handleSaveOAuthConfig = useCallback(async (cfg: OAuthConfig) => {
     setOAuthConfig(cfg);
     await backend.saveOAuthConfig(cfg);
+    if (hasWebAccountContextChanged()) window.location.reload();
   }, []);
 
   const handleLoginGoogle = useCallback(async () => {
@@ -5484,7 +5530,9 @@ export const App: React.FC = () => {
     setCloudBootError(null);
     setAuthLoading('google');
     try {
+      if (localDrafts.current.size) throw new Error('Salva le modifiche locali prima di cambiare account.');
       const st = await backend.loginGoogle();
+      if (hasWebAccountContextChanged()) { window.location.reload(); return; }
       setAuth(st);
       localStorage.removeItem(LS_OFFLINE_OK);
       setOfflineBypass(false);
@@ -5504,7 +5552,9 @@ export const App: React.FC = () => {
     setCloudBootError(null);
     setAuthLoading('google');
     try {
+      if (localDrafts.current.size) throw new Error('Salva le modifiche locali prima di cambiare account.');
       const st = await backend.reconnectGoogleInteractive(requestConsent);
+      if (hasWebAccountContextChanged()) { window.location.reload(); return; }
       setAuth(st);
       await runGoogleDriveSync({ force: true });
       setCloudBootStage('ready');
@@ -5519,6 +5569,7 @@ export const App: React.FC = () => {
     const st = auth.google.connected
       ? await backend.reconnectGoogleInteractive(true)
       : await backend.loginGoogle();
+    if (hasWebAccountContextChanged()) { window.location.reload(); return false; }
     setAuth(st);
     if (st.google.connected) {
       void runGoogleDriveSync({ force: true }).catch(() => {});
@@ -5614,15 +5665,16 @@ export const App: React.FC = () => {
       return;
     }
     try {
-      if (provider === 'google' && backend.hasDirtyChanges()) {
+      if (provider === 'google' && (backend.hasDirtyChanges() || await backend.hasPendingDocumentPdfs())) {
         const synced = await runGoogleDriveSync({ force: true });
-        if (!synced || backend.hasDirtyChanges()) {
+        if (!synced || backend.hasDirtyChanges() || await backend.hasPendingDocumentPdfs()) {
           showToast('Completa la sincronizzazione prima di disconnetterti.');
           return;
         }
       }
       const st = await backend.logoutProvider(provider);
       if (provider === 'google' && isTauriRuntime()) await backend.clearLocalAccountData();
+      if (hasWebAccountContextChanged()) { window.location.reload(); return; }
       setAuth(st);
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : String(error));
@@ -5635,6 +5687,8 @@ export const App: React.FC = () => {
       setLocalWrites({});
       setAllSections([]);
       setAllNotes([]);
+      setFinanzeData(createDefaultFinanzeData());
+      setDocumentiData(createDefaultDocumentiData());
       setEvents([]);
       setActiveNoteId(null);
       setIsTrashView(false);
@@ -6031,6 +6085,7 @@ export const App: React.FC = () => {
           <DocumentiView
             data={documentiData}
             onChangeData={handleChangeDocumentiData}
+            onImportDocument={handleImportDocument}
             googleConnected={auth.google.connected}
             onAuthorizeDrive={handleAuthorizeDriveForDocuments}
             onNotify={showToast}

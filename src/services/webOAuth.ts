@@ -17,13 +17,33 @@ import { mergeNoteVersions, recordNoteBase, recoverNoteAfterRemotePurge, type No
 import { drivePdfArchiveName, mergeDocumentiData } from '../utils/documentiEngine';
 export type { NoteSyncBase } from './noteRevisions';
 
-const LS_GOOGLE_TOKEN = 'giorno_web_google_token_v1';
-const LS_MS_TOKEN = 'giorno_web_ms_token_v1';
+export const LS_GOOGLE_TOKEN = isDevWebChannel()
+  ? 'giorno_dev_web_google_token_v2' : 'giorno_web_google_token_v2';
 
 export function isDevWebChannel(): boolean {
   if (typeof window === 'undefined') return false;
   if ('__TAURI_INTERNALS__' in window) return false;
   return /\/dev(\/|$)/i.test(window.location.pathname);
+}
+
+// The account context stays fixed for the lifetime of a page. A different login
+// must reload before any archive or PDF can be read or synchronized.
+const webAccountId = typeof localStorage !== 'undefined'
+  ? getStoredWebSession('google')?.accountId ?? null : null;
+export const webStoragePrefix = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+  ? 'giorno_'
+  : `giorno_${isDevWebChannel() ? 'dev_' : ''}v2_${webAccountId ? 'account_' + encodeURIComponent(webAccountId) : 'offline'}_`;
+const LS_MS_TOKEN = `${webStoragePrefix}web_ms_token_v2`;
+
+export function hasWebAccountContextChanged(): boolean {
+  return typeof window !== 'undefined' && !('__TAURI_INTERNALS__' in window) &&
+    (getStoredWebSession('google')?.accountId ?? null) !== webAccountId;
+}
+
+export function assertWebAccountContext(): void {
+  if (hasWebAccountContextChanged()) {
+    throw createAuthExpiredError('Account Google cambiato. Ricarica myLife.');
+  }
 }
 
 export const DRIVE_SYNC_FILENAME = isDevWebChannel()
@@ -109,6 +129,7 @@ const GOOGLE_SCOPES =
 
 export interface WebToken {
   accessToken: string;
+  accountId?: string;
   refreshToken?: string | null;
   encryptedSession?: string | null;
   expiresAt: number; // unix ms
@@ -349,6 +370,7 @@ export function getStoredWebSession(provider: 'google' | 'microsoft'): WebToken 
   try {
     const parsed = JSON.parse(raw) as WebToken;
     if (!parsed || typeof parsed.accessToken !== 'string') return null;
+    if (provider === 'google' && (typeof parsed.accountId !== 'string' || !parsed.accountId)) return null;
     return parsed;
   } catch {
     return null;
@@ -458,6 +480,35 @@ export function resetWorkerHealthCacheForTests(): void {
   googleRefreshInFlight = null;
 }
 
+async function googleProfile(accessToken: string): Promise<{ sub: string; email?: string; name?: string; picture?: string }> {
+  const res = await fetchForDrive('https://www.googleapis.com/oauth2/v3/userinfo', {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    cache: 'no-store',
+  });
+  await checkDriveResponse(res, 'Verifica account Google');
+  const profile = await res.json();
+  if (typeof profile?.sub !== 'string' || !profile.sub) {
+    throw createAuthExpiredError('Identità Google non verificabile. Riconnetti Google.');
+  }
+  return profile;
+}
+
+function persistGoogleSession(token: WebToken): void {
+  // Unlike best-effort preferences, a failed session write must not be reported
+  // as a successful login.
+  localStorage.setItem(LS_GOOGLE_TOKEN, JSON.stringify(token));
+}
+
+async function persistVerifiedRefresh(session: WebToken, token: WebToken): Promise<void> {
+  const profile = await googleProfile(token.accessToken);
+  const current = getStoredWebSession('google');
+  if (profile.sub !== session.accountId || current?.accountId !== session.accountId ||
+      current?.accessToken !== session.accessToken) {
+    throw createAuthExpiredError('Account Google cambiato durante il rinnovo.');
+  }
+  persistGoogleSession(token);
+}
+
 async function refreshGoogleTokenViaWorkerOnce(
   base: string,
   session: WebToken,
@@ -522,7 +573,7 @@ async function refreshGoogleTokenViaWorkerOnce(
       expiresAt: safeExpiresAt(data.expires_in),
       encryptedSession: data.encrypted_session ?? session.encryptedSession ?? null,
     };
-    safeSetLocalStorage(LS_GOOGLE_TOKEN, JSON.stringify(nextToken));
+    await persistVerifiedRefresh(session, nextToken);
     return nextToken;
   } finally {
     window.clearTimeout(timer);
@@ -641,7 +692,7 @@ async function refreshGoogleTokenViaGis(
     accessToken: refreshed.accessToken,
     expiresAt: safeExpiresAt(refreshed.expiresIn),
   };
-  safeSetLocalStorage(LS_GOOGLE_TOKEN, JSON.stringify(nextToken));
+  await persistVerifiedRefresh(session, nextToken);
   return { ok: true, token: nextToken };
 }
 
@@ -699,7 +750,13 @@ async function getGoogleDriveToken(
   }
 
   const outcome = await googleRefreshInFlight;
-  if (outcome.ok) return outcome.token;
+  if (getStoredWebSession('google')?.accountId !== session.accountId) {
+    throw createAuthExpiredError('Account Google cambiato durante il rinnovo.');
+  }
+  if (outcome.ok) {
+    if (outcome.token.accountId !== session.accountId) throw createAuthExpiredError('Account Google cambiato durante il rinnovo.');
+    return outcome.token;
+  }
 
   if (!forceRefresh && sessionStillValid) return session;
   if (outcome.workerError instanceof DriveSyncError && outcome.workerError.kind === 'temporary') {
@@ -733,9 +790,16 @@ export async function ensureFreshGoogleToken(
 }
 
 async function createDriveRequester(clientId: string, workerUrl: string) {
+  const accountId = getStoredWebSession('google')?.accountId;
   let token = await getGoogleDriveToken(clientId, false, workerUrl);
+  const assertSameAccount = () => {
+    if (!accountId || getStoredWebSession('google')?.accountId !== accountId || token.accountId !== accountId) {
+      throw createAuthExpiredError('Account Google cambiato durante la richiesta.');
+    }
+  };
   return async (url: string, operation: string, init?: RequestInit): Promise<Response> => {
     const send = () => {
+      assertSameAccount();
       const headers = new Headers(init?.headers);
       headers.set('Authorization', `Bearer ${token.accessToken}`);
       return fetchForDrive(url, { cache: 'no-store', ...init, headers });
@@ -749,6 +813,7 @@ async function createDriveRequester(clientId: string, workerUrl: string) {
         : await getGoogleDriveToken(clientId, true, workerUrl);
       response = await send();
     }
+    assertSameAccount();
     await checkDriveResponse(response, operation);
     return response;
   };
@@ -894,7 +959,7 @@ export async function webLoginGoogle(
 
     const onMsg = (ev: MessageEvent) => {
       if (ev.origin !== window.location.origin) return;
-      if (ev.data?.type !== 'GIORNO_OAUTH_CALLBACK' || ev.data?.provider !== 'google') return;
+      if (ev.data?.type !== 'GIORNO_OAUTH_CALLBACK' || ev.data?.provider !== 'google' || ev.source !== popup) return;
       cleanup();
       if (ev.data.error) return reject(new Error(`Accesso Google negato: ${ev.data.error}`));
       if (ev.data.state !== state) return reject(new Error('Verifica di sicurezza state fallita.'));
@@ -916,7 +981,7 @@ export async function webLoginGoogle(
 
   let accessToken = callbackData.accessToken || '';
   let expiresIn = callbackData.expiresIn || 3600;
-  let encryptedSession: string | null = existingSession?.encryptedSession ?? null;
+  let encryptedSession: string | null = null;
 
   if (useAuthCode && callbackData.code) {
     const controller = new AbortController();
@@ -969,14 +1034,8 @@ export async function webLoginGoogle(
       if (forceSelect) {
         throw new Error(exchangeErrorMsg);
       }
-      const fallbackSession: WebToken = existingSession || {
-        accessToken: '',
-        encryptedSession,
-        expiresAt: 0,
-        email: hint,
-        name: null,
-        avatarUrl: null,
-      };
+      if (!existingSession) throw new Error(exchangeErrorMsg);
+      const fallbackSession = existingSession;
       const gisFallback = await refreshGoogleTokenViaGis(clientId, fallbackSession, 8000);
       if (gisFallback.ok) {
         accessToken = gisFallback.token.accessToken;
@@ -987,27 +1046,21 @@ export async function webLoginGoogle(
     }
   }
 
-  let profile: { email?: string; name?: string; picture?: string } = {};
-  try {
-    const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-      headers: { Authorization: `Bearer ${accessToken}` },
-      cache: 'no-store',
-    });
-    if (res.ok) profile = await res.json();
-  } catch {
-    // non-fatal
-  }
-
-  const sameAccount = !profile.email || !existingSession?.email || profile.email === existingSession.email;
+  const profile = await googleProfile(accessToken);
+  const sameAccount = profile.sub === existingSession?.accountId;
   const token: WebToken = {
     accessToken,
-    encryptedSession: sameAccount ? encryptedSession : (useAuthCode ? encryptedSession : null),
+    accountId: profile.sub,
+    encryptedSession: encryptedSession ?? (sameAccount ? existingSession?.encryptedSession ?? null : null),
     expiresAt: safeExpiresAt(expiresIn),
-    email: profile.email || (!forceSelect ? hint : null) || null,
-    name: profile.name || (sameAccount ? existingSession?.name : null) || null,
-    avatarUrl: profile.picture || (sameAccount ? existingSession?.avatarUrl : null) || null,
+    email: profile.email ?? null,
+    name: profile.name ?? null,
+    avatarUrl: profile.picture ?? null,
   };
-  safeSetLocalStorage(LS_GOOGLE_TOKEN, JSON.stringify(token));
+  if ((getStoredWebSession('google')?.accountId ?? null) !== (existingSession?.accountId ?? null)) {
+    throw createAuthExpiredError('Account Google cambiato durante l’accesso. Riprova.');
+  }
+  persistGoogleSession(token);
   return token;
 }
 
@@ -1270,8 +1323,10 @@ export async function webSyncGoogleDrive(
   getFreshLocal: () => LocalSyncSnapshotInput,
   googleClientId = '',
   mode: DriveSyncMode = 'normal',
-  workerUrl = ''
+  workerUrl = '',
+  beforeUpload?: () => Promise<void>
 ): Promise<WebDriveSyncOutcome> {
+  assertWebAccountContext();
   const request = await createDriveRequester(googleClientId, workerUrl);
 
   const versioned = isDevWebChannel();
@@ -1605,6 +1660,7 @@ export async function webSyncGoogleDrive(
     uploadedBases.set(note.id, recordNoteBase(note, previous));
   }
   if (needsUpload) {
+    await beforeUpload?.();
     const data = {
       version: versioned ? 4 : 3,
       syncedAt,
