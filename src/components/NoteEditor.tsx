@@ -1022,7 +1022,7 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
 
         <div className="editor-title-row">
           <div className="editor-title-field">
-            <span className="editor-title-input editor-title-measure" aria-hidden="true">
+            <span className="editor-title-measure" aria-hidden="true">
               {note.title || 'Titolo della nota...'}
             </span>
             <input
