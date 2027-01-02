@@ -16827,3 +16827,47 @@ button.note-toc-row:hover { color:var(--accent); background:var(--accent-subtle)
   .editor-title-field { min-width:min(100%, 195px); }
   .note-toc-control { width:32px; height:32px; }
 }
+
+/* Fullscreen heading navigation lives outside the editable note. The A4
+   sheet keeps its centered width and the right-hand thumbnails remain free. */
+.note-outline-nav {
+  display:none;
+  grid-column:1; grid-row:1; align-self:start; justify-self:end;
+  position:sticky; top:12px; z-index:2;
+  width:min(224px,calc(100% - 16px)); min-width:0; margin-inline-end:16px;
+  max-height:calc(100dvh - 220px);
+  flex-direction:column; gap:7px; padding:10px 6px 6px;
+  border:1px solid var(--outline-subtle); border-radius:14px;
+  background:var(--surface-sheet);
+  box-shadow:0 2px 8px rgba(0,0,0,.03);
+  color:var(--text-primary);
+}
+.note-outline-nav-header {
+  display:flex; align-items:center; gap:7px;
+  padding:0 7px 5px; font-size:.78rem; font-weight:700;
+  color:var(--text-secondary);
+}
+.note-outline-nav-list {
+  min-height:0; overflow-y:auto; overscroll-behavior:contain;
+  scrollbar-width:thin; display:flex; flex-direction:column; gap:2px;
+}
+.note-outline-nav-row {
+  display:flex; flex:none; align-items:baseline; gap:5px; min-width:0;
+  width:100%; text-align:left; border:0; border-radius:7px;
+  padding:6px 7px; background:transparent; color:var(--text-secondary);
+  font:500 .75rem/1.35 var(--font-sans); cursor:pointer;
+}
+.note-outline-nav-row:hover { background:var(--surface-container-low); color:var(--text-primary); }
+.note-outline-nav-row[aria-current='location'] { background:var(--accent-container); color:var(--accent-on-container); font-weight:650; }
+.note-outline-nav-number { flex:none; font-variant-numeric:tabular-nums; opacity:.83; }
+.note-outline-nav-text { min-width:0; overflow-wrap:anywhere; }
+@media (min-width:1180px) {
+  .note-document-layout.is-document > .note-outline-nav { display:flex; }
+}
+@media (min-width:900px) {
+  .note-document-layout.is-continuous:has(> .note-outline-nav) {
+    display:grid; grid-template-columns:220px minmax(0,1fr); align-items:start;
+  }
+  .note-document-layout.is-continuous > .note-outline-nav { display:flex; width:calc(100% - 16px); }
+  .note-document-layout.is-continuous:has(> .note-outline-nav) > .note-paper { grid-column:2; grid-row:1; min-width:0; }
+}

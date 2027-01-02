@@ -1,4 +1,5 @@
 import { NotePageNavigator } from './NotePageNavigator';
+import { NoteOutlineNavigator } from './NoteOutlineNavigator';
 import { NoteDisplayContext } from '../utils/noteDisplayContext';
 import { NoteStylesMenu } from './NoteStylesMenu';
 import { calendarMonthDays } from '../utils/calendarMonthDays';
@@ -1411,6 +1412,7 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
       >
         <NoteTypographyContext.Provider value={noteTypography}>
           <div className={`note-document-layout ${documentMode ? 'is-document' : 'is-continuous'}`}>
+          {isFullscreen && !isMobileViewport && <NoteOutlineNavigator editor={editor} scrollRef={bodyScrollRef} />}
           <div
             className="note-paper"
             style={{ '--note-paper-height': `${paperPages[paperPages.length - 1].top + paperPages[paperPages.length - 1].height}px` } as React.CSSProperties}
