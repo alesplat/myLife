@@ -1,7 +1,11 @@
+import { NotePageNavigator } from './NotePageNavigator';
+import { NoteOutlineNavigator } from './NoteOutlineNavigator';
+import { NoteDisplayContext } from '../utils/noteDisplayContext';
+import { NoteStylesMenu } from './NoteStylesMenu';
 import { calendarMonthDays } from '../utils/calendarMonthDays';
 import { sortDateBlocks } from '../utils/sortDateBlocks';
 import { CalendarMonthNavigation } from './CalendarMonthNavigation';
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useEditor, useEditorState, EditorContent } from '@tiptap/react';
 import {
   format,
@@ -173,6 +177,8 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
   onOpenLinkSync,
   onRequestDeleteNote,
 }) => {
+  const { layout } = useContext(NoteDisplayContext);
+  const documentMode = layout === 'document';
   // Per-note base typography so changing global defaults in Settings never alters existing notes
   const defaultNoteFontSize = note.defaultFontSize ?? globalDefaultFontSize;
   const defaultNoteFontFamily = note.defaultFontFamily ?? globalDefaultFontFamily;
@@ -394,9 +400,9 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
   const [paperPages, setPaperPages] = useState<PaperPage[]>([{ top: 0, height: 1123 }]);
 
   useLayoutEffect(() => {
-    if (!editor || editor.isDestroyed || isMobileViewport) return;
+    if (!editor || editor.isDestroyed || isMobileViewport || !documentMode) return;
     return observeNotePagination(editor, setPaperPages);
-  }, [editor, isMobileViewport]);
+  }, [editor, isMobileViewport, documentMode]);
 
   useEffect(() => {
     const onHide = () => flushPendingHtml();
@@ -871,7 +877,7 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
                       setMobileHeaderActionsOpen(false);
                       exportSingleNotePdf(getLiveNoteForExport(), section, {
                         element: editor?.view.dom,
-                        pages: isMobileViewport ? undefined : paperPages,
+                        pages: isMobileViewport || !documentMode ? undefined : paperPages,
                       });
                     }}
                   >
@@ -1015,19 +1021,32 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
           </div>
         </div>
 
-        <input
-          ref={titleInputRef}
-          className="editor-title-input"
-          value={note.title}
-          placeholder="Titolo della nota..."
-          onChange={(e) => onPatchNote(lockedNoteId, { title: e.target.value })}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
-              e.preventDefault();
-              editor?.commands.focus('start');
-            }
-          }}
-        />
+        <div className="editor-title-row">
+          <div className="editor-title-field">
+            <span className="editor-title-measure" aria-hidden="true">
+              {note.title || 'Titolo della nota...'}
+            </span>
+            <input
+              ref={titleInputRef}
+              className="editor-title-input"
+              value={note.title}
+              placeholder="Titolo della nota..."
+              onChange={(e) => onPatchNote(lockedNoteId, { title: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
+                  e.preventDefault();
+                  editor?.commands.focus('start');
+                }
+              }}
+            />
+          </div>
+          <span className="meta-chip editor-save-chip" role="status">
+            {saveLabel ??
+              (formattedUpdatedTime
+                ? `Salvata sul dispositivo · ${formattedUpdatedTime}`
+                : 'Salvata sul dispositivo')}
+          </span>
+        </div>
 
         <div className="editor-meta-row">
           {note.linkedEvent && (
@@ -1087,12 +1106,6 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
                 </button>
               </span>
             )}
-          <span className="meta-chip">
-            {saveLabel ??
-              (formattedUpdatedTime
-                ? `Salvata sul dispositivo · ${formattedUpdatedTime}`
-                : 'Salvata sul dispositivo')}
-          </span>
         </div>
       </div>
 
@@ -1116,6 +1129,7 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
                 onChangeFontSize={applySelectionFontSize}
                 onChangeLineHeight={applySelectionLineHeight}
               />
+              <NoteStylesMenu editor={editor} />
               <span className="tb-divider" />
             </span>
           )}
@@ -1397,6 +1411,8 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
         }
       >
         <NoteTypographyContext.Provider value={noteTypography}>
+          <div className={`note-document-layout ${documentMode ? 'is-document' : 'is-continuous'}`}>
+          {isFullscreen && !isMobileViewport && <NoteOutlineNavigator editor={editor} scrollRef={bodyScrollRef} />}
           <div
             className="note-paper"
             style={{ '--note-paper-height': `${paperPages[paperPages.length - 1].top + paperPages[paperPages.length - 1].height}px` } as React.CSSProperties}
@@ -1404,7 +1420,7 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
               if (event.target === event.currentTarget) editor?.commands.focus('end');
             }}
           >
-            {!isMobileViewport && paperPages.map((page, index) => (
+            {documentMode && !isMobileViewport && paperPages.map((page, index) => (
               <div
                 key={index}
                 className="note-paper-page"
@@ -1415,6 +1431,8 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
               </div>
             ))}
             <EditorContent editor={editor} className="note-paper-content" />
+          </div>
+          {documentMode && !isMobileViewport && <NotePageNavigator editor={editor} pages={paperPages} scrollRef={bodyScrollRef} />}
           </div>
         </NoteTypographyContext.Provider>
         <SelectionAiBubble

@@ -1,3 +1,4 @@
+import { parseGoogleEventId, legacyCalendarMatches } from './googleEventIdentity';
 import type React from 'react';
 import type {
   CalendarEvent,
@@ -31,10 +32,11 @@ export function findGoogleCalendarForEvent(
     if (exact) return exact;
   }
   if (ev.id.startsWith('gcal_')) {
-    const matchedSecondary = availableGoogleCalendars.find(
-      (c) => !c.primary && c.id !== 'primary' && ev.id.startsWith(`gcal_${c.id.slice(0, 10)}_`)
-    );
-    if (matchedSecondary) return matchedSecondary;
+    const full = parseGoogleEventId(ev.id);
+    if (full) return availableGoogleCalendars.find((c) => c.id === full.calendarId);
+    const matches = legacyCalendarMatches(ev.id, availableGoogleCalendars.filter((c) => !c.primary).map((c) => c.id));
+    if (matches.length > 1) return undefined;
+    if (matches.length === 1) return availableGoogleCalendars.find((c) => c.id === matches[0]);
     const primary = availableGoogleCalendars.find((c) => c.id === 'primary' || c.primary);
     if (primary) return primary;
   }
@@ -58,24 +60,22 @@ export function eventIdBelongsToCalendar(
 ): boolean {
   const primaryInfo = availableGoogleCalendars.find((c) => c.primary || c.id === 'primary');
   const calIsPrimary = isPrimaryCalendarMatch(calId, primaryInfo);
-  for (const n of notes) {
-    if (n.linkedEvent?.id === eventId && n.linkedEvent.calendarId) {
-      if (n.linkedEvent.calendarId === calId) return true;
-      if (calIsPrimary && isPrimaryCalendarMatch(n.linkedEvent.calendarId, primaryInfo)) return true;
-      return false;
-    }
+  const full = parseGoogleEventId(eventId);
+  if (full) return full.calendarId === calId;
+  const linkedCalendarIds = [...new Set(notes.filter((n) => n.linkedEvent?.id === eventId)
+    .flatMap((n) => n.linkedEvent?.calendarId ? [n.linkedEvent.calendarId] : []))];
+  if (linkedCalendarIds.length > 1) return false;
+  if (linkedCalendarIds.length === 1) {
+    return linkedCalendarIds[0] === calId || (calIsPrimary && isPrimaryCalendarMatch(linkedCalendarIds[0], primaryInfo));
   }
   if (calId === 'ms_teams') {
     return eventId.startsWith('teams_');
   }
-  if (!calIsPrimary) {
-    return eventId.startsWith(`gcal_${calId.slice(0, 10)}_`);
-  }
   if (!eventId.startsWith('gcal_')) return false;
-  const matchesOther = availableGoogleCalendars.some(
-    (c) => !c.primary && c.id !== 'primary' && eventId.startsWith(`gcal_${c.id.slice(0, 10)}_`)
-  );
-  return !matchesOther;
+  const otherIds = availableGoogleCalendars.filter((c) => !c.primary && c.id !== 'primary').map((c) => c.id);
+  const matches = legacyCalendarMatches(eventId, calIsPrimary ? otherIds : [...otherIds, calId]);
+  if (!calIsPrimary) return matches.length === 1 && matches[0] === calId;
+  return matches.length === 0;
 }
 
 export function isCalendarEventEnabledInEnvironment(

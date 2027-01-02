@@ -1,3 +1,4 @@
+import { expandNoteOutlineHtml } from './noteOutline';
 import type { Note, Section } from '../types';
 import type { PaperPage } from '../extensions/NotePagination';
 import { buildNoteTypographyVars, DEFAULT_FONT_FAMILY, DEFAULT_FONT_SIZE } from '../extensions/editorExtensions';
@@ -22,7 +23,7 @@ const EDITOR_CONTROLS = [
   '.note-textbox-resize-v', '.note-table-col-resizer', '.note-table-row-resizer',
   '.note-image-crop-overlay', '.note-date-fs-backdrop', '.note-date-fs-toolbar',
   '.m3-dropdown-menu', '.ProseMirror-gapcursor', '.ProseMirror-dropcursor',
-  '.note-date-drag-handle', '.note-date-block-actions', 'input[type="file"]',
+  '.note-date-drag-handle', '.note-date-block-actions', '.note-toc-action', 'input[type="file"]',
 ].join(',');
 
 /** Clone the rendered content, not the editor's toolbar or any live JS. */
@@ -56,7 +57,7 @@ function snapshotEditor(source: HTMLElement): HTMLElement {
       if (/^(href|src|xlink:href)$/i.test(attr.name) &&
           /^\s*(javascript|vbscript):/i.test(attr.value)) node.removeAttribute(attr.name);
     }
-    node.classList.remove('ProseMirror-focused', 'ProseMirror-selectednode', 'selected', 'is-selected', 'is-dragging', 'is-moving-free');
+    node.classList.remove('ProseMirror-focused', 'ProseMirror-selectednode', 'selected', 'is-selected', 'is-dragging', 'is-moving-free', 'note-toc-selected');
   });
   clone.classList.add('note-print-editor', 'tiptap', 'ProseMirror');
   clone.removeAttribute('id');
@@ -144,7 +145,7 @@ export function buildNotePrintDocument(note: Note, section: Section, source?: No
   const clone = element ? snapshotEditor(element) : document.createElement('div');
   if (!element) {
     clone.className = 'tiptap ProseMirror giornata-static-preview note-print-editor';
-    clone.innerHTML = sanitizeNoteHtml(note.contentHtml || '<p></p>');
+    clone.innerHTML = expandNoteOutlineHtml(sanitizeNoteHtml(note.contentHtml || '<p></p>'));
   }
   const computed = element ? getComputedStyle(element) : null;
   const typography = element ? readCssVariables(element) : Object.entries(buildNoteTypographyVars(

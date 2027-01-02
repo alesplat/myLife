@@ -1,3 +1,5 @@
+import { parseGoogleEventId } from '../utils/googleEventIdentity';
+import type { NoteLayoutMode } from '../utils/noteOutline';
 import { M3Select } from './M3Select';
 import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -217,6 +219,8 @@ function matchesCalendarFilter(ev: CalendarEvent | null | undefined, filter: str
   if (filter.startsWith('cal:')) {
     const targetCalId = filter.slice(4);
     if (ev.calendarId) return ev.calendarId === targetCalId;
+    const full = parseGoogleEventId(ev.id);
+    if (full) return full.calendarId === targetCalId;
     if (targetCalId === 'ms_teams') return ev.id.startsWith('teams_');
     if (targetCalId === 'primary') {
       return ev.id.startsWith('gcal_') && !ev.id.slice(5).includes('_');
@@ -1995,6 +1999,8 @@ interface SettingsModalProps {
   defaultNoteFontSize: number;
   defaultNoteFontFamily: string;
   defaultNoteLineHeight: string;
+  noteLayoutMode: NoteLayoutMode;
+  onChangeNoteLayoutMode: (layout: NoteLayoutMode) => void;
   onChangeTheme: (theme: ThemeMode) => void;
   onChangeSurfaceTintMode: (mode: SurfaceTintMode) => void;
   onChangeStaticSurfaceColor: (color: StaticSurfaceColor) => void;
@@ -2071,6 +2077,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   defaultNoteFontSize,
   defaultNoteFontFamily,
   defaultNoteLineHeight,
+  noteLayoutMode,
+  onChangeNoteLayoutMode,
   onChangeTheme,
   onChangeSurfaceTintMode,
   onChangeStaticSurfaceColor,
@@ -2972,6 +2980,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             )}
 
+            <div className="settings-group">
+              <div className="settings-group-label">Layout delle note</div>
+              <div className="settings-section-card">
+                <div className="settings-row">
+                  <div className="settings-row-lead">
+                    <span className="settings-row-icon"><Type size={15} /></span>
+                    <div className="settings-row-info">
+                      <div className="settings-row-title">Modalità note e box data</div>
+                      <div className="settings-row-desc">Documento A4 con margini e pagine, oppure nota continua a larghezza variabile.</div>
+                    </div>
+                  </div>
+                  <div className="note-layout-options" role="group" aria-label="Modalità note e box data">
+                    <button type="button" className={`pill-btn ${noteLayoutMode === 'document' ? 'tonal' : ''}`} aria-pressed={noteLayoutMode === 'document'} onClick={() => onChangeNoteLayoutMode('document')}>Documento</button>
+                    <button type="button" className={`pill-btn ${noteLayoutMode === 'note' ? 'tonal' : ''}`} aria-pressed={noteLayoutMode === 'note'} onClick={() => onChangeNoteLayoutMode('note')}>Nota</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
             {/* Default Note Typography */}
             <div className="settings-group">
               <div className="settings-group-label">Tipografia predefinita</div>
@@ -3665,8 +3692,8 @@ interface ConfirmModalProps {
   secondaryLabel?: string;
   danger?: boolean;
   onCancel: () => void;
-  onConfirm: () => void;
-  onSecondary?: () => void;
+  onConfirm: () => void | Promise<void>;
+  onSecondary?: () => void | Promise<void>;
 }
 
 export const ConfirmModal: React.FC<ConfirmModalProps> = ({
@@ -3679,12 +3706,32 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   onConfirm,
   onSecondary,
 }) => {
+  const runningRef = useRef(false);
+  const [running, setRunning] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const cancel = () => { if (!runningRef.current) onCancel(); };
+  const run = async (action: () => void | Promise<void>) => {
+    if (runningRef.current) return;
+    runningRef.current = true;
+    setRunning(true);
+    setError(null);
+    try {
+      await action();
+      onCancel();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure || 'Operazione non riuscita.'));
+    } finally {
+      runningRef.current = false;
+      setRunning(false);
+    }
+  };
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !e.defaultPrevented) {
         e.preventDefault();
         e.stopPropagation();
-        onCancel();
+        if (!runningRef.current) onCancel();
       }
     };
     document.addEventListener('keydown', onKey);
@@ -3692,7 +3739,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   }, [onCancel]);
 
   return (
-    <div className="modal-overlay" onClick={onCancel}>
+    <div className="modal-overlay" onClick={cancel}>
       <div
         className="modal-card"
         role="dialog"
@@ -3702,13 +3749,14 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
       >
         <div className="modal-header">
           <h2 className="modal-title">{title}</h2>
-          <button type="button" className="icon-btn-sm" aria-label="Chiudi" onClick={onCancel}>
+          <button type="button" className="icon-btn-sm" aria-label="Chiudi" disabled={running} onClick={cancel}>
             <X size={16} />
           </button>
         </div>
         <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
           {message}
         </p>
+        {error && <p role="alert" style={{ color: 'var(--danger)', fontSize: 13 }}>{error}</p>}
         <div
           style={{
             display: 'flex',
@@ -3718,17 +3766,15 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
             marginTop: 6,
           }}
         >
-          <button type="button" className="pill-btn" onClick={onCancel}>
+          <button type="button" className="pill-btn" disabled={running} onClick={cancel}>
             Annulla
           </button>
           {secondaryLabel && onSecondary && (
             <button
               type="button"
               className="pill-btn tonal"
-              onClick={() => {
-                onCancel();
-                onSecondary();
-              }}
+              disabled={running}
+              onClick={() => void run(onSecondary)}
             >
               {secondaryLabel}
             </button>
@@ -3737,12 +3783,10 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
             type="button"
             className="pill-btn primary"
             style={danger ? { background: 'var(--danger)', color: '#fff' } : undefined}
-            onClick={() => {
-              onCancel();
-              onConfirm();
-            }}
+            disabled={running}
+            onClick={() => void run(onConfirm)}
           >
-            {confirmLabel}
+            {running ? 'Operazione in corso…' : confirmLabel}
           </button>
         </div>
       </div>

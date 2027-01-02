@@ -122,6 +122,7 @@ function readFlowUnits(view: EditorView): FlowUnit[] {
     return { pos, top: rect.top - rootTop, bottom: rect.bottom - rootTop + marginBottom };
   };
   view.state.doc.forEach((node, pos) => {
+    if (node.type.name === 'noteStylePresets') return;
     const element = view.nodeDOM(pos);
     if (!(element instanceof HTMLElement)) return;
     let plainParagraph = node.type.name === 'paragraph';

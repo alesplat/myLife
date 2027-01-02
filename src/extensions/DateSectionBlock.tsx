@@ -1,3 +1,4 @@
+import { NoteStylesMenu } from '../components/NoteStylesMenu';
 import { multiSelectionPluginKey } from './MultiSelection';
 import type { EditorView } from '@tiptap/pm/view';
 import { calendarMonthDays } from '../utils/calendarMonthDays';
@@ -85,7 +86,10 @@ export interface DeleteDateBlockEventDetail {
   endTime?: string | null;
   blockIndex: number;
   contentHtml: string;
-  onConfirmRemove: () => void;
+  parentNoteId: string | null;
+  expectedHtml: string;
+  dateBlockIndex: number;
+  isCurrent: () => boolean;
 }
 
 export interface DateBlockActionEventDetail {
@@ -449,17 +453,26 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
     setIsFullscreen(false);
 
     let blockIndex = -1;
+    let dateBlockIndex = -1;
     try {
       if (typeof getPos === 'function') {
         const pos = getPos();
         if (typeof pos === 'number') {
           blockIndex = editor.state.doc.resolve(pos).index(0);
+          let index = 0;
+          editor.state.doc.descendants((child, offset) => {
+            if (child.type.name === 'dateSectionBlock') {
+              if (offset === pos) dateBlockIndex = index;
+              index++;
+            }
+          });
         }
       }
     } catch {
       blockIndex = -1;
     }
 
+    const expectedHtml = editor.getHTML();
     const detail: DeleteDateBlockEventDetail = {
       dateIso,
       dateHeading,
@@ -469,7 +482,10 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
       endTime,
       blockIndex,
       contentHtml: serializeInnerHtml(),
-      onConfirmRemove: () => deleteNode(),
+      parentNoteId: parentNoteId || null,
+      expectedHtml,
+      dateBlockIndex,
+      isCurrent: () => !editor.isDestroyed && editor.getHTML() === expectedHtml,
     };
     window.dispatchEvent(
       new CustomEvent<DeleteDateBlockEventDetail>('giorno:delete-date-block', { detail })
@@ -1549,6 +1565,7 @@ const DateSectionNodeView: React.FC<NodeViewProps> = ({
               onChangeFontSize={applyFsFontSize}
               onChangeLineHeight={applyFsLineHeight}
             />
+            <NoteStylesMenu editor={editor} />
             <span className="tb-divider" />
             <button
               type="button"

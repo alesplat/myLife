@@ -315,9 +315,10 @@ describe('mergeDriveUiSettings with Documenti & section visibility', () => {
 
   it('maps Google Drive HTTP 403 requested spaces error to DriveSyncError permission', async () => {
     localStorage.setItem(
-      'giorno_web_google_token_v1',
+      'giorno_web_google_token_v2',
       JSON.stringify({
         accessToken: 'appdata-only-token',
+        accountId: 'google-sub-A',
         expiresAt: Date.now() + 3600_000,
         email: 'user@example.com',
       })
@@ -351,7 +352,7 @@ describe('mergeDriveUiSettings with Documenti & section visibility', () => {
       expect((caught as DriveSyncError).kind).toBe('permission');
     } finally {
       fetchSpy.mockRestore();
-      localStorage.removeItem('giorno_web_google_token_v1');
+      localStorage.removeItem('giorno_web_google_token_v2');
     }
   });
 });

@@ -232,9 +232,12 @@ function readCookie(request, name) {
   return null;
 }
 
+// The shared AI quota is only available to holders of a current Google session.
+const AI_SESSION_MAX_AGE_MS = 365 * 24 * 60 * 60 * 1000;
+
 async function authenticateAiRequest(request, env) {
-  if (!env.TOKEN_ENCRYPTION_KEY || env.ALLOW_UNAUTHENTICATED_AI === 'true') {
-    return { ok: true, subjectKey: getClientIp(request) };
+  if (!env.TOKEN_ENCRYPTION_KEY || !env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
+    return { ok: false, status: 503, error: 'Autenticazione AI non configurata sul Worker.' };
   }
   const sessionToken =
     (request.headers.get('X-MyLife-Session') || '').trim() ||
@@ -249,12 +252,47 @@ async function authenticateAiRequest(request, env) {
   }
   try {
     const decrypted = await decryptPayload(sessionToken, env.TOKEN_ENCRYPTION_KEY);
-    if (!decrypted?.rt || typeof decrypted.rt !== 'string') {
-      return { ok: false, error: 'Sessione AI non valida. Riconnetti Google o inserisci la tua API Key.' };
+    const age = Date.now() - decrypted?.createdAt;
+    if (!decrypted?.rt || typeof decrypted.rt !== 'string' ||
+        !Number.isFinite(decrypted.createdAt) || age < -60_000 || age >= AI_SESSION_MAX_AGE_MS) {
+      return { ok: false, error: 'Sessione AI scaduta o non valida. Riconnetti Google o inserisci la tua API Key.' };
     }
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(decrypted.rt));
     const subjectKey = base64UrlEncode(new Uint8Array(digest).subarray(0, 12));
-    return { ok: true, subjectKey };
+    // Bound the OAuth validation itself, including valid-looking replayed sessions.
+    const validationLimit = checkRateLimit(`ai-auth:${subjectKey}`, 90, 60_000);
+    if (!validationLimit.allowed) {
+      return { ok: false, status: 429, error: 'Troppe richieste di autenticazione AI. Riprova tra poco.' };
+    }
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10_000);
+    try {
+      // Google is authoritative for refresh-token revocation and expiry. Never fall
+      // back to accepting the encrypted token if verification is unavailable.
+      const res = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: env.GOOGLE_CLIENT_ID,
+          client_secret: env.GOOGLE_CLIENT_SECRET,
+          refresh_token: decrypted.rt,
+          grant_type: 'refresh_token',
+        }),
+        signal: controller.signal,
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.access_token) {
+        if (data?.error === 'invalid_grant' || data?.error === 'invalid_token') {
+          return { ok: false, error: 'Sessione AI revocata o scaduta. Riconnetti Google.' };
+        }
+        return { ok: false, status: 503, error: 'Impossibile verificare la sessione Google. Riprova.' };
+      }
+      return { ok: true, subjectKey };
+    } catch {
+      return { ok: false, status: 503, error: 'Impossibile verificare la sessione Google. Riprova.' };
+    } finally {
+      clearTimeout(timeout);
+    }
   } catch {
     return { ok: false, error: 'Sessione AI scaduta o non valida. Riconnetti Google o inserisci la tua API Key.' };
   }
@@ -312,7 +350,7 @@ export default {
       }
       const auth = await authenticateAiRequest(request, env);
       if (!auth.ok) {
-        return jsonResponse({ error: auth.error }, 401, request, env);
+        return jsonResponse({ error: auth.error }, auth.status || 401, request, env);
       }
       const limit = checkRateLimit(`ai-models:${auth.subjectKey}`, 60, 60_000);
       if (!limit.allowed) {
@@ -381,7 +419,7 @@ export default {
       }
       const auth = await authenticateAiRequest(request, env);
       if (!auth.ok) {
-        return jsonResponse({ error: auth.error }, 401, request, env);
+        return jsonResponse({ error: auth.error }, auth.status || 401, request, env);
       }
       const limit = checkRateLimit(`ai-gen:${auth.subjectKey}`, 25, 60_000);
       if (!limit.allowed) {
@@ -633,7 +671,7 @@ export default {
       }
       const auth = await authenticateAiRequest(request, env);
       if (!auth.ok) {
-        return jsonResponse({ error: auth.error }, 401, request, env);
+        return jsonResponse({ error: auth.error }, auth.status || 401, request, env);
       }
       const limit = checkRateLimit(`ai-transcribe:${auth.subjectKey}`, 20, 60_000);
       if (!limit.allowed) {
