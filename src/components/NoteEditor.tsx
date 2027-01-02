@@ -1020,19 +1020,32 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
           </div>
         </div>
 
-        <input
-          ref={titleInputRef}
-          className="editor-title-input"
-          value={note.title}
-          placeholder="Titolo della nota..."
-          onChange={(e) => onPatchNote(lockedNoteId, { title: e.target.value })}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
-              e.preventDefault();
-              editor?.commands.focus('start');
-            }
-          }}
-        />
+        <div className="editor-title-row">
+          <div className="editor-title-field">
+            <span className="editor-title-input editor-title-measure" aria-hidden="true">
+              {note.title || 'Titolo della nota...'}
+            </span>
+            <input
+              ref={titleInputRef}
+              className="editor-title-input"
+              value={note.title}
+              placeholder="Titolo della nota..."
+              onChange={(e) => onPatchNote(lockedNoteId, { title: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
+                  e.preventDefault();
+                  editor?.commands.focus('start');
+                }
+              }}
+            />
+          </div>
+          <span className="meta-chip editor-save-chip" role="status">
+            {saveLabel ??
+              (formattedUpdatedTime
+                ? `Salvata sul dispositivo · ${formattedUpdatedTime}`
+                : 'Salvata sul dispositivo')}
+          </span>
+        </div>
 
         <div className="editor-meta-row">
           {note.linkedEvent && (
@@ -1092,12 +1105,6 @@ const ActiveNoteEditor: React.FC<ActiveNoteEditorProps> = ({
                 </button>
               </span>
             )}
-          <span className="meta-chip">
-            {saveLabel ??
-              (formattedUpdatedTime
-                ? `Salvata sul dispositivo · ${formattedUpdatedTime}`
-                : 'Salvata sul dispositivo')}
-          </span>
         </div>
       </div>
 

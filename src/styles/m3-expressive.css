@@ -16649,7 +16649,7 @@ html[data-theme='dark'] .finanze-view {
   html[data-note-layout='note'] .note-paper { width:100%; min-height:0; }
   html[data-note-layout='note'] .note-paper-content > .tiptap { min-height:320px; padding:0; }
   html[data-note-layout='note'] .note-paper-content .note-page-break { display:none; }
-  html[data-note-layout='note'] .giornata-feed-inner { max-width:none; }
+  html[data-note-layout='note'] .giornata-feed-inner { max-width:980px; }
   html[data-note-layout='note'] .giornata-fullscreen-body { background:var(--surface-sheet); padding:18px 24px; }
   html[data-note-layout='note'] .giornata-fullscreen-body .giornata-note-body {
     width:100%; min-height:0; padding:0; border:none; border-radius:0; box-shadow:none;
@@ -16744,3 +16744,80 @@ button.note-toc-row:hover { color:var(--accent); background:var(--accent-subtle)
 .note-style-color input[type='color'] { width:36px; height:28px; border:0; background:transparent; cursor:pointer; }
 .note-style-preview { border:1px solid var(--outline-subtle); border-radius:8px; padding:7px; background:var(--surface-sheet); overflow-wrap:anywhere; }
 .note-style-form-actions { justify-content:flex-end; }
+
+
+/* Note header: reserve width for the editable title, then wrap the Drive
+   status onto its own row only when it cannot fit next to the title. */
+.editor-title-row {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:6px 12px;
+  min-width:0;
+}
+.editor-title-field {
+  display:grid;
+  min-width:min(100%, 220px);
+  max-width:100%;
+  flex:0 1 auto;
+}
+.editor-title-field > .editor-title-input {
+  grid-area:1 / 1;
+  min-width:0;
+  box-sizing:border-box;
+}
+/* An input's default size attribute must not establish the track width;
+   the invisible text mirror is what determines its natural width. */
+.editor-title-field > input.editor-title-input {
+  width:0;
+  min-width:100%;
+}
+.editor-title-field > .editor-title-measure {
+  width:auto;
+  visibility:hidden;
+  white-space:pre;
+  overflow:hidden;
+  pointer-events:none;
+  padding-right:8px;
+}
+.editor-save-chip {
+  flex:0 0 auto;
+  max-width:100%;
+  height:auto;
+  min-height:24px;
+  padding-block:4px;
+  line-height:1.2;
+}
+.editor-header > .editor-meta-row:empty { display:none; }
+.note-document-layout.is-continuous { padding-top:8px; }
+
+/* Inline TOC movement: only vertical document block boundaries, no floating
+   position. Keep the controls out of the saved HTML and print snapshot. */
+.note-toc-title-group { display:flex; align-items:center; gap:7px; min-width:0; }
+.note-toc-title-group .note-toc-title { margin-bottom:0; }
+.note-toc-header { min-height:25px; margin-bottom:7px; }
+.note-toc-controls { display:flex; align-items:center; gap:3px; flex-shrink:0; }
+.note-toc-control {
+  display:inline-flex; align-items:center; justify-content:center;
+  width:25px; height:25px; padding:0; border:0; border-radius:7px;
+  background:transparent; color:var(--text-secondary);
+  cursor:pointer; touch-action:manipulation;
+}
+.note-toc-control:hover:not(:disabled) { background:var(--surface-container-high); color:var(--text-primary); }
+.note-toc-control:disabled { opacity:.28; cursor:default; }
+.note-toc-drag-handle { cursor:grab; touch-action:none; }
+.note-toc.is-dragging .note-toc-drag-handle { cursor:grabbing; }
+.note-toc.is-dragging { opacity:.66; outline:1.5px solid var(--accent); }
+.note-toc-drop-guide {
+  position:fixed; z-index:10000; height:3px; border-radius:999px;
+  pointer-events:none; background:var(--accent); box-shadow:0 0 0 2px var(--surface-sheet);
+}
+.note-toc-drop-guide::before {
+  content:''; position:absolute; left:-3px; top:-2px; width:7px; height:7px;
+  border-radius:50%; background:var(--accent);
+}
+@media (max-width:768px) {
+  .editor-title-row { gap:5px 8px; }
+  .editor-title-field { min-width:min(100%, 195px); }
+  .note-toc-control { width:32px; height:32px; }
+}
