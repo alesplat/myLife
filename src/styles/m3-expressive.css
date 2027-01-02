@@ -16638,6 +16638,8 @@ html[data-theme='dark'] .finanze-view {
    environment and never changes the stored rich-text content. */
 .note-layout-options { display:flex; gap:5px; flex-shrink:0; }
 .note-layout-options .pill-btn[aria-pressed='true'] { background:var(--accent-container); color:var(--accent-on-container); }
+.note-layout-options .pill-btn[aria-pressed='false'] { background:var(--surface-sheet); color:var(--text-primary); }
+.note-layout-options .pill-btn[aria-pressed='false']:hover { filter:brightness(.97); }
 @media (min-width:769px) {
   .note-document-layout.is-document {
     display:grid;
